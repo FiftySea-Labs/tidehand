@@ -5,7 +5,7 @@ import type {
   RemoteHostUpdateState,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Store } from '../../../shared/host';
-import { compareSemver, type UpdateChannel } from '../../../shared/update-policy';
+import type { UpdateChannel } from '../../../shared/update-policy';
 import { createHostUpdateService, type HostUpdateService } from '../../desktop/host-update-drain';
 import type { SucceededUpgradeInfo } from '../../desktop/update-install-guard';
 import type { UpdateSystemIdleState } from '../../desktop/update-readiness';
@@ -45,7 +45,7 @@ export interface HostUpdatesBridgeDeps {
   resumeScheduler: () => void;
   emitHostUpdateState: (state: RemoteHostUpdateState) => void;
   emitHostRestarting: (payload: RemoteHostRestartingEventPayload) => void;
-  onChange: () => void;
+  onChange: (progressOnly?: boolean) => void;
 }
 
 export interface HostUpdatesBridge {
@@ -140,9 +140,9 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
     isMacApplicationsFolderOk: deps.updateHooks?.isMacApplicationsFolderOk,
     pauseScheduler: deps.pauseScheduler,
     resumeScheduler: deps.resumeScheduler,
-    onStateBroadcast: (state) => {
+    onStateBroadcast: (state, fromUpdater) => {
       deps.emitHostUpdateState(state);
-      deps.onChange();
+      if (!fromUpdater) deps.onChange();
     },
     onRestartingBroadcast: deps.emitHostRestarting,
     initialOutcome,
@@ -158,15 +158,7 @@ export function createHostUpdatesBridge(deps: HostUpdatesBridgeDeps): HostUpdate
       ...hostUpdates.handlers,
     },
     isSchedulerPausedForUpdate: () => hostUpdates.isSchedulerPausedForUpdate(),
-    getDownloadedVersion: () => {
-      const state = updates.getState();
-      if (state.status !== 'downloaded' || !state.nativeSupported) return undefined;
-      const version = state.downloadedRelease?.version ?? state.availableRelease?.version;
-      if (version && state.skippedVersion && compareSemver(version, state.skippedVersion) <= 0) {
-        return undefined;
-      }
-      return version;
-    },
+    getDownloadedVersion: updates.getDownloadedVersion,
     dispose() {
       hostUpdates.dispose();
       updates.dispose();

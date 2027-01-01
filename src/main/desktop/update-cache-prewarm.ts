@@ -10,6 +10,8 @@ import {
   writeFileSync,
   renameSync,
 } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { UpdateChannel } from '../../shared/update-policy';
@@ -46,7 +48,6 @@ export interface PrewarmCacheBaselineOptions {
   platform?: NodeJS.Platform;
   arch?: string;
   signal?: AbortSignal;
-  isDownloadInFlight?: () => boolean;
   fetchImpl?: typeof fetch;
   onLog?: (level: 'info' | 'warn', message: string, data?: Record<string, unknown>) => void;
 }
@@ -262,10 +263,10 @@ export function parseManifestArtifactDigest(
   return finalHit && finalHit.version ? finalHit : null;
 }
 
-async function computeFileSha512Base64(filePath: string): Promise<string> {
+async function computeFileSha512Base64(filePath: string, signal?: AbortSignal): Promise<string> {
   return await new Promise<string>((resolve, reject) => {
     const hash = createHash('sha512');
-    const stream = createReadStream(filePath);
+    const stream = createReadStream(filePath, { signal });
     stream.on('data', (chunk) => hash.update(chunk));
     stream.on('error', reject);
     stream.on('end', () => resolve(hash.digest('base64')));
@@ -291,10 +292,6 @@ export async function prewarmUpdateCacheBaseline(
   if (options.signal?.aborted) {
     return { status: 'aborted', reason: 'signal_aborted' };
   }
-  if (options.isDownloadInFlight?.()) {
-    return { status: 'skipped', reason: 'download_in_flight' };
-  }
-
   const basePath = join(options.cacheDir, target.baseFileName);
   const marker = readUpdateCacheBaselineMarker(options.cacheDir);
   if (marker?.version === cleanVersion && existsSync(basePath)) {
@@ -313,22 +310,21 @@ export async function prewarmUpdateCacheBaseline(
   options.signal?.addEventListener('abort', onOuterManifestAbort, { once: true });
   const manifestTimer = setTimeout(() => manifestAbort.abort(), PREWARM_MANIFEST_TIMEOUT_MS);
   manifestTimer.unref?.();
-  let manifestRes: Response;
+  let manifestText: string;
   try {
-    manifestRes = await fetchImpl(`${mirrorBase}/${target.manifestName}`, {
+    const response = await fetchImpl(`${mirrorBase}/${target.manifestName}`, {
       headers: { accept: 'text/yaml, text/plain, */*', 'user-agent': `TideHand/${cleanVersion}` },
       signal: manifestAbort.signal,
     });
+    if (!response.ok) return { status: 'skipped', reason: `manifest_http_${response.status}` };
+    manifestText = await response.text();
   } catch {
     return { status: options.signal?.aborted ? 'aborted' : 'skipped', reason: 'manifest_timeout_or_error' };
   } finally {
     clearTimeout(manifestTimer);
     options.signal?.removeEventListener('abort', onOuterManifestAbort);
   }
-  if (!manifestRes.ok) {
-    return { status: 'skipped', reason: `manifest_http_${manifestRes.status}` };
-  }
-  const manifestText = await manifestRes.text();
+  if (options.signal?.aborted) return { status: 'aborted', reason: 'signal_aborted' };
   const digest = parseManifestArtifactDigest(manifestText, target.artifactName);
   if (!digest || digest.version !== cleanVersion) {
     return { status: 'skipped', reason: 'running_version_not_current_manifest' };
@@ -387,45 +383,29 @@ export async function prewarmUpdateCacheBaseline(
       if (!artifactRes.body) {
         return { status: 'skipped', reason: 'empty_response_body' };
       }
-      const writer = createWriteStream(stagingPath, { flags: append ? 'a' : 'w' });
       let written = append ? existingBytes : 0;
-      const reader = artifactRes.body.getReader();
+      const sizeLimit = digest.size;
+      const overflow = new Error('Baseline archive exceeds manifest size');
       try {
-        while (true) {
-          if (streamAbort.signal.aborted || options.isDownloadInFlight?.()) {
-            reader.cancel().catch(() => {
-              // Ignore stream cancellation error on abort.
-            });
-            writer.destroy();
-            return { status: 'aborted', reason: 'interrupted' };
-          }
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (!value || value.byteLength === 0) continue;
-          resetStallTimer();
-          written += value.byteLength;
-          if (digest.size !== undefined && written > digest.size) {
-            reader.cancel().catch(() => {
-              // Ignore stream cancellation error on overflow.
-            });
-            writer.destroy();
-            rmSync(stagingPath, { force: true });
-            return { status: 'skipped', reason: 'size_exceeded' };
-          }
-          if (!writer.write(value)) {
-            await new Promise<void>((resolve, reject) => {
-              writer.once('drain', resolve);
-              writer.once('error', reject);
-            });
-          }
-        }
-        await new Promise<void>((resolve, reject) => {
-          writer.once('finish', resolve);
-          writer.once('error', reject);
-          writer.end();
-        });
+        await pipeline(
+          Readable.fromWeb(artifactRes.body as import('node:stream/web').ReadableStream<Uint8Array>),
+          async function* trackBytes(chunks) {
+            for await (const chunk of chunks) {
+              if (!chunk.byteLength) continue;
+              resetStallTimer();
+              written += chunk.byteLength;
+              if (sizeLimit !== undefined && written > sizeLimit) throw overflow;
+              yield chunk;
+            }
+          },
+          createWriteStream(stagingPath, { flags: append ? 'a' : 'w' }),
+          { signal: streamAbort.signal },
+        );
       } catch (error) {
-        writer.destroy();
+        if (error === overflow) {
+          rmSync(stagingPath, { force: true });
+          return { status: 'skipped', reason: 'size_exceeded' };
+        }
         if (streamAbort.signal.aborted) return { status: 'aborted', reason: 'signal_or_stall_aborted' };
         throw error;
       }
@@ -437,22 +417,24 @@ export async function prewarmUpdateCacheBaseline(
     options.signal?.removeEventListener('abort', onOuterStreamAbort);
   }
 
-  if (options.signal?.aborted || options.isDownloadInFlight?.()) {
+  if (options.signal?.aborted) {
     return { status: 'aborted', reason: 'interrupted_before_commit' };
   }
 
-  const actualSha512 = await computeFileSha512Base64(stagingPath);
+  let actualSha512: string;
+  try {
+    actualSha512 = await computeFileSha512Base64(stagingPath, options.signal);
+  } catch (error) {
+    if (options.signal?.aborted) return { status: 'aborted', reason: 'interrupted_during_verify' };
+    throw error;
+  }
+  if (options.signal?.aborted) return { status: 'aborted', reason: 'interrupted_before_commit' };
   if (actualSha512 !== digest.sha512) {
     rmSync(stagingPath, { force: true });
     options.onLog?.('warn', 'Desktop update baseline pre-warm failed SHA-512 verification', {
       version: cleanVersion,
     });
     return { status: 'skipped', reason: 'sha512_mismatch' };
-  }
-
-  if (options.isDownloadInFlight?.()) {
-    rmSync(stagingPath, { force: true });
-    return { status: 'aborted', reason: 'download_started_during_verify' };
   }
 
   renameSync(stagingPath, basePath);
@@ -466,7 +448,7 @@ export async function prewarmUpdateCacheBaseline(
     });
     if (bmRes.ok) {
       const buf = Buffer.from(await bmRes.arrayBuffer());
-      if (buf.byteLength > 0) {
+      if (!options.signal?.aborted && buf.byteLength > 0) {
         const bmTmp = join(options.cacheDir, 'current.blockmap.tmp');
         writeFileSync(bmTmp, buf);
         renameSync(bmTmp, join(options.cacheDir, 'current.blockmap'));

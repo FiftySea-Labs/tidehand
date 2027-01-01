@@ -274,3 +274,49 @@ test('sanitizeLinuxAppImageRestartEnv strips stale mount vars while preserving v
   equal(blankEnv.APPIMAGE, undefined);
   equal(blankEnv.APPDIR, undefined);
 });
+
+test('cancelled native download cannot publish a late cache marker or reuse the old channel', async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), 'tidehand-late-marker-'));
+  let finish!: (files: string[]) => void;
+  let eligible = true;
+  const pending = new Promise<string[]>((resolve) => {
+    finish = resolve;
+  });
+  try {
+    const backend = await createElectronUpdaterBackend({
+      platform: 'darwin',
+      cacheDir,
+      loadUpdater: async () => ({
+        autoDownload: false,
+        autoInstallOnAppQuit: false,
+        allowPrerelease: true,
+        allowDowngrade: false,
+        channel: null,
+        setFeedURL() {},
+        checkForUpdates: async () => ({
+          isUpdateAvailable: eligible,
+          updateInfo: { version: eligible ? '0.1.47-beta.1' : '0.1.46' },
+        }),
+        downloadUpdate: () => pending,
+        quitAndInstall() {},
+        on() {},
+        off() {},
+      }),
+    });
+    ok(backend);
+    const config = { sourceMode: 'official', channel: 'beta', githubRepo: 'FiftySea-Labs/tidehand' } as const;
+    await backend.check(config, '0.1.45');
+    const work = backend.download!(config);
+    backend.cancelDownload!(true);
+    finish([]);
+    await rejects(work);
+    await rejects(backend.download!(config));
+    eligible = false;
+    const stable = { ...config, channel: 'stable' } as const;
+    equal((await backend.check(stable, '0.1.45')).available, false);
+    await rejects(backend.download!(stable));
+    equal(existsSync(join(cacheDir, 'base-version.json')), false);
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});

@@ -1502,8 +1502,8 @@ test('CR regressions: download cancel skips GitHub failover, attempt reset prese
         if (staleFeedProvider === 'generic') {
           return { isUpdateAvailable: true, updateInfo: { version: '0.1.40' } };
         }
-        // GitHub still at current version 0.1.38.
-        return { isUpdateAvailable: false, updateInfo: { version: '0.1.38' } };
+        // A newer GitHub release is outside this device’s staged rollout.
+        return { isUpdateAvailable: false, updateInfo: { version: '0.1.49' } };
       },
       async downloadUpdate() {
         if (staleFeedProvider === 'generic') throw new Error('HttpError: 502 Bad Gateway');
@@ -1679,4 +1679,108 @@ test('skippedVersion suppresses installOnQuit and maybeInstallOnIdle', async () 
   equal(idleOutcome.blockReason, 'version_skipped');
   equal(installed, false);
   skippedService.dispose();
+});
+
+test('idle install preserves the quiet period after a tray observation and run settlement', async () => {
+  let now = 100_000;
+  let runs = 1;
+  const service = createUpdateService({
+    store: createMemoryStore(),
+    currentVersion: '0.1.45',
+    isPackaged: true,
+    now: () => now,
+    getActiveRunCount: () => runs,
+    getSystemIdle: () => ({ state: 'idle', idleSeconds: 800 }),
+    openExternalUrl: async () => {},
+    backend: { nativeInstallSupported: true, check: async () => ({ available: false }), quitAndInstall() {} },
+  });
+  await service.handlers['updates.setPreferences']!({ autoInstallOnIdle: true });
+  service.applyNativeEvent('downloaded', { version: '0.1.46' });
+  equal(service.getDownloadedVersion(), '0.1.46');
+  runs = 0;
+  now += 5_000;
+  equal((await service.maybeInstallOnIdle()).blockReason, 'recent_busy');
+  now += 55_000;
+  service.noteRunActivity();
+  now += 5_000;
+  equal((await service.maybeInstallOnIdle()).blockReason, 'recent_busy');
+  now += 55_000;
+  equal((await service.maybeInstallOnIdle()).triggered, true);
+  service.dispose();
+});
+
+test('native busy events prevent baseline startup and interrupt ongoing work', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  for (const status of ['downloading', 'superseding', 'installing'] as const) {
+    for (const early of [true, false]) {
+      const signals: AbortSignal[] = [];
+      const service = createUpdateService({
+        store: createMemoryStore(),
+        currentVersion: '0.1.45',
+        isPackaged: true,
+        getActiveRunCount: () => 0,
+        backend: {
+          nativeInstallSupported: true,
+          check: async () => ({ available: false }),
+          quitAndInstall() {},
+        },
+        prewarmBaseline: async (signal) => signals.push(signal),
+        openExternalUrl: async () => {},
+      });
+      if (early) service.applyNativeEvent(status);
+      service.startBackgroundPolling();
+      t.mock.timers.tick(15_000);
+      await service.checkForUpdates();
+      if (early) equal(service.getState().status, status);
+      t.mock.timers.tick(45_000);
+      if (!early) service.applyNativeEvent(status);
+      deepEqual(
+        signals.map((signal) => signal.aborted),
+        early ? [] : [true],
+      );
+      service.dispose();
+    }
+  }
+});
+
+test('channel switches fence stale check results, progress, errors and quit installs', async () => {
+  for (const phase of ['check', 'download', 'error']) {
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const release = { version: '0.1.46-beta.1' };
+    const service = createUpdateService({
+      store: createMemoryStore(),
+      currentVersion: '0.1.45',
+      isPackaged: true,
+      getActiveRunCount: () => 0,
+      openExternalUrl: async () => {},
+      backend: {
+        nativeInstallSupported: true,
+        async check() {
+          await pending;
+          return { available: true, downloaded: true, release };
+        },
+        async download(_config, progress) {
+          await pending;
+          progress?.({ percent: 80, transferredBytes: 80, totalBytes: 100, bytesPerSecond: 1 });
+          if (phase === 'error') throw new Error('late failure');
+          return { release };
+        },
+        quitAndInstall() {},
+      },
+    });
+    await service.handlers['updates.setPreferences']!({ channel: 'beta' });
+    const work = phase === 'check' ? service.checkForUpdates() : service.downloadAvailableUpdate();
+    await service.handlers['updates.setPreferences']!({ channel: 'stable' });
+    resume();
+    await work;
+    const state = service.getState();
+    equal(state.status, 'idle');
+    equal(state.downloadProgress, undefined);
+    equal(state.downloadedRelease, undefined);
+    equal(service.canInstallOnQuit(), false);
+    service.dispose();
+  }
 });

@@ -6,7 +6,9 @@ import test from 'node:test';
 import { createWorkspaceFiles } from '../src/main/domains/workspace-files';
 import { createRuntime } from '../src/main/runtime/runs';
 import {
+  countActiveOutboundMcpRuns,
   countRunsByStatuses,
+  hasActiveScheduleRun,
   queryAttentionRecords,
   queryBotSessions,
   queryControlActions,
@@ -539,6 +541,49 @@ test('Desktop Perf-9: runs.ts flushLiveRunToStore preserves buffered streaming e
     assert.equal(deltaText, 'hello batched world', 'events buffered before a failed checkpoint must NOT be lost');
   } finally {
     await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('run status queries seek by status and survive a missing index after statement caching', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-status-index-'));
+  const store = openWorkspace(dir);
+  try {
+    const db = store.db!;
+    store.put('runs', {
+      id: 'one',
+      status: 'waiting_approval',
+      request: { trigger: 'schedule', origin: { scheduleId: 'a' } },
+    });
+    store.put('runs', { id: 'two', status: 'running', request: { origin: { kind: 'outbound_mcp', grantId: 'b' } } });
+    store.put('runs', {
+      id: 'three',
+      status: 'succeeded',
+      request: { origin: { kind: 'outbound_mcp', grantId: 'b' } },
+    });
+    const check = () => {
+      assert.equal(countRunsByStatuses(store, ['running', 'waiting_approval', 'running']), 2);
+      assert.equal(hasActiveScheduleRun(store, 'a'), true);
+      assert.equal(hasActiveScheduleRun(store, 'b'), false);
+      assert.equal(countActiveOutboundMcpRuns(store, 'b'), 1);
+      assert.equal(countActiveOutboundMcpRuns(store, 'a'), 0);
+    };
+    const prepare = t.mock.method(db, 'prepare');
+    check();
+    const queries = prepare.mock.calls.map((call) => call.arguments[0]);
+    prepare.mock.restore();
+    assert.equal(queries.length, 3);
+    for (const query of queries) {
+      const params = Array.from(query.matchAll(/\?/g), () => 'running');
+      assert.match(
+        explainPlan(db, query, ...params),
+        /SEARCH records USING (COVERING )?INDEX idx_records_runs_status_created/,
+      );
+    }
+    db.exec('DROP INDEX idx_records_runs_status_created');
+    check();
+  } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

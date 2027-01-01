@@ -24,6 +24,7 @@ import type { SucceededUpgradeInfo } from './update-install-guard';
 import {
   evaluateUpdateReadiness,
   getIdleAutoInstallBlockReason,
+  getIdleUpdateEligibilityBlocker,
   type UpdateBlockerReason,
   type UpdateSystemIdleState,
 } from './update-readiness';
@@ -115,7 +116,7 @@ export interface UpdateServiceOptions {
   downloadTimeoutMs?: number;
   downloadStallTimeoutMs?: number;
   downloadMaxTimeoutMs?: number;
-  onChange?: () => void;
+  onChange?: (progressOnly?: boolean) => void;
   onLog?: (level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>) => void;
   now?: () => number;
   fetchImpl?: typeof fetch;
@@ -268,6 +269,9 @@ export function createUpdateService(options: UpdateServiceOptions) {
   let downloadingPromise: Promise<UpdateState> | undefined;
   let installing = false;
   let disposed = false;
+  let channelGeneration = 0;
+  let nativeRevision = 0;
+  let nativeBusy = false;
   let initialTimer: ReturnType<typeof setTimeout> | undefined;
   let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
   let prewarmAbort: AbortController | undefined;
@@ -275,6 +279,10 @@ export function createUpdateService(options: UpdateServiceOptions) {
   let lastBusyAtMs: number | null = null;
   let lastResumeAtMs: number | null = null;
   const stateListeners = new Set<(state: UpdateState) => void>();
+
+  function isUpdateBusy(state: UpdateStatusKind): boolean {
+    return state === 'downloading' || state === 'superseding' || state === 'installing';
+  }
 
   function abortPrewarm(): void {
     if (prewarmTimer) {
@@ -287,8 +295,17 @@ export function createUpdateService(options: UpdateServiceOptions) {
     }
   }
 
-  function notifyChange(): void {
-    options.onChange?.();
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearProgressTimer(): void {
+    if (progressTimer) clearTimeout(progressTimer);
+    progressTimer = undefined;
+  }
+
+  function notifyChange(progressOnly = false): void {
+    clearProgressTimer();
+    if (disposed) return;
+    options.onChange?.(progressOnly);
     if (stateListeners.size === 0) return;
     const snap = getState();
     for (const listener of stateListeners) {
@@ -474,6 +491,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
     }
 
     abortPrewarm();
+    const generation = channelGeneration;
     const previousDownloaded = downloadedRelease;
     status = isSuperseding ? 'superseding' : 'downloading';
     downloadProgress = { percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 };
@@ -481,6 +499,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
     errorCode = undefined;
     notifyChange();
 
+    let acceptProgress = true;
     downloadingPromise = (async () => {
       try {
         let lastAttempt = 1;
@@ -489,8 +508,10 @@ export function createUpdateService(options: UpdateServiceOptions) {
         const result = await withStallTimeout(
           (touch) =>
             backend.download!(buildBackendConfig(prefs), (progress) => {
-              if (progress.attempt !== undefined && progress.attempt !== lastAttempt) {
-                lastAttempt = progress.attempt;
+              if (disposed || generation !== channelGeneration || !acceptProgress) return;
+              const retry = progress.attempt !== undefined && progress.attempt !== lastAttempt;
+              if (retry) {
+                lastAttempt = progress.attempt ?? lastAttempt;
                 lastTransferred = -1;
                 lastPercent = -1;
                 touch();
@@ -501,19 +522,28 @@ export function createUpdateService(options: UpdateServiceOptions) {
                 touch();
               }
               downloadProgress = progress;
-              notifyChange();
+              if (retry) {
+                notifyChange(true);
+              } else if (!progressTimer) {
+                progressTimer = setTimeout(() => notifyChange(true), 250);
+                progressTimer.unref?.();
+              }
             }),
           downloadStallTimeoutMs,
           downloadMaxTimeoutMs,
           'UPDATE_DOWNLOAD_TIMEOUT',
-          () => backend.cancelDownload?.(),
+          () => {
+            if (generation === channelGeneration) backend.cancelDownload?.();
+          },
         );
+        if (generation !== channelGeneration) return getState();
         const completed = result.release ?? availableRelease;
         downloadedRelease = completed;
         availableRelease = completed;
         downloadProgress = undefined;
         status = 'downloaded';
       } catch (error) {
+        if (generation !== channelGeneration) return getState();
         downloadProgress = undefined;
         if (isSuperseding && previousDownloaded) {
           // Preserve previously verified downloaded patch if the newer patch download fails.
@@ -533,8 +563,11 @@ export function createUpdateService(options: UpdateServiceOptions) {
           });
         }
       } finally {
-        downloadingPromise = undefined;
-        notifyChange();
+        acceptProgress = false;
+        if (generation === channelGeneration) {
+          downloadingPromise = undefined;
+          notifyChange();
+        }
       }
       return getState();
     })();
@@ -543,7 +576,11 @@ export function createUpdateService(options: UpdateServiceOptions) {
   }
 
   async function checkForUpdates(): Promise<UpdateState> {
+    if (nativeBusy) return downloadingPromise ?? getState();
     if (checkingPromise) return checkingPromise;
+    if (downloadingPromise) return downloadingPromise;
+    const generation = channelGeneration;
+    const revision = nativeRevision;
     const prefs = readPreferences();
 
     const hadDownloaded = status === 'downloaded' && Boolean(downloadedRelease);
@@ -561,6 +598,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
           checkTimeoutMs,
           'UPDATE_CHECK_TIMEOUT',
         );
+        if (generation !== channelGeneration || revision !== nativeRevision) return getState();
         lastCheckedAt = now();
         void refreshStaticPolicy();
 
@@ -602,6 +640,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
           }
         }
       } catch (error) {
+        if (generation !== channelGeneration || revision !== nativeRevision) return getState();
         lastCheckedAt = now();
         const classified = classifyDesktopUpdateError(error);
         if (classified.treatAsNoRelease) {
@@ -628,8 +667,10 @@ export function createUpdateService(options: UpdateServiceOptions) {
           });
         }
       } finally {
-        checkingPromise = undefined;
-        notifyChange();
+        if (generation === channelGeneration) {
+          checkingPromise = undefined;
+          notifyChange();
+        }
       }
       return getState();
     })();
@@ -720,13 +761,18 @@ export function createUpdateService(options: UpdateServiceOptions) {
     if (status === 'downloaded' && isVersionSkipped(prefs, downloadedRelease?.version ?? availableRelease?.version)) {
       return { triggered: false, blockReason: 'version_skipped' };
     }
-    const idle = options.getSystemIdle?.() ?? { state: 'unknown' as UpdateSystemIdleState, idleSeconds: 0 };
-    const readiness = computeReadiness(true);
-    const blockReason = getIdleAutoInstallBlockReason({
+    const eligibility = {
       enabled: prefs.autoInstallOnIdle,
       status,
       isInstalling: installing,
       suppressedByFailure: Boolean(options.autoInstallSuppressed),
+    };
+    const blocker = getIdleUpdateEligibilityBlocker(eligibility);
+    if (blocker) return { triggered: false, blockReason: blocker };
+    const idle = options.getSystemIdle?.() ?? { state: 'unknown' as UpdateSystemIdleState, idleSeconds: 0 };
+    const readiness = computeReadiness(true);
+    const blockReason = getIdleAutoInstallBlockReason({
+      ...eligibility,
       readiness,
       idleState: idle.state,
       idleTimeSeconds: idle.idleSeconds,
@@ -757,7 +803,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
     if (options.prewarmBaseline && !prewarmTimer) {
       prewarmTimer = setTimeout(() => {
         prewarmTimer = undefined;
-        if (disposed || downloadingPromise || installing) return;
+        if (disposed || downloadingPromise || installing || nativeBusy) return;
         const prefs = readPreferences();
         if (prefs.sourceMode === 'disabled' || !prefs.autoDownload) return;
         const controller = new AbortController();
@@ -793,6 +839,8 @@ export function createUpdateService(options: UpdateServiceOptions) {
 
   function dispose(): void {
     disposed = true;
+    channelGeneration++;
+    clearProgressTimer();
     if (initialTimer) clearTimeout(initialTimer);
     if (pollTimer) clearInterval(pollTimer);
     initialTimer = undefined;
@@ -813,6 +861,9 @@ export function createUpdateService(options: UpdateServiceOptions) {
       const nextChannel: UpdateChannel =
         input.channel === 'beta' || input.channel === 'stable' ? input.channel : current.channel;
 
+      if (nextChannel !== current.channel && (installing || options.getPendingRestart?.()?.phase === 'restarting')) {
+        throw new HostError('UPDATE_ALREADY_RESTARTING');
+      }
       persistPreferences(
         {
           // Always pin to official source (legacy sourceMode/customFeedUrl fields are ignored).
@@ -829,8 +880,16 @@ export function createUpdateService(options: UpdateServiceOptions) {
       );
 
       if (nextChannel !== current.channel) {
-        // Drop cached release metadata when switching channels.
-        backend.cancelDownload?.();
+        // Invalidate callbacks before cancellation, which may synchronously emit progress.
+        channelGeneration++;
+        nativeBusy = false;
+        checkingPromise = undefined;
+        downloadingPromise = undefined;
+        abortPrewarm();
+        errorCode = undefined;
+        errorMessage = undefined;
+        lastCheckedAt = undefined;
+        backend.cancelDownload?.(true);
         availableRelease = undefined;
         downloadedRelease = undefined;
         downloadProgress = undefined;
@@ -928,6 +987,17 @@ export function createUpdateService(options: UpdateServiceOptions) {
   return {
     handlers,
     getState,
+    noteRunActivity(): void {
+      lastBusyAtMs = now();
+    },
+    getDownloadedVersion(): string | undefined {
+      if (status !== 'downloaded' || !backend.nativeInstallSupported) return undefined;
+      const version = downloadedRelease?.version ?? availableRelease?.version;
+      const prefs = readPreferences();
+      if (isVersionSkipped(prefs, version)) return undefined;
+      if (prefs.autoInstallOnIdle && !options.autoInstallSuppressed) computeReadiness(true);
+      return version;
+    },
     checkForUpdates,
     downloadAvailableUpdate,
     installAndRestart,
@@ -950,6 +1020,11 @@ export function createUpdateService(options: UpdateServiceOptions) {
       void checkForUpdates();
     },
     applyNativeEvent(nextStatus: UpdateStatusKind, release?: UpdateReleaseInfo, err?: string): void {
+      nativeRevision++;
+      nativeBusy = isUpdateBusy(nextStatus);
+      if (nativeBusy) {
+        abortPrewarm();
+      }
       status = nextStatus;
       if (release) {
         availableRelease = release;

@@ -91,7 +91,6 @@ export function buildDesktopUpdateHooks(options: {
   shutdownTimeoutMs: number;
   previousUpdateOutcome: PreviousInstallOutcome;
   getActiveTerminalCount: () => number;
-  isDownloadInFlight: () => boolean;
   teardownBeforeInstall: () => Promise<void>;
   markQuittingForUpdate: () => void;
   resetQuittingForUpdate?: () => void;
@@ -131,7 +130,6 @@ export function buildDesktopUpdateHooks(options: {
               channel,
               mirrorUrl: officialMirrorUrl,
               signal,
-              isDownloadInFlight: options.isDownloadInFlight,
               onLog: (lvl, msg, data) => options.onLog?.(lvl, msg, data),
             })
         : undefined,
