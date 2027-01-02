@@ -509,7 +509,10 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
               ...(skillLearningSuggestionIds.length > 0 ? { skillLearningSuggestionIds } : {}),
             })
           : undefined;
-      if (dismissedIds.length > 0) revision += 1;
+      if (dismissedIds.length > 0) {
+        revision += 1;
+        snapshotCache.clear();
+      }
       return { dismissedIds, skippedIds, ...(undoToken ? { undoToken } : {}) };
     };
 
@@ -622,7 +625,10 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           })
         : undefined;
 
-    if (previousCursors.length > 0) revision += 1;
+    if (previousCursors.length > 0) {
+      revision += 1;
+      snapshotCache.clear();
+    }
     return { markedCount: previousCursors.length, ...(undoToken ? { undoToken } : {}) };
   }
 
@@ -875,7 +881,10 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       });
     }
 
-    if (appliedCount > 0) revision += 1;
+    if (appliedCount > 0) {
+      revision += 1;
+      snapshotCache.clear();
+    }
     return {
       action,
       results,
@@ -923,7 +932,10 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           restoredCount += 1;
         }
       }
-      if (restoredCount > 0) revision += 1;
+      if (restoredCount > 0) {
+        revision += 1;
+        snapshotCache.clear();
+      }
       return { restoredCount };
     },
     'inbox.batchAction': async (input) => {

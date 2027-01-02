@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import type { Bot, Session } from '../domains/bots/types';
 import { listBotConversations } from '../domains/bots/list-sessions';
 import { resolveLatestSettledSessionTokens } from '../domains/bots/session-context-usage';
-import { applySessionMarkRead } from '../domains/bots/session-model-override';
+import { applySessionMarkRead, applySessionMarkUnread } from '../domains/bots/session-model-override';
 import { createUnifiedInbox } from '../domains/inbox';
 import { mcpAuthRequiredSourceProvider } from '../domains/mcp-auth-inbox-source';
 import { buildSessionsOverview } from '../domains/sessions/overview';
@@ -197,20 +197,22 @@ describe('run_meta materialized summary table & Unified Inbox writeEpoch cache',
           endedAt: 9_210,
         }),
       );
-      store.put(
-        STORE_TABLES.runs,
-        makeHeavySettledRun({
-          id: 'run-proactive-internal',
-          botId: bot.id,
-          sessionId: 'sess-chat-1',
-          trigger: 'proactive',
-          proactiveMode: 'loop_capture',
-          status: 'failed',
-          error: 'INTERNAL_LOOP_ERR',
-          createdAt: 9_500,
-          endedAt: 9_550,
-        }),
-      );
+      for (let i = 0; i < 18; i += 1) {
+        store.put(
+          STORE_TABLES.runs,
+          makeHeavySettledRun({
+            id: `run-proactive-internal-${i}`,
+            botId: bot.id,
+            sessionId: 'sess-chat-1',
+            trigger: 'proactive',
+            proactiveMode: 'loop_capture',
+            status: 'failed',
+            error: 'INTERNAL_LOOP_ERR',
+            createdAt: 9_500 + i,
+            endedAt: 9_550 + i,
+          }),
+        );
+      }
       store.put(
         STORE_TABLES.runs,
         makeHeavySettledRun({
@@ -222,6 +224,11 @@ describe('run_meta materialized summary table & Unified Inbox writeEpoch cache',
         }),
       );
 
+      // Seed a legacy malformed run row missing `request.target` to verify backfill converges in 1 pass.
+      store
+        .db!.prepare("INSERT INTO records (scope, id, body) VALUES ('runs', 'run-legacy-minimal', ?)")
+        .run(JSON.stringify({ id: 'run-legacy-minimal', status: 'cancelled', createdAt: 100 }));
+
       // Simulate upgrading from v26 (drop run_meta and downgrade user_version) -> reopen must backfill cleanly.
       store.db!.exec('DROP TABLE run_meta; PRAGMA user_version = 26;');
       store.close();
@@ -230,7 +237,7 @@ describe('run_meta materialized summary table & Unified Inbox writeEpoch cache',
       const versionRow = store.db!.prepare('PRAGMA user_version').get() as { user_version: number };
       assert.equal(versionRow.user_version, CURRENT_SCHEMA_VERSION);
       const metaCnt = (store.db!.prepare('SELECT COUNT(*) AS c FROM run_meta').get() as { c: number }).c;
-      assert.equal(metaCnt, 45);
+      assert.equal(metaCnt, 63);
 
       // Transaction rollback must not leave orphan run_meta rows.
       assert.throws(() => {
@@ -243,11 +250,11 @@ describe('run_meta materialized summary table & Unified Inbox writeEpoch cache',
         });
       });
       const afterRollbackCnt = (store.db!.prepare('SELECT COUNT(*) AS c FROM run_meta').get() as { c: number }).c;
-      assert.equal(afterRollbackCnt, 45);
+      assert.equal(afterRollbackCnt, 63);
 
       // 1. queryInboxRunProjections surfaces `run-chat-fail` (ignoring steered cancelled & internal proactive).
       const projections = queryInboxRunProjections(store);
-      assert.equal(projections.length, 45);
+      assert.equal(projections.length, 63);
 
       // 2. listBotConversations &sessions.overview ignore steered & internal proactive runs, surfacing `error` state.
       const botConvs = listBotConversations({ store, assertBotExists: () => bot }, { botId: bot.id });
@@ -289,7 +296,7 @@ describe('run_meta materialized summary table & Unified Inbox writeEpoch cache',
       assert.equal(summaryList[0]?.steps, undefined);
       assert.equal(summaryList[0]?.text, '');
 
-      // 6. applySessionMarkRead advances watermark past both `lastAssistantMessageAt` (9000) and `latestErrorAt` (8500).
+      // 6. applySessionMarkRead & applySessionMarkUnread preserve error watermark even past >16 internal loop runs.
       const marked = applySessionMarkRead(
         {
           store,
@@ -298,6 +305,14 @@ describe('run_meta materialized summary table & Unified Inbox writeEpoch cache',
         { botId: bot.id, sessionId: 'sess-chat-1' },
       );
       assert.ok((marked.lastReadAt ?? 0) >= 9_000);
+      const unmarked = applySessionMarkUnread(
+        {
+          store,
+          getSession: (_b, sid) => store.get<Session>(STORE_TABLES.bot_sessions, sid)!,
+        },
+        { botId: bot.id, sessionId: 'sess-chat-1' },
+      );
+      assert.equal(unmarked?.latestActivityAt, 9_000);
 
       // 7. queryMcpServersAuthMeta skips multi-MB `tools` arrays while preserving auth status.
       store.put(STORE_TABLES.mcp_servers, {
@@ -336,7 +351,7 @@ describe('run_meta materialized summary table & Unified Inbox writeEpoch cache',
       // Raw SQL deletion on `records(scope='runs')` cascades to `run_meta` via temp trigger.
       store.db!.prepare("DELETE FROM records WHERE scope = 'runs' AND id = ?").run('run-trial-1');
       const afterRawDel = (store.db!.prepare('SELECT COUNT(*) AS c FROM run_meta').get() as { c: number }).c;
-      assert.equal(afterRawDel, 44);
+      assert.equal(afterRawDel, 62);
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -401,10 +416,25 @@ describe('run_meta materialized summary table & Unified Inbox writeEpoch cache',
       assert.equal(sourceEvalCount, 2);
       assert.ok(snapWithPairing.items.some((i) => i.ref === 'pair-1'));
 
-      // SQLite write advances writeEpoch -> invalidates cache immediately.
-      store.put(STORE_TABLES.bots, { id: 'b-new', name: 'New Bot' });
-      inbox.handlers['inbox.snapshot']!({ includeResolved: false });
+      // Real post-prime state change: write unread session + notifyChanged() (bumps revision 1 -> 2),
+      // then 5 client `inbox.snapshot` reads at the same writeEpoch MUST STILL hit the cache!
+      store.put(STORE_TABLES.bots, { id: 'b-new', name: 'New Bot', archived: false });
+      store.put(STORE_TABLES.bot_sessions, {
+        id: 's-unread',
+        botId: 'b-new',
+        purpose: 'chat',
+        archived: false,
+        lastReadAt: 0,
+        lastAssistantMessageAt: 5_000,
+        updatedAt: 5_000,
+      });
+      inbox.notifyChanged();
       assert.equal(sourceEvalCount, 3);
+      for (let i = 0; i < 5; i += 1) {
+        const clientSnap = inbox.handlers['inbox.snapshot']!({ includeResolved: false }) as { revision: number };
+        assert.equal(clientSnap.revision, 2);
+      }
+      assert.equal(sourceEvalCount, 3, 'client snapshots right after notifyChanged revision bump must hit cache');
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });

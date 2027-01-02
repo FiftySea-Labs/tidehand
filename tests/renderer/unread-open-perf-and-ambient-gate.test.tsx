@@ -79,6 +79,11 @@ describe('Unread conversation open performance, ResizeObserver loop prevention, 
       // Verify `conversations.page`, `projects.list`, `runs.list`, and `models.list` are NOT invalidated by `markRead` scopes!
       const markReadEvent = { scopes: invalidationEvents[0] };
       expect(shouldRefreshForScopes(inferWatchedScopes('conversations.page'), markReadEvent)).toBe(false);
+      expect(
+        shouldRefreshForScopes(inferWatchedScopes('groupChats.messages.page'), {
+          scopes: ['group_sessions', 'inbox_triage'],
+        }),
+      ).toBe(false);
       expect(shouldRefreshForScopes(inferWatchedScopes('projects.list'), markReadEvent)).toBe(false);
       expect(shouldRefreshForScopes(inferWatchedScopes('runs.list'), markReadEvent)).toBe(false);
       expect(shouldRefreshForScopes(inferWatchedScopes('models.list'), markReadEvent)).toBe(false);
@@ -191,6 +196,21 @@ describe('Unread conversation open performance, ResizeObserver loop prevention, 
       expect(virtualizer.isVirtualized()).toBe(true);
       // Scroll element must already be pre-positioned near index 56 (> 7,000px), never left at 0!
       expect(scroller.scrollTop).toBeGreaterThan(7_000);
+
+      // Two-stage hydration (CR P1-3): switching to another unread session that starts with 1 streaming stub
+      // (`count = 1`, `!isVirt`) before 64 persisted messages arrive must NOT drop pre-positioning!
+      scroller.scrollTop = 0;
+      setSessionKey('bot-1:two-stage-unread-sess');
+      setCount(1);
+      setTargetIdx(undefined);
+      flush();
+      expect(virtualizer.isVirtualized()).toBe(false);
+
+      setCount(VIRTUALIZATION_ENABLE_THRESHOLD + 28); // 64
+      setTargetIdx(50);
+      flush();
+      expect(virtualizer.isVirtualized()).toBe(true);
+      expect(scroller.scrollTop).toBeGreaterThan(6_000);
     } finally {
       dispose();
     }

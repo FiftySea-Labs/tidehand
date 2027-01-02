@@ -11,7 +11,7 @@ import { classifyPendingMigrations } from './migration-backup-policy';
 import { migrateTaskToFlow } from './migrate-task-to-flow';
 import { createProjectFileFtsIndex } from './project-fts';
 import { pruneWorkspaceRetention, type RetentionPruneOptions, type RetentionPruneResult } from './retention-pruner';
-import { createRunMetaSyncController, RUN_META_MIGRATION_SQL } from './run-meta';
+import { createRunMetaSyncController, RUN_META_MIGRATION_SQL, type RunMetaSyncController } from './run-meta';
 import { clearStatementCache, prepareCached } from './statement-cache';
 import { startWalCheckpointer, WAL_AUTOCHECKPOINT_BACKSTOP } from './wal-checkpointer';
 import { HostError, type Item, type RunEvent, type Store } from '../../shared/host';
@@ -687,6 +687,7 @@ export function openWorkspace(
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const path = join(root, 'workspace.sqlite');
   const db = new DatabaseSync(path);
+  let runMeta: RunMetaSyncController;
   try {
     chmodSync(path, 0o600);
     db.exec('PRAGMA busy_timeout=5000;');
@@ -722,6 +723,7 @@ export function openWorkspace(
         throw error;
       }
     }
+    runMeta = createRunMetaSyncController(db);
   } catch (error) {
     db.close();
     throw error;
@@ -729,7 +731,6 @@ export function openWorkspace(
 
   const ftsIndexer = startAsyncFtsIndexer(path);
   const walCheckpointer = startWalCheckpointer(path);
-  const runMeta = createRunMetaSyncController(db);
   let writeEpoch = 1;
 
   const read = db.prepare('SELECT body FROM records WHERE scope=? AND id=?');

@@ -13,7 +13,7 @@ export interface InboxSnapshotCacheLookup {
 }
 
 export interface InboxSnapshotCache {
-  get(params: InboxSnapshotCacheLookup): { hit?: UnifiedInboxSnapshot; adapterSig: string; preEpoch?: number };
+  get(params: InboxSnapshotCacheLookup): { hit?: UnifiedInboxSnapshot; adapterSig: string };
   set(params: InboxSnapshotCacheLookup & { adapterSig: string }, snapshot: UnifiedInboxSnapshot): void;
   clear(): void;
 }
@@ -22,9 +22,10 @@ export interface InboxSnapshotCache {
  * Short-lived `writeEpoch`-gated Unified Inbox snapshot cache.
  *
  * Coalesces concurrent `inbox.snapshot` reads arriving from Desktop and multiple paired
- * Mobile devices right after `notifyChanged()` broadcasts `inbox.changed`, while invalidating
- * immediately on any SQLite write (`writeEpoch`), inbox revision bump, 1-second TTL boundary,
- * or live in-memory runtime adapter change (browser takeover, CUA TCC status, QR pairing).
+ * Mobile devices right after `notifyChanged()` broadcasts `inbox.changed` (even after
+ * `notifyChanged()` advances `revision` from `R` to `R + 1` at the same `writeEpoch`),
+ * while invalidating immediately on any SQLite write (`writeEpoch`), 1-second TTL boundary,
+ * explicit `clear()`, or live in-memory runtime adapter change.
  */
 export function createInboxSnapshotCache(store: Store, adapters: InboxRuntimeAdapters): InboxSnapshotCache {
   const entries = new Map<string, UnifiedInboxSnapshot>();
@@ -45,7 +46,7 @@ export function createInboxSnapshotCache(store: Store, adapters: InboxRuntimeAda
   }
 
   function makeKey(epoch: number, params: InboxSnapshotCacheLookup, adapterSig: string): string {
-    return `${epoch}\u0000${Math.floor(params.nowMs / 1000)}\u0000${params.revision}\u0000${params.principalId}\u0000${params.includeResolved ? 1 : 0}\u0000${params.limit}\u0000${adapterSig}`;
+    return `${epoch}\u0000${Math.floor(params.nowMs / 1000)}\u0000${params.principalId}\u0000${params.includeResolved ? 1 : 0}\u0000${params.limit}\u0000${adapterSig}`;
   }
 
   return {
@@ -57,7 +58,6 @@ export function createInboxSnapshotCache(store: Store, adapters: InboxRuntimeAda
       const adapterSig = buildAdapterSignature(params.nowMs);
       const cached = entries.get(makeKey(preEpoch, params, adapterSig));
       return {
-        preEpoch,
         adapterSig,
         ...(cached ? { hit: { ...cached, revision: params.revision, generatedAt: params.nowMs } } : {}),
       };
@@ -65,6 +65,10 @@ export function createInboxSnapshotCache(store: Store, adapters: InboxRuntimeAda
     set(params, snapshot) {
       const postEpoch = getStoreWriteEpoch();
       if (postEpoch === undefined) return;
+      Object.freeze(snapshot.counts);
+      Object.freeze(snapshot.items);
+      Object.freeze(snapshot.unreadConversations);
+      Object.freeze(snapshot.resolved);
       const key = makeKey(postEpoch, params, params.adapterSig);
       if (entries.size >= MAX_SNAPSHOT_CACHE_ENTRIES) {
         const oldest = entries.keys().next().value;

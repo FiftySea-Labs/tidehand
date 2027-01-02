@@ -629,7 +629,7 @@ export function createRuntime(
           return decorateRun(checkpoints.getLiveRun(parsed.id) ?? parsed);
         });
       }
-      return queryRecentRunsBounded(store, Number.MAX_SAFE_INTEGER)
+      const filteredFallback = queryRecentRunsBounded(store, Number.MAX_SAFE_INTEGER)
         .map((run) => checkpoints.getLiveRun(run.id) ?? run)
         .filter(
           (run) =>
@@ -640,9 +640,23 @@ export function createRuntime(
               (run.request.trigger === 'group_message' && run.request.target.groupChatId === groupChatId)) &&
             (!groupSessionId || run.request.target.groupSessionId === groupSessionId) &&
             (!status || run.status === status),
-        )
-        .slice(0, requestedLimit)
-        .map(decorateRun);
+        );
+      let windowedFallback = filteredFallback.slice(0, requestedLimit);
+      if (requestedProjection === 'chat' && activeSessionId && !sessionId && botId) {
+        const priority = filteredFallback.filter(
+          (r) => !terminal(r.status) || r.request.target.sessionId === activeSessionId,
+        );
+        if (priority.length >= requestedLimit) {
+          windowedFallback = priority.slice(0, requestedLimit);
+        } else if (priority.length > 0) {
+          const keepIds = new Set(priority.map((r) => r.id));
+          const rest = filteredFallback.filter((r) => !keepIds.has(r.id)).slice(0, requestedLimit - priority.length);
+          windowedFallback = [...priority, ...rest].sort(
+            (a, b) => b.createdAt - a.createdAt || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0),
+          );
+        }
+      }
+      return windowedFallback.map(decorateRun);
     },
     'runs.get': (input) => publicRun(get(runId(input))!),
     'runs.events': (input) => {

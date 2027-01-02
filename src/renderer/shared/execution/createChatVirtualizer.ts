@@ -484,6 +484,7 @@ export function createChatVirtualizer<
         if (sessionChanged) {
           virtualizer.itemSizeCache.clear();
           virtualizer.measurementsCache = [];
+          virtualizer.options.initialOffset = 0;
           stableItems.clear();
           unmeasuredRows.clear();
           keptSelectedRows = undefined;
@@ -500,19 +501,26 @@ export function createChatVirtualizer<
         }
         let nextInitialOffset = virtualizer.options.initialOffset;
         if (pendingSessionPreposition && count > 0) {
-          pendingSessionPreposition = false;
-          if (isVirt && options.sessionKey !== undefined) {
-            const scroller = options.getScrollElement();
-            const viewportH = scroller && scroller.clientHeight > 0 ? scroller.clientHeight : 640;
-            const targetTop = computeEstimatedInitialScrollTop(count, scrollMargin, initialTargetIdx, viewportH);
-            nextInitialOffset = targetTop;
-            if (scroller) {
-              if (options.adjustScrollTop) {
-                options.adjustScrollTop(() => targetTop);
-              } else {
-                scroller.scrollTop = targetTop;
+          if (isVirt) {
+            pendingSessionPreposition = false;
+            if (options.sessionKey !== undefined) {
+              const scroller = options.getScrollElement();
+              const viewportH = scroller && scroller.clientHeight > 0 ? scroller.clientHeight : 640;
+              const targetTop = computeEstimatedInitialScrollTop(count, scrollMargin, initialTargetIdx, viewportH);
+              nextInitialOffset = targetTop;
+              if (scroller) {
+                if (options.adjustScrollTop) {
+                  options.adjustScrollTop(() => targetTop);
+                } else {
+                  scroller.scrollTop = targetTop;
+                }
               }
             }
+          } else if (count >= 4) {
+            // Persisted history hydrated as a genuinely short non-virtualized conversation;
+            // keep `pendingSessionPreposition` armed only across 1–3 item optimistic/streaming
+            // stubs before `conversations.page` lands with a >36-message page.
+            pendingSessionPreposition = false;
           }
         }
         syncScrollEndThreshold(virtualizer);

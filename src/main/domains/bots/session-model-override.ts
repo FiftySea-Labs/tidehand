@@ -264,7 +264,7 @@ export function applySessionPlanMode(
 }
 
 function resolveLatestBotSessionErrorAt(store: Store, botId: string, sessionId: string): number {
-  const fastSessionRuns = queryRunMetaForSession(store, sessionId, { botId, limit: 16 });
+  const fastSessionRuns = queryRunMetaForSession(store, sessionId, { botId });
   const candidates =
     fastSessionRuns ?? queryRunsForBot(store, botId).filter((r) => r.request.target.sessionId === sessionId);
   const sRuns = candidates.filter((r) => !isInternalProactiveReflectionRun(r) && !isSupersededSteerRun(r));

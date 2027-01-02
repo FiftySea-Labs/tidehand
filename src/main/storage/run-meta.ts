@@ -181,71 +181,85 @@ type RunMetaTuple = [
   metaJson: string,
 ];
 
-export function serializeRunToMetaTuple(rawItem: unknown): RunMetaTuple | undefined {
-  if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) return undefined;
-  const run = rawItem as Partial<Run> & { updatedAt?: unknown };
-  const id = typeof run.id === 'string' ? run.id : '';
-  const req = run.request;
-  if (!id || !req || typeof req !== 'object' || !req.executor || !req.target) return undefined;
+export function serializeRunToMetaTuple(rawItem: unknown, fallbackId?: string): RunMetaTuple | undefined {
+  const obj =
+    rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem)
+      ? (rawItem as Partial<Run> & { updatedAt?: unknown })
+      : {};
+  const id = typeof obj.id === 'string' && obj.id ? obj.id : (fallbackId ?? '');
+  if (!id) return undefined;
 
-  const status = typeof run.status === 'string' && run.status ? run.status : 'queued';
-  const trigger = typeof req.trigger === 'string' && req.trigger ? req.trigger : 'bot_message';
-  const executorKind = typeof req.executor.kind === 'string' ? req.executor.kind : 'bot';
-  const executorId = typeof req.executor.id === 'string' ? req.executor.id : '';
-  const target = req.target as Record<string, unknown>;
+  const rawReq =
+    obj.request && typeof obj.request === 'object' && !Array.isArray(obj.request)
+      ? (obj.request as Partial<RunRequest>)
+      : {};
+  const rawExec =
+    rawReq.executor && typeof rawReq.executor === 'object' && !Array.isArray(rawReq.executor)
+      ? rawReq.executor
+      : ({ kind: 'bot', id: '' } as const);
+  const rawTarget =
+    rawReq.target && typeof rawReq.target === 'object' && !Array.isArray(rawReq.target)
+      ? (rawReq.target as RunRequest['target'])
+      : ({} as RunRequest['target']);
+
+  const status = typeof obj.status === 'string' && obj.status ? obj.status : 'queued';
+  const trigger = typeof rawReq.trigger === 'string' && rawReq.trigger ? rawReq.trigger : 'bot_message';
+  const executorKind = typeof rawExec.kind === 'string' ? rawExec.kind : 'bot';
+  const executorId = typeof rawExec.id === 'string' ? rawExec.id : '';
+  const target = rawTarget as Record<string, unknown>;
   const sessionId = typeof target.sessionId === 'string' ? target.sessionId : '';
   const groupChatId = typeof target.groupChatId === 'string' ? target.groupChatId : '';
   const groupSessionId = typeof target.groupSessionId === 'string' ? target.groupSessionId : '';
   const groupRoundId = typeof target.groupRoundId === 'string' ? target.groupRoundId : '';
-  const parentRunId = typeof req.parentRunId === 'string' ? req.parentRunId : '';
+  const parentRunId = typeof rawReq.parentRunId === 'string' ? rawReq.parentRunId : '';
 
-  const createdAt = typeof run.createdAt === 'number' && Number.isFinite(run.createdAt) ? run.createdAt : 0;
-  const startedAt = typeof run.startedAt === 'number' && Number.isFinite(run.startedAt) ? run.startedAt : null;
-  const endedAt = typeof run.endedAt === 'number' && Number.isFinite(run.endedAt) ? run.endedAt : null;
-  const updatedAt = typeof run.updatedAt === 'number' && Number.isFinite(run.updatedAt) ? run.updatedAt : null;
-  const error = typeof run.error === 'string' ? run.error : null;
-  const needsVerification = run.needsVerification === true ? 1 : 0;
-  const errorDismissed = run.errorDismissed === true ? 1 : 0;
-  const steeredIntoRunId = typeof run.steeredIntoRunId === 'string' ? run.steeredIntoRunId : '';
+  const createdAt = typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : 0;
+  const startedAt = typeof obj.startedAt === 'number' && Number.isFinite(obj.startedAt) ? obj.startedAt : null;
+  const endedAt = typeof obj.endedAt === 'number' && Number.isFinite(obj.endedAt) ? obj.endedAt : null;
+  const updatedAt = typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : null;
+  const error = typeof obj.error === 'string' ? obj.error : null;
+  const needsVerification = obj.needsVerification === true ? 1 : 0;
+  const errorDismissed = obj.errorDismissed === true ? 1 : 0;
+  const steeredIntoRunId = typeof obj.steeredIntoRunId === 'string' ? obj.steeredIntoRunId : '';
 
   const inputObj =
-    req.input && typeof req.input === 'object' && !Array.isArray(req.input)
-      ? (req.input as Record<string, unknown>)
+    rawReq.input && typeof rawReq.input === 'object' && !Array.isArray(rawReq.input)
+      ? (rawReq.input as Record<string, unknown>)
       : undefined;
   const proactiveInputMode = typeof inputObj?.mode === 'string' ? inputObj.mode : '';
-  const hasSwitchOffer = run.switchOffer && typeof run.switchOffer === 'object' ? 1 : 0;
+  const hasSwitchOffer = obj.switchOffer && typeof obj.switchOffer === 'object' ? 1 : 0;
   const resObj =
-    run.result && typeof run.result === 'object' && !Array.isArray(run.result)
-      ? (run.result as Record<string, unknown>)
+    obj.result && typeof obj.result === 'object' && !Array.isArray(obj.result)
+      ? (obj.result as Record<string, unknown>)
       : undefined;
   const hasGuardrail = resObj?.browserAuthRequired || resObj?.unattendedBlocked || resObj?.mcpAuthRequired ? 1 : 0;
 
-  const inputLite = extractLightweightInput(req.input);
-  const resultLite = extractLightweightResult(run.result);
+  const inputLite = extractLightweightInput(rawReq.input);
+  const resultLite = extractLightweightResult(obj.result);
 
   const meta: CompactRunMetaJson = {
-    ...(typeof run.version === 'number' ? { version: run.version } : {}),
-    ...(typeof run.lastSeq === 'number' ? { lastSeq: run.lastSeq } : {}),
-    ...(typeof req.requestId === 'string' && req.requestId !== id ? { requestId: req.requestId } : {}),
-    executor: req.executor,
-    target: req.target,
-    ...(req.origin ? { origin: req.origin } : {}),
-    ...(req.modelOverride ? { modelOverride: req.modelOverride } : {}),
-    ...(Array.isArray(req.inputRefs) && req.inputRefs.length > 0 ? { inputRefs: req.inputRefs } : {}),
-    ...(req.detachFromParent ? { detachFromParent: true } : {}),
+    ...(typeof obj.version === 'number' ? { version: obj.version } : {}),
+    ...(typeof obj.lastSeq === 'number' ? { lastSeq: obj.lastSeq } : {}),
+    ...(typeof rawReq.requestId === 'string' && rawReq.requestId !== id ? { requestId: rawReq.requestId } : {}),
+    executor: rawExec,
+    target: rawTarget,
+    ...(rawReq.origin ? { origin: rawReq.origin } : {}),
+    ...(rawReq.modelOverride ? { modelOverride: rawReq.modelOverride } : {}),
+    ...(Array.isArray(rawReq.inputRefs) && rawReq.inputRefs.length > 0 ? { inputRefs: rawReq.inputRefs } : {}),
+    ...(rawReq.detachFromParent ? { detachFromParent: true } : {}),
     ...(inputLite ? { inputLite } : {}),
-    ...(typeof run.queueOrder === 'number' ? { queueOrder: run.queueOrder } : {}),
-    ...(typeof run.editLockedAt === 'number' ? { editLockedAt: run.editLockedAt } : {}),
-    ...(run.restorePaused ? { restorePaused: true } : {}),
-    ...(run.restorePauseReason !== undefined ? { restorePauseReason: run.restorePauseReason } : {}),
-    ...(run.userPaused ? { userPaused: true } : {}),
-    ...(typeof run.userPausedAt === 'number' ? { userPausedAt: run.userPausedAt } : {}),
-    ...(typeof run.totalStepCount === 'number' ? { totalStepCount: run.totalStepCount } : {}),
-    ...(typeof run.modelRetryAt === 'number' ? { modelRetryAt: run.modelRetryAt } : {}),
-    ...(run.errorDetail ? { errorDetail: run.errorDetail } : {}),
-    ...(run.switchOffer ? { switchOffer: run.switchOffer } : {}),
-    ...(run.actualModel ? { actualModel: run.actualModel } : {}),
-    ...(run.usage ? { usage: run.usage } : {}),
+    ...(typeof obj.queueOrder === 'number' ? { queueOrder: obj.queueOrder } : {}),
+    ...(typeof obj.editLockedAt === 'number' ? { editLockedAt: obj.editLockedAt } : {}),
+    ...(obj.restorePaused ? { restorePaused: true } : {}),
+    ...(obj.restorePauseReason !== undefined ? { restorePauseReason: obj.restorePauseReason } : {}),
+    ...(obj.userPaused ? { userPaused: true } : {}),
+    ...(typeof obj.userPausedAt === 'number' ? { userPausedAt: obj.userPausedAt } : {}),
+    ...(typeof obj.totalStepCount === 'number' ? { totalStepCount: obj.totalStepCount } : {}),
+    ...(typeof obj.modelRetryAt === 'number' ? { modelRetryAt: obj.modelRetryAt } : {}),
+    ...(obj.errorDetail ? { errorDetail: obj.errorDetail } : {}),
+    ...(obj.switchOffer ? { switchOffer: obj.switchOffer } : {}),
+    ...(obj.actualModel ? { actualModel: obj.actualModel } : {}),
+    ...(obj.usage ? { usage: obj.usage } : {}),
     ...(resultLite ? { result: resultLite } : {}),
   };
 
@@ -428,16 +442,20 @@ export function createRunMetaSyncController(db: DatabaseSync): RunMetaSyncContro
     db.exec('BEGIN IMMEDIATE');
     try {
       db.exec('DELETE FROM run_meta');
-      const rows = db.prepare("SELECT body FROM records WHERE scope = 'runs'").all() as Array<{ body?: string }>;
+      const rows = db.prepare("SELECT id, body FROM records WHERE scope = 'runs'").all() as Array<{
+        id?: string;
+        body?: string;
+      }>;
       for (const row of rows) {
-        if (typeof row.body !== 'string') continue;
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(row.body);
-        } catch {
-          continue;
+        let parsed: unknown = {};
+        if (typeof row.body === 'string') {
+          try {
+            parsed = JSON.parse(row.body);
+          } catch {
+            parsed = {};
+          }
         }
-        const tuple = serializeRunToMetaTuple(parsed);
+        const tuple = serializeRunToMetaTuple(parsed, row.id);
         if (tuple) upsertStmt.run(...tuple);
       }
       db.exec('COMMIT');

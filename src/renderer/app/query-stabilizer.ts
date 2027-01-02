@@ -184,6 +184,9 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action.startsWith('bots.') || action.startsWith('botGroups.') || action.startsWith('sidebarPrefs.')) {
     return ['bots', 'bot_groups', 'sidebar_prefs', 'sidebar_preferences', 'bot_sessions'];
   }
+  if (action === 'groupChats.messages.page') {
+    return ['group_messages', 'group_rounds'];
+  }
   if (action.startsWith('groupChats.messages')) {
     return ['group_messages', 'group_sessions', 'group_rounds'];
   }
