@@ -37,6 +37,8 @@ export function resolveUpdateErrorText(t: DesktopTranslate, code?: string): stri
       return t('desktop.settingsGeneral.updateServerIsTemporarilyUnavailable');
     case 'UPDATE_DOWNLOAD_FAILED':
       return t('desktop.settingsGeneral.failedToDownloadTheUpdate');
+    case 'UPDATE_DISK_FULL':
+      return t('desktop.settingsGeneral.updateDiskFull');
     case 'UPDATE_INSTALL_FAILED':
       return t('desktop.settingsGeneral.updateInstallFailed');
     case 'UPDATE_INVALID_CUSTOM_URL':
@@ -72,6 +74,7 @@ export function UpdateDialog(props: {
       : (props.state.downloadedRelease?.notes ?? props.state.availableRelease?.notes ?? '');
 
   const isDownloading = () => props.state.status === 'downloading' || props.state.status === 'superseding';
+  const isPaused = () => props.state.status === 'paused';
   const isDownloaded = () => props.state.status === 'downloaded';
   const isAvailable = () => props.state.status === 'available';
   const isInstalling = () => props.state.status === 'installing' || props.state.pendingRestart?.phase === 'restarting';
@@ -93,6 +96,22 @@ export function UpdateDialog(props: {
     setMoveRequired(false);
     void action.execute(
       () => invoke('updates.download', {}),
+      () => props.onRefresh(),
+    );
+  }
+
+  function handlePauseDownload() {
+    void action.execute(
+      () => invoke('updates.pauseDownload', {}),
+      () => props.onRefresh(),
+    );
+  }
+
+  function handleResumeDownload() {
+    setBlockedSummary('');
+    setMoveRequired(false);
+    void action.execute(
+      () => invoke('updates.resumeDownload', {}),
       () => props.onRefresh(),
     );
   }
@@ -191,6 +210,20 @@ export function UpdateDialog(props: {
     const eta = formatUpdateEta(remaining, p.bytesPerSecond);
     return eta ? t('desktop.settingsGeneral.updateEta', { eta }) : '';
   };
+  const resumedChipVisible = () => Boolean((progress()?.resumedFromBytes ?? 0) > 0 && !progress()?.incremental);
+  const pausedNoticeText = () => {
+    const p = progress();
+    const reason = p?.pausedReason ?? 'user';
+    if (reason === 'disk_full') {
+      return t('desktop.settingsGeneral.updatePausedDiskNotice', { pct: progressPercent() });
+    }
+    if (reason === 'network') {
+      return t('desktop.settingsGeneral.updatePausedNetworkNotice', { pct: progressPercent() });
+    }
+    return t('desktop.settingsGeneral.updatePausedUserNotice', {
+      bytes: formatUpdateBytes(p?.transferredBytes ?? 0),
+    });
+  };
 
   return (
     <Modal
@@ -232,6 +265,11 @@ export function UpdateDialog(props: {
                     {t('desktop.settingsGeneral.updateIncremental')}
                   </span>
                 </Show>
+                <Show when={resumedChipVisible()}>
+                  <span class="update-incremental-chip" data-testid="update-resumed-chip">
+                    {t('desktop.settingsGeneral.updateResumableChip')}
+                  </span>
+                </Show>
               </span>
               <span>{progressSizes()}</span>
             </div>
@@ -244,12 +282,56 @@ export function UpdateDialog(props: {
             >
               <div class="update-progress-fill" style={{ width: `${progressPercent()}%` }} />
             </div>
-            <Show when={progressSpeed() || progressEta()}>
+            <Show when={progressSpeed() || progressEta() || resumedChipVisible()}>
               <div class="update-progress-meta">
-                <span>{progressSpeed()}</span>
+                <span>
+                  {[
+                    progressSpeed(),
+                    resumedChipVisible()
+                      ? t('desktop.settingsGeneral.updateResumedFrom', {
+                          bytes: formatUpdateBytes(progress()?.resumedFromBytes ?? 0),
+                        })
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
                 <span>{progressEta()}</span>
               </div>
             </Show>
+            <Show
+              when={
+                progress()?.failedOver || (progress()?.source === 'github' && (progress()?.resumedFromBytes ?? 0) > 0)
+              }
+            >
+              <div class="update-rail-notice" data-testid="update-failover-rail">
+                <span>{t('desktop.settingsGeneral.updateFailoverGithubNotice')}</span>
+              </div>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={isPaused()}>
+          <div class="update-progress-block" data-testid="update-paused-block">
+            <div class="update-progress-head">
+              <span class="update-progress-label">
+                <span class="update-status-dot is-warning" aria-hidden="true" />
+                <span>{t('desktop.settingsGeneral.updateDownloadPaused')}</span>
+              </span>
+              <span>{progressSizes()}</span>
+            </div>
+            <div
+              class="update-progress-track"
+              role="progressbar"
+              aria-valuenow={progressPercent()}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div class="update-progress-fill is-paused" style={{ width: `${progressPercent()}%` }} />
+            </div>
+            <div class="update-rail-notice is-warning" data-testid="update-paused-rail">
+              <span>{pausedNoticeText()}</span>
+            </div>
           </div>
         </Show>
 
@@ -324,7 +406,11 @@ export function UpdateDialog(props: {
         <div class="update-dialog-footer">
           <Show
             when={
-              !isWhatsNew() && (isAvailable() || isDownloaded()) && !isDownloading() && !isInstalling() && !isDraining()
+              !isWhatsNew() &&
+              (isAvailable() || isDownloaded() || isPaused()) &&
+              !isDownloading() &&
+              !isInstalling() &&
+              !isDraining()
             }
           >
             <Action disabled={action.pending()} onClick={handleSkipVersion} data-testid="update-skip-btn">
@@ -332,9 +418,28 @@ export function UpdateDialog(props: {
             </Action>
           </Show>
           <div class="update-dialog-footer-actions">
+            <Show when={!isWhatsNew() && isDownloading()}>
+              <Action disabled={action.pending()} onClick={handlePauseDownload} data-testid="update-pause-btn">
+                {t('desktop.settingsGeneral.pauseDownload')}
+              </Action>
+            </Show>
             <Action disabled={action.pending()} onClick={props.onClose}>
-              {!isWhatsNew() && isDownloaded() ? t('desktop.settingsGeneral.updateLater') : t('desktop.base.close')}
+              {!isWhatsNew() && isDownloading()
+                ? t('desktop.settingsGeneral.downloadInBackground')
+                : !isWhatsNew() && isDownloaded()
+                  ? t('desktop.settingsGeneral.updateLater')
+                  : t('desktop.base.close')}
             </Action>
+            <Show when={!isWhatsNew() && isPaused() && props.state.nativeSupported}>
+              <Action
+                neutral
+                disabled={action.pending()}
+                onClick={handleResumeDownload}
+                data-testid="update-resume-btn"
+              >
+                {t('desktop.settingsGeneral.resumeDownload')}
+              </Action>
+            </Show>
             <Show when={!isWhatsNew() && isAvailable() && props.state.nativeSupported}>
               <Action neutral disabled={action.pending()} onClick={handleDownload}>
                 {t('desktop.settingsGeneral.download')}

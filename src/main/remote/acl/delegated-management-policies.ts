@@ -479,6 +479,8 @@ export const HOST_UPDATES_ACTIONS = [
   'hostUpdates.getState',
   'hostUpdates.check',
   'hostUpdates.download',
+  'hostUpdates.pauseDownload',
+  'hostUpdates.resumeDownload',
   'hostUpdates.install',
   'hostUpdates.cancelPendingRestart',
   'settings.getOverview',

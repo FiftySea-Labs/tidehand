@@ -38,6 +38,7 @@ export type UpdateStatusKind =
   | 'up_to_date'
   | 'available'
   | 'downloading'
+  | 'paused'
   | 'downloaded'
   | 'superseding'
   | 'installing'
@@ -267,6 +268,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
   let requiredUpdate: ForcedUpdateEvaluation | undefined;
   let checkingPromise: Promise<UpdateState> | undefined;
   let downloadingPromise: Promise<UpdateState> | undefined;
+  let pauseRequested = false;
   let installing = false;
   let disposed = false;
   let channelGeneration = 0;
@@ -493,8 +495,19 @@ export function createUpdateService(options: UpdateServiceOptions) {
     abortPrewarm();
     const generation = channelGeneration;
     const previousDownloaded = downloadedRelease;
+    const existingPaused = backend.inspectPausedDownload?.();
+    pauseRequested = false;
     status = isSuperseding ? 'superseding' : 'downloading';
-    downloadProgress = { percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 };
+    downloadProgress = existingPaused
+      ? {
+          percent: existingPaused.percent,
+          transferredBytes: existingPaused.transferredBytes,
+          totalBytes: existingPaused.totalBytes,
+          bytesPerSecond: 0,
+          resumedFromBytes: existingPaused.transferredBytes,
+          ...(existingPaused.source ? { source: existingPaused.source } : {}),
+        }
+      : { percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0 };
     errorMessage = undefined;
     errorCode = undefined;
     notifyChange();
@@ -544,16 +557,61 @@ export function createUpdateService(options: UpdateServiceOptions) {
         status = 'downloaded';
       } catch (error) {
         if (generation !== channelGeneration) return getState();
-        downloadProgress = undefined;
+        const classified = classifyDesktopUpdateError(error);
+        const resolvedCode = classified.code === 'UPDATE_CHECK_FAILED' ? 'UPDATE_DOWNLOAD_FAILED' : classified.code;
+        const pausedSnap = backend.inspectPausedDownload?.();
         if (isSuperseding && previousDownloaded) {
           // Preserve previously verified downloaded patch if the newer patch download fails.
+          downloadProgress = undefined;
           downloadedRelease = previousDownloaded;
           availableRelease = previousDownloaded;
           status = 'downloaded';
+        } else if (pauseRequested || (resolvedCode === 'UPDATE_DOWNLOAD_CANCELLED' && pausedSnap)) {
+          const fallbackBytes = downloadProgress?.transferredBytes ?? 0;
+          const fallbackTotal = downloadProgress?.totalBytes ?? availableRelease?.totalSize ?? 0;
+          const fallbackPct = downloadProgress?.percent ?? 0;
+          status = 'paused';
+          errorCode = undefined;
+          errorMessage = undefined;
+          downloadProgress = {
+            percent: pausedSnap?.percent ?? fallbackPct,
+            transferredBytes: pausedSnap?.transferredBytes ?? fallbackBytes,
+            totalBytes: pausedSnap?.totalBytes ?? fallbackTotal,
+            bytesPerSecond: 0,
+            resumedFromBytes: pausedSnap?.transferredBytes ?? fallbackBytes,
+            ...(pausedSnap?.source ? { source: pausedSnap.source } : {}),
+            pausedReason: 'user',
+          };
+        } else if (
+          pausedSnap &&
+          pausedSnap.transferredBytes > 0 &&
+          resolvedCode !== 'UPDATE_SIGNATURE_INVALID' &&
+          resolvedCode !== 'UPDATE_DOWNLOAD_CORRUPTED'
+        ) {
+          const pausedReason = resolvedCode === 'UPDATE_DISK_FULL' ? 'disk_full' : 'network';
+          status = 'paused';
+          errorCode = resolvedCode;
+          errorMessage = resolvedCode;
+          downloadProgress = {
+            percent: pausedSnap.percent,
+            transferredBytes: pausedSnap.transferredBytes,
+            totalBytes: pausedSnap.totalBytes,
+            bytesPerSecond: 0,
+            resumedFromBytes: pausedSnap.transferredBytes,
+            ...(pausedSnap.source ? { source: pausedSnap.source } : {}),
+            pausedReason,
+          };
+          options.onLog?.('warn', 'Desktop update download interrupted; breakpoint preserved for resume', {
+            errorCode: resolvedCode,
+            pausedReason,
+            transferredBytes: pausedSnap.transferredBytes,
+            totalBytes: pausedSnap.totalBytes,
+            channel: prefs.channel,
+          });
         } else {
-          const classified = classifyDesktopUpdateError(error);
+          downloadProgress = undefined;
           status = 'error';
-          errorCode = classified.code === 'UPDATE_CHECK_FAILED' ? 'UPDATE_DOWNLOAD_FAILED' : classified.code;
+          errorCode = resolvedCode;
           errorMessage = errorCode;
           options.onLog?.('warn', 'Desktop update download failed', {
             errorCode,
@@ -564,6 +622,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
         }
       } finally {
         acceptProgress = false;
+        pauseRequested = false;
         if (generation === channelGeneration) {
           downloadingPromise = undefined;
           notifyChange();
@@ -631,6 +690,20 @@ export function createUpdateService(options: UpdateServiceOptions) {
           if (result.downloaded) {
             downloadedRelease = result.release;
             status = 'downloaded';
+          } else if (
+            result.pausedState &&
+            (result.pausedState.pausedByUser || result.pausedState.pausedReason === 'disk_full' || !prefs.autoDownload)
+          ) {
+            downloadProgress = {
+              percent: result.pausedState.percent,
+              transferredBytes: result.pausedState.transferredBytes,
+              totalBytes: result.pausedState.totalBytes,
+              bytesPerSecond: 0,
+              resumedFromBytes: result.pausedState.transferredBytes,
+              ...(result.pausedState.source ? { source: result.pausedState.source } : {}),
+              pausedReason: result.pausedState.pausedReason ?? (result.pausedState.pausedByUser ? 'user' : 'network'),
+            };
+            status = 'paused';
           } else if (prefs.autoDownload && backend.download && backend.nativeInstallSupported) {
             checkingPromise = undefined;
             notifyChange();
@@ -831,10 +904,57 @@ export function createUpdateService(options: UpdateServiceOptions) {
     lastResumeAtMs = now();
     if (disposed || (!options.isPackaged && !options.backend)) return;
     const prefs = readPreferences();
+    if (
+      status === 'paused' &&
+      downloadProgress?.pausedReason === 'network' &&
+      prefs.autoDownload &&
+      availableRelease &&
+      backend.download &&
+      backend.nativeInstallSupported
+    ) {
+      void downloadAvailableUpdate(false);
+      return;
+    }
     if (!prefs.autoCheck) return;
     if (!lastCheckedAt || now() - lastCheckedAt >= wakeRecheckThresholdMs) {
       void checkForUpdates();
     }
+  }
+
+  function pauseDownload(): UpdateState {
+    if (status !== 'downloading' && status !== 'superseding') {
+      return getState();
+    }
+    pauseRequested = true;
+    const pausedSnap = backend.pauseDownload?.() ?? null;
+    if (!downloadingPromise) {
+      const bytes = pausedSnap?.transferredBytes ?? downloadProgress?.transferredBytes ?? 0;
+      const total = pausedSnap?.totalBytes ?? downloadProgress?.totalBytes ?? availableRelease?.totalSize ?? 0;
+      status = 'paused';
+      downloadProgress = {
+        percent: pausedSnap?.percent ?? downloadProgress?.percent ?? 0,
+        transferredBytes: bytes,
+        totalBytes: total,
+        bytesPerSecond: 0,
+        resumedFromBytes: bytes,
+        ...(pausedSnap?.source ? { source: pausedSnap.source } : {}),
+        pausedReason: 'user',
+      };
+      notifyChange();
+    }
+    return getState();
+  }
+
+  async function cancelDownload(): Promise<UpdateState> {
+    pauseRequested = false;
+    backend.cancelDownload?.(false, true);
+    downloadingPromise = undefined;
+    downloadProgress = undefined;
+    errorCode = undefined;
+    errorMessage = undefined;
+    status = downloadedRelease ? 'downloaded' : availableRelease ? 'available' : 'idle';
+    notifyChange();
+    return getState();
   }
 
   function dispose(): void {
@@ -973,6 +1093,9 @@ export function createUpdateService(options: UpdateServiceOptions) {
     },
     'updates.check': () => checkForUpdates(),
     'updates.download': () => downloadAvailableUpdate(false),
+    'updates.pauseDownload': () => pauseDownload(),
+    'updates.resumeDownload': () => downloadAvailableUpdate(false),
+    'updates.cancelDownload': () => cancelDownload(),
     'updates.installAndRestart': (input) => installAndRestart(input),
     'updates.openReleasePage': async () => {
       const target =
@@ -1000,6 +1123,8 @@ export function createUpdateService(options: UpdateServiceOptions) {
     },
     checkForUpdates,
     downloadAvailableUpdate,
+    pauseDownload,
+    cancelDownload,
     installAndRestart,
     canInstallOnQuit,
     installOnQuit,

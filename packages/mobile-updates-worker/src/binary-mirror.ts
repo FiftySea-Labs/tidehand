@@ -174,6 +174,21 @@ function matchesIfNoneMatch(header: string | null, etag: string): boolean {
   });
 }
 
+/**
+ * Evaluates an RFC 9110 §13.1.5 `If-Range` precondition against the current object ETag.
+ * Returns `true` when `If-Range` is absent (Range applies unconditionally) or when both
+ * the header value and stored ETag are strong entity-tags that match verbatim.
+ */
+export function matchesIfRange(header: string | null, etag: string): boolean {
+  if (header === null) return true;
+  const candidate = header.trim();
+  if (!candidate) return true;
+  const target = etag.trim();
+  if (!target) return false;
+  if (/^w\//i.test(candidate) || /^w\//i.test(target)) return false;
+  return candidate === target;
+}
+
 function buildBaseHeaders(artifact: ResolvedBinaryArtifact, head: BinaryMirrorObjectHead): Headers {
   const headers = new Headers({
     'Content-Type': head.httpMetadata?.contentType || artifact.contentType,
@@ -238,7 +253,8 @@ export async function handleBinaryMirrorRequest(
     return new Response(null, { status: 200, headers });
   }
 
-  const parsedRange = parseSingleByteRange(request.headers.get('range'), head.size);
+  const ifRangeMatched = matchesIfRange(request.headers.get('if-range'), head.httpEtag);
+  const parsedRange = ifRangeMatched ? parseSingleByteRange(request.headers.get('range'), head.size) : null;
   if (parsedRange === 'unsatisfiable') {
     return textResponse(416, 'Range not satisfiable.', {
       'Content-Range': `bytes */${head.size}`,

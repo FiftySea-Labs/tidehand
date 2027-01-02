@@ -90,7 +90,7 @@ test('R3b.1: allowlist derives 100% from REMOTE_ACTION_CONTRACTS with bit-for-bi
   const allCapsHash = computeAllowlistHash(allCaps);
 
   assert.equal(baseHash, 'd9c0c0c0');
-  assert.equal(allCapsHash, '84c65e2d');
+  assert.equal(allCapsHash, '6968cf84');
   const legacyCaps = new Set(allCaps);
   for (const capability of [
     'project-reading-handoff-v1',
@@ -100,12 +100,12 @@ test('R3b.1: allowlist derives 100% from REMOTE_ACTION_CONTRACTS with bit-for-bi
   ] as const) {
     legacyCaps.delete(capability);
   }
-  assert.equal(computeAllowlistHash(legacyCaps), '7639fd23');
+  assert.equal(computeAllowlistHash(legacyCaps), 'ec11e3c4');
   assert.equal(REMOTE_READ_ACTIONS.length, 43);
   assert.equal(REMOTE_WRITE_ACTIONS.length, 43);
-  assert.equal(Object.keys(REMOTE_CAPABILITY_ACTIONS).length, 306);
+  assert.equal(Object.keys(REMOTE_CAPABILITY_ACTIONS).length, 308);
   assert.equal(COALESCABLE_READ_ACTIONS.size, 37);
-  assert.equal(Object.keys(REMOTE_ACTION_TIMEOUT_MS).length, 74);
+  assert.equal(Object.keys(REMOTE_ACTION_TIMEOUT_MS).length, 75);
 
   for (const [action, contract] of Object.entries(REMOTE_ACTION_CONTRACTS)) {
     assert.equal(REMOTE_READ_ACTION_SET.has(action), contract.access === 'remote_read');

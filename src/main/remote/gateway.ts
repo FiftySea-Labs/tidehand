@@ -37,7 +37,7 @@ import {
   type RemoteAclStore,
 } from './acl';
 import { autoGrantCreatedDelegatedEntity } from './acl/delegated-management-policies';
-import { recordAttentionGatewayAudit, type RemoteAuditStore } from './audit';
+import { recordAttentionGatewayAudit, resolveHostUpdateAuditEvent, type RemoteAuditStore } from './audit';
 import { createAttachmentPreviewService } from './attachment-preview';
 import { createVideoPreviewService } from './video-preview';
 import { REMOTE_DEVICES_TABLE, type RemoteDeviceRecord } from './devices';
@@ -520,14 +520,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             outcome: response.ok ? 'ok' : 'error',
           });
         } else if (action.startsWith('hostUpdates.')) {
-          const auditEvent =
-            action === 'hostUpdates.check'
-              ? 'host_update.checked'
-              : action === 'hostUpdates.download'
-                ? 'host_update.downloaded'
-                : action === 'hostUpdates.cancelPendingRestart'
-                  ? 'host_update.drain_cancelled'
-                  : 'host_update.install_requested';
+          const auditEvent = resolveHostUpdateAuditEvent(action);
           const cleanVer =
             typeof sanitizedInput.expectedVersion === 'string'
               ? sanitizedInput.expectedVersion

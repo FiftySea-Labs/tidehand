@@ -196,6 +196,8 @@ const NON_LLM_WRITE_ACTIONS = new Set<string>([
   'remote.scheduleDelete',
   'hostUpdates.check',
   'hostUpdates.download',
+  'hostUpdates.pauseDownload',
+  'hostUpdates.resumeDownload',
   'hostUpdates.install',
   'hostUpdates.cancelPendingRestart',
 ]);

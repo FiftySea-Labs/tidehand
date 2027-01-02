@@ -137,4 +137,27 @@ Merge precedence with R2 `policy.json`:
    - Manual check distinguishes `update_available`, `up_to_date`, and `failed`, surfaces previously dismissed updates when triggered manually, and maps distinct install error codes (`INSTALL_PERMISSION_DENIED`, `APK_CHECKSUM_MISMATCH`, `APK_INSTALL_FAILED`, `OPEN_URL_FAILED`, `OTA_RELOAD_FAILED`) to accurate user feedback.
 4. `downloadAndInstallVerifiedApk` never loads APK bytes into JS memory, cleans up stale or failed APKs under `cacheDir/tidehand-updates/`, and aborts stalled downloads cleanly.
 5. `apps/mobile/eas.json` sets `TIDEHAND_ENABLE_SELF_UPDATE_APK: "1"` in `preview` and `production-apk` profiles (absent in `production` Play AAB), and `scripts/android-apk-release.ts` verifies `android.permission.REQUEST_INSTALL_PACKAGES` in direct-install APKs.
-6. `pnpm lint`, `pnpm typecheck`, `pnpm check:i18n`, `pnpm check:system-skills`, `pnpm --filter @tidehand/mobile-updates-worker test`, `pnpm test`, and `npm --prefix apps/mobile test` all pass.
+## 6. Resumable APK Downloads & Foreground Keepalive (2027-01-02)
+
+### 6.1 Motivation
+
+Previously, `runVerifiedApkInstallFlow()` used `expo-file-system`'s `createDownloadResumable` without persisting `resumeData`, deleted `targetUri` immediately on stall/error/cancel, restarted from 0% on R2-to-GitHub failover, lacked pause/resume/byte-speed progress controls, and did not reuse verified completed APKs when the user dismissed the system installer. Furthermore, `expo-file-system@18.1.11` (`FileSystemModule.kt`) opens `FileOutputStream(file, isResume)` unconditionally without validating HTTP `206` vs `200`/`4xx`/`5xx`, risking silent corruption on non-range responses.
+
+### 6.2 Architecture & Contracts
+
+1. **Edge Mirror Protocol (`packages/mobile-updates-worker/src/binary-mirror.ts`, `scripts/publish-android-mirror.mjs`)**:
+   - `binary-mirror.ts` enforces RFC 9110 `If-Range` strong-ETag validation (matching strong ETag serves `206 Partial Content`; mismatched or weak `If-Range` transparently falls back to `200 OK` full content).
+   - `policy.json` `surfaces.android` includes optional `apkSize` (exact byte length populated by `publish-android-mirror.mjs` and Tier 2B GitHub API fallback) for pre-download free-space checks and immediate byte progress rendering.
+2. **Native Kotlin Resumable Downloader (`apps/mobile/modules/tidehand-android-installer`)**:
+   - `ResumableApkDownloader.kt` streams via `HttpURLConnection` with a 64 KiB buffer into `cacheDir/tidehand-updates/tidehand-<version>-<sha12>.apk.part` alongside atomic `.meta.json` metadata (`version`, `expectedSha256`, `primaryUrl`, `fallbackUrl`, `activeSource`, `etag`, `totalBytes`, `downloadedBytes`, `pausedByUser`, `updatedAt`).
+   - Enforces HTTPS-only redirect validation (max 5 hops, stripping sensitive headers cross-origin), `StatFs` available-space preflight (`remaining + 32 MiB`, returning `APK_DISK_FULL` without discarding `.part`), strict `206` + `Content-Range: bytes <offset>-<end>/<total>` verification before appending, automatic truncation on `200 OK`, `416` EOF reconciliation, 60 s read-stall timeout, progress-aware retry budget, and same-SHA-256 cross-origin failover from R2 mirror to GitHub Releases preserving existing `.part` bytes.
+   - Reuses already-downloaded verified `tidehand-<version>-<sha12>.apk` files on disk (0-byte instant install after SHA-256 verification).
+   - `TideHandUpdateDownloadService.kt` (`foregroundServiceType="dataSync"`, reusing existing `FOREGROUND_SERVICE_DATA_SYNC` permission and strictly gated behind `isInstallerSupported()`) keeps active downloads alive across backgrounding/screen-lock with an ongoing progress notification offering inline **Pause** / **Resume** / **Cancel** actions, stopping foreground mode immediately when paused or settled and catching `ForegroundServiceStartNotAllowedException` cleanly.
+   - Exposes `inspectCachedApkUpdate`, `startOrResumeApkDownload`, `pauseApkDownload`, `cancelApkDownload`, and throttled `onApkDownloadEvent` updates on `TideHandAndroidInstallerModule`.
+   - Legacy native binaries (`<= 0.1.34`, lacking `startOrResumeApkDownload`) degrade gracefully in JS (`androidApkInstallerFlow.ts`), reusing intact cached APKs before falling back to the legacy download path.
+3. **Mobile Service & UX (`mobileUpdateService.ts`, `UpdatesSectionContent.tsx`, `UpdateReadyBanner.tsx`, `ForcedUpdateGate.tsx`)**:
+   - Extends `MobileApkInstallStage` with `'paused'` and `'ready_to_install'`, plus live byte progress (`apkDownloadedBytes`, `apkTotalBytes`, `apkBytesPerSecond`, `apkResumedFromBytes`, `apkActiveSource`, `apkPauseReason`).
+   - Adds `pauseApkDownload()`, `resumeApkDownload()`, `restartApkDownload()`, and `cancelApkDownload()`.
+   - Auto-resumes network-interrupted downloads (`apkPauseReason === 'network'`) via `expo-network` / foreground checks when connectivity returns (never overriding explicit user pauses); prompts before transferring `> 50 MiB` over metered cellular networks and pauses with confirmation when switching from Wi-Fi to cellular.
+   - Renders inline progress bar, bytes/speed, **Pause** / **Resume download** / **Restart**, and **Install now** controls across **Settings → Updates**, `UpdateReadyBanner`, and `ForcedUpdateGate` without nested cards.
+   - Google Play AAB builds remain 100% isolated (`isInAppApkInstallerSupported() === false`).

@@ -43,7 +43,7 @@ export function isSidebarUpdateBadgeVisible(state: UpdateStateData | undefined):
   if (state.status === 'downloading' || state.status === 'superseding' || state.status === 'installing') {
     return true;
   }
-  if (state.status !== 'available' && state.status !== 'downloaded') {
+  if (state.status !== 'available' && state.status !== 'downloaded' && state.status !== 'paused') {
     return false;
   }
   const version = resolveTargetUpdateVersion(state);

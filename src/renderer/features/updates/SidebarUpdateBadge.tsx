@@ -31,6 +31,12 @@ export function SidebarUpdateBadge(props: { desktop: boolean; variant?: 'pill' |
         ? t('desktop.settingsGeneral.updateBadgeDownloadingPct', { pct })
         : t('desktop.settingsGeneral.updateBadgeDownloading');
     }
+    if (state.status === 'paused') {
+      const pct = state.downloadProgress ? Math.round(state.downloadProgress.percent) : 0;
+      return pct > 0
+        ? t('desktop.settingsGeneral.updateBadgePausedPct', { pct })
+        : t('desktop.settingsGeneral.updateBadgePaused');
+    }
     if (state.status === 'installing') {
       return t('desktop.settingsGeneral.updateBadgeInstalling');
     }
@@ -40,7 +46,8 @@ export function SidebarUpdateBadge(props: { desktop: boolean; variant?: 'pill' |
   const dotClass = () => {
     const state = updates.data();
     if (!state) return 'sidebar-update-dot';
-    if (state.pendingRestart?.phase === 'draining') return 'sidebar-update-dot is-draining';
+    if (state.pendingRestart?.phase === 'draining' || state.status === 'paused')
+      return 'sidebar-update-dot is-draining';
     if (state.status === 'downloaded') return 'sidebar-update-dot is-ready';
     return 'sidebar-update-dot';
   };

@@ -18,6 +18,8 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.Executors
 
 class TideHandUpdateFileProvider : FileProvider()
 
@@ -31,6 +33,7 @@ class TideHandUpdateFileProvider : FileProvider()
 class TideHandAndroidInstallerModule : Module() {
   private val permissionLock = Any()
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val downloadExecutor = Executors.newSingleThreadExecutor()
   private var permissionPromise: Promise? = null
   private var permissionSettingsBackgrounded = false
   private var pendingCancelSettlement: Runnable? = null
@@ -39,6 +42,8 @@ class TideHandAndroidInstallerModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("TideHandAndroidInstaller")
+
+    Events("onApkDownloadEvent")
 
     Function("isGooglePlayServicesAvailable") {
       val context = appContext.reactContext ?: return@Function false
@@ -182,7 +187,35 @@ class TideHandAndroidInstallerModule : Module() {
       }
     }
 
+    OnCreate {
+      ResumableApkDownloader.onNotificationControl = { action, inspected ->
+        if (action == "pause" || action == "cancel") {
+          val total = inspected?.totalBytes
+          val dl = inspected?.downloadedBytes ?: 0L
+          val pct = if (total != null && total > 0L) ((dl * 100L) / total).toInt().coerceIn(0, 100) else null
+          sendEvent(
+            "onApkDownloadEvent",
+            mapOf(
+              "stage" to "paused",
+              "version" to ResumableApkDownloader.currentRequestVersion(),
+              "downloadedBytes" to dl.toDouble(),
+              "totalBytes" to total?.toDouble(),
+              "bytesPerSecond" to 0.0,
+              "percent" to pct,
+              "resumedFromBytes" to dl.toDouble(),
+              "activeSource" to (inspected?.activeSource ?: "primary"),
+              "failedOver" to false,
+              "pauseReason" to "user",
+              "errorCode" to null,
+              "fileUri" to null,
+            ),
+          )
+        }
+      }
+    }
+
     OnDestroy {
+      ResumableApkDownloader.onNotificationControl = null
       val pending = synchronized(permissionLock) {
         clearPendingCancelSettlementLocked()
         val current = permissionPromise
@@ -191,6 +224,149 @@ class TideHandAndroidInstallerModule : Module() {
         current
       }
       pending?.reject("ERR_INSTALL_CLOSED", "Installer activity closed", null)
+    }
+
+    AsyncFunction("inspectCachedApkUpdate") { version: String, expectedSha256: String, expectedSize: Double? ->
+      val context = requireNotNull(appContext.reactContext)
+      if (!declaresInstallPermission()) {
+        return@AsyncFunction mapOf(
+          "state" to "none",
+          "downloadedBytes" to 0.0,
+          "totalBytes" to null,
+          "pausedByUser" to false,
+          "pausedReason" to null,
+          "activeSource" to null,
+          "updatedAt" to null,
+          "fileUri" to null,
+        )
+      }
+      val updatesDir = File(context.cacheDir, "tidehand-updates")
+      val inspected = ResumableApkDownloader.inspectCachedUpdate(
+        updatesDir = updatesDir,
+        version = version,
+        expectedSha256 = expectedSha256,
+        expectedSize = expectedSize?.toLong()?.takeIf { it > 0L },
+      )
+      mapOf(
+        "state" to inspected.state,
+        "downloadedBytes" to inspected.downloadedBytes.toDouble(),
+        "totalBytes" to inspected.totalBytes?.toDouble(),
+        "pausedByUser" to inspected.pausedByUser,
+        "pausedReason" to inspected.pausedReason,
+        "activeSource" to inspected.activeSource,
+        "updatedAt" to inspected.updatedAt?.toDouble(),
+        "fileUri" to inspected.fileUri,
+      )
+    }
+
+    AsyncFunction("startOrResumeApkDownload") { options: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null || !declaresInstallPermission()) {
+        promise.resolve(mapOf("ok" to false, "stage" to "failed", "code" to "INSTALLER_UNSUPPORTED"))
+        return@AsyncFunction
+      }
+      val version = (options["version"] as? String)?.trim().orEmpty()
+      val primaryUrl = (options["primaryUrl"] as? String)?.trim().orEmpty()
+      val fallbackUrl = (options["fallbackUrl"] as? String)?.trim()?.ifEmpty { null }
+      val expectedSha256 = (options["expectedSha256"] as? String)?.trim().orEmpty()
+      val expectedSize = (options["expectedSize"] as? Number)?.toLong()?.takeIf { it > 0L }
+      val notificationTitle = (options["notificationTitle"] as? String)?.ifBlank { null }
+        ?: "TideHand v$version"
+      val pauseLabel = (options["pauseLabel"] as? String)?.ifBlank { null } ?: "Pause"
+      val cancelLabel = (options["cancelLabel"] as? String)?.ifBlank { null } ?: "Cancel"
+
+      if (version.isEmpty() || primaryUrl.isEmpty() || expectedSha256.isEmpty()) {
+        promise.resolve(mapOf("ok" to false, "stage" to "failed", "code" to "APK_VERIFY_FAILED"))
+        return@AsyncFunction
+      }
+
+      val updatesDir = File(context.cacheDir, "tidehand-updates")
+      downloadExecutor.execute {
+        try {
+          val outcome = ResumableApkDownloader.downloadOrResume(
+            updatesDir = updatesDir,
+            request = ApkDownloadRequest(
+              version = version,
+              primaryUrl = primaryUrl,
+              fallbackUrl = fallbackUrl,
+              expectedSha256 = expectedSha256,
+              expectedSize = expectedSize,
+            ),
+            onEvent = { ev ->
+              if (ev.stage == "downloading") {
+                val body = formatNotificationProgressBody(ev.downloadedBytes, ev.totalBytes, ev.bytesPerSecond)
+                TideHandUpdateDownloadService.startOrUpdate(
+                  context = context,
+                  title = notificationTitle,
+                  body = body,
+                  percent = ev.percent,
+                  pauseLabel = pauseLabel,
+                  cancelLabel = cancelLabel,
+                )
+              } else {
+                TideHandUpdateDownloadService.stop(context)
+              }
+              sendEvent(
+                "onApkDownloadEvent",
+                mapOf(
+                  "stage" to ev.stage,
+                  "version" to ev.version,
+                  "downloadedBytes" to ev.downloadedBytes.toDouble(),
+                  "totalBytes" to ev.totalBytes?.toDouble(),
+                  "bytesPerSecond" to ev.bytesPerSecond.toDouble(),
+                  "percent" to ev.percent,
+                  "resumedFromBytes" to ev.resumedFromBytes.toDouble(),
+                  "activeSource" to ev.activeSource,
+                  "failedOver" to ev.failedOver,
+                  "pauseReason" to ev.pauseReason,
+                  "errorCode" to ev.errorCode,
+                  "fileUri" to ev.fileUri,
+                ),
+              )
+            },
+          )
+          TideHandUpdateDownloadService.stop(context)
+          promise.resolve(
+            mapOf(
+              "ok" to outcome.ok,
+              "stage" to outcome.stage,
+              "fileUri" to outcome.fileUri,
+              "code" to outcome.code,
+              "downloadedBytes" to outcome.downloadedBytes.toDouble(),
+              "totalBytes" to outcome.totalBytes?.toDouble(),
+              "pauseReason" to outcome.pauseReason,
+            ),
+          )
+        } catch (error: Exception) {
+          TideHandUpdateDownloadService.stop(context)
+          promise.resolve(
+            mapOf(
+              "ok" to false,
+              "stage" to "failed",
+              "code" to "APK_DOWNLOAD_FAILED",
+            ),
+          )
+        }
+      }
+    }
+
+    AsyncFunction("pauseApkDownload") { reason: String? ->
+      val context = appContext.reactContext
+      if (context != null) TideHandUpdateDownloadService.stop(context)
+      val inspected = ResumableApkDownloader.requestPause(reason?.ifBlank { null } ?: "user")
+      mapOf(
+        "paused" to true,
+        "downloadedBytes" to (inspected?.downloadedBytes?.toDouble() ?: 0.0),
+        "totalBytes" to inspected?.totalBytes?.toDouble(),
+      )
+    }
+
+    AsyncFunction("cancelApkDownload") { deletePartial: Boolean, version: String?, expectedSha256: String? ->
+      val context = appContext.reactContext
+      val updatesDir = context?.let { File(it.cacheDir, "tidehand-updates") }
+      if (context != null) TideHandUpdateDownloadService.stop(context)
+      ResumableApkDownloader.requestCancel(deletePartial, updatesDir, version, expectedSha256)
+      true
     }
 
     AsyncFunction("verifyAndInstallApk") { fileUri: String, expectedVersion: String, expectedSha256: String ->
@@ -264,6 +440,23 @@ class TideHandAndroidInstallerModule : Module() {
     val context = appContext.reactContext ?: return false
     return context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
       .requestedPermissions?.contains(Manifest.permission.REQUEST_INSTALL_PACKAGES) == true
+  }
+
+  private fun formatNotificationProgressBody(downloaded: Long, total: Long?, bytesPerSecond: Long): String {
+    val dlMb = String.format(Locale.US, "%.1f MB", downloaded.toDouble() / (1024.0 * 1024.0))
+    val sizePart = if (total != null && total > 0L) {
+      val totalMb = String.format(Locale.US, "%.1f MB", total.toDouble() / (1024.0 * 1024.0))
+      "$dlMb / $totalMb"
+    } else {
+      dlMb
+    }
+    if (bytesPerSecond <= 0L) return sizePart
+    val speedPart = if (bytesPerSecond >= 1024L * 1024L) {
+      String.format(Locale.US, "%.1f MB/s", bytesPerSecond.toDouble() / (1024.0 * 1024.0))
+    } else {
+      "${(bytesPerSecond / 1024L).coerceAtLeast(1L)} KB/s"
+    }
+    return "$sizePart · $speedPart"
   }
 
   private fun computeFileSha256Hex(file: File): String {

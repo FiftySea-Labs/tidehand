@@ -156,6 +156,10 @@
   transition: width var(--motion-fast) var(--ease-out);
 }
 
+.update-progress-fill.is-paused {
+  background: var(--status-warning);
+}
+
 .update-status-inline {
   display: flex;
   align-items: center;

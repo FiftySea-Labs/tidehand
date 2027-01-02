@@ -454,4 +454,23 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.updatedToVersion': 'Updated to v{version}',
   'desktop.settingsGeneral.updateWhatsNewAction': "What's new",
   'desktop.settingsGeneral.updateWhatsNewTitle': "What's new",
+  'desktop.settingsGeneral.updateDiskFull':
+    'Not enough free disk space to finish downloading this update. Free up space and resume.',
+  'desktop.settingsGeneral.updateResumableChip': 'Resumed',
+  'desktop.settingsGeneral.updateResumedFrom': 'Resumed from {bytes}',
+  'desktop.settingsGeneral.updateFailoverGithubNotice':
+    'Primary mirror was interrupted; continuing from GitHub Releases without losing progress.',
+  'desktop.settingsGeneral.updateDownloadPaused': 'Download paused',
+  'desktop.settingsGeneral.updateDownloadPausedPct': 'Download paused ({pct}%)',
+  'desktop.settingsGeneral.updatePausedUserNotice':
+    'Progress saved ({bytes}). Resume anytime, even after restarting TideHand.',
+  'desktop.settingsGeneral.updatePausedNetworkNotice':
+    'Connection interrupted with {pct}% saved. Will resume automatically when reconnected, or resume manually.',
+  'desktop.settingsGeneral.updatePausedDiskNotice':
+    'Not enough free disk space ({pct}% saved). Free up space and click Resume download.',
+  'desktop.settingsGeneral.pauseDownload': 'Pause',
+  'desktop.settingsGeneral.resumeDownload': 'Resume download',
+  'desktop.settingsGeneral.downloadInBackground': 'Download in background',
+  'desktop.settingsGeneral.updateBadgePausedPct': 'Paused {pct}%',
+  'desktop.settingsGeneral.updateBadgePaused': 'Paused',
 });

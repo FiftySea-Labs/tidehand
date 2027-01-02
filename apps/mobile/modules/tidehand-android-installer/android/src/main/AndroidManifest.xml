@@ -15,5 +15,10 @@
       android:name="com.fiftysea.tidehand.mobile.installer.TideHandKeepaliveService"
       android:exported="false"
       android:foregroundServiceType="dataSync" />
+
+    <service
+      android:name="com.fiftysea.tidehand.mobile.installer.TideHandUpdateDownloadService"
+      android:exported="false"
+      android:foregroundServiceType="dataSync" />
   </application>
 </manifest>

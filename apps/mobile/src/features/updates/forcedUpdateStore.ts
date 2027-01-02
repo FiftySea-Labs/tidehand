@@ -17,6 +17,7 @@ export interface ForcedUpdateTarget {
   apkUrl?: string;
   fallbackApkUrl?: string;
   apkSha256?: string;
+  apkSize?: number;
   canInstallInApp?: boolean;
   notes?: string;
 }
@@ -45,6 +46,7 @@ function isSameTarget(a: ForcedUpdateTarget | null, b: ForcedUpdateTarget | null
     a.apkUrl === b.apkUrl &&
     a.fallbackApkUrl === b.fallbackApkUrl &&
     a.apkSha256 === b.apkSha256 &&
+    a.apkSize === b.apkSize &&
     a.canInstallInApp === b.canInstallInApp &&
     a.notes === b.notes
   );

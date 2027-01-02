@@ -1,3 +1,10 @@
+import type {
+  ApkActiveSource,
+  ApkPauseReason,
+  DirectApkInstallResult,
+  DirectApkProgressDetails,
+  NativeCachedApkInspection,
+} from './androidApkInstallerFlow';
 import { compareRemoteVersion } from '@tidehand/remote-protocol';
 import { resolveMobileBuildInfo } from '../diagnostics/buildInfo';
 import {
@@ -47,17 +54,24 @@ export type MobilePendingUpdate =
       apkUrl?: string;
       fallbackApkUrl?: string;
       apkSha256?: string;
+      apkSize?: number;
       canInstallInApp?: boolean;
       notes?: string;
     };
 
 export type MobileUpdateCheckOutcome = 'idle' | 'update_available' | 'up_to_date' | 'failed';
 
-export type MobileApkInstallStage = 'idle' | 'requesting_permission' | 'downloading' | 'verifying';
+export type MobileApkInstallStage =
+  | 'idle'
+  | 'requesting_permission'
+  | 'downloading'
+  | 'paused'
+  | 'verifying'
+  | 'ready_to_install';
 
 export type MobileApplyUpdateResult =
   | { applied: true; method: 'ota_reload' | 'in_app_apk' | 'external_url'; fallbackCode?: string }
-  | { applied: false; blockedByGuard?: boolean; code?: string };
+  | { applied: false; blockedByGuard?: boolean; paused?: boolean; code?: string };
 
 export interface MobileUpdateSnapshot {
   appVersion: string;
@@ -78,6 +92,13 @@ export interface MobileUpdateSnapshot {
   installingApk: boolean;
   apkInstallStage: MobileApkInstallStage;
   apkDownloadProgress: number | null;
+  apkDownloadedBytes: number;
+  apkTotalBytes: number | null;
+  apkBytesPerSecond: number;
+  apkResumedFromBytes: number;
+  apkActiveSource: ApkActiveSource | null;
+  apkFailedOver: boolean;
+  apkPauseReason: ApkPauseReason | null;
   lastApplyErrorCode: string | null;
   errorMessage: string | null;
 }
@@ -91,13 +112,24 @@ export interface MobileUpdateServiceOptions {
   updates: ExpoUpdatesAdapter;
   officialPolicyBaseUrl?: string;
   inAppApkInstallerSupported?: boolean;
+  inspectCachedApk?: (params: {
+    version: string;
+    sha256: string;
+    expectedSize?: number;
+  }) => Promise<NativeCachedApkInspection | null>;
+  pauseApkDownload?: (
+    reason?: ApkPauseReason,
+  ) => Promise<{ paused: boolean; downloadedBytes: number; totalBytes?: number | null } | null>;
+  cancelApkDownload?: (deletePartial: boolean, target?: { version: string; sha256: string }) => Promise<boolean>;
   installApk?: (params: {
     version: string;
     apkUrl: string;
+    fallbackApkUrl?: string;
     sha256: string;
-    onProgress: (percent: number | null) => void;
+    expectedSize?: number;
+    onProgress: (percent: number | null, details?: DirectApkProgressDetails) => void;
     onStage?: (stage: Exclude<MobileApkInstallStage, 'idle'>) => void;
-  }) => Promise<{ ok: true } | { ok: false; code: string }>;
+  }) => Promise<DirectApkInstallResult>;
   openUrl: (url: string) => Promise<void>;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -162,6 +194,7 @@ interface PolicySurfaceLike {
   apkUrl?: string;
   fallbackApkUrl?: string;
   apkSha256?: string;
+  apkSize?: number;
   notes?: string;
 }
 
@@ -203,6 +236,7 @@ function resolveInstallTarget(
   apkUrl?: string;
   fallbackApkUrl?: string;
   apkSha256?: string;
+  apkSize?: number;
   canInstallInApp: boolean;
 } {
   const safeStoreUrl = isSafeOpenableUrl(surface.storeUrl) ? surface.storeUrl.trim() : null;
@@ -211,6 +245,10 @@ function resolveInstallTarget(
   const rawFallbackApkUrl = isSafeHttpsUrl(surface.fallbackApkUrl) ? surface.fallbackApkUrl.trim() : undefined;
   const safeFallbackApkUrl = rawFallbackApkUrl && rawFallbackApkUrl !== safeApkUrl ? rawFallbackApkUrl : undefined;
   const apkSha256 = normalizeSha256(surface.apkSha256);
+  const apkSize =
+    typeof surface.apkSize === 'number' && Number.isSafeInteger(surface.apkSize) && surface.apkSize > 0
+      ? surface.apkSize
+      : undefined;
 
   if (platform === 'android') {
     // Google Play AAB binaries (lacking REQUEST_INSTALL_PACKAGES) must never offer
@@ -224,6 +262,7 @@ function resolveInstallTarget(
       ...(safeApkUrl ? { apkUrl: safeApkUrl } : {}),
       ...(safeFallbackApkUrl ? { fallbackApkUrl: safeFallbackApkUrl } : {}),
       ...(apkSha256 ? { apkSha256 } : {}),
+      ...(apkSize !== undefined ? { apkSize } : {}),
       canInstallInApp: Boolean(safeApkUrl && apkSha256),
     };
   }
@@ -260,9 +299,68 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
   let installingApk = false;
   let apkInstallStage: MobileApkInstallStage = 'idle';
   let apkDownloadProgress: number | null = null;
+  let apkDownloadedBytes = 0;
+  let apkTotalBytes: number | null = null;
+  let apkBytesPerSecond = 0;
+  let apkResumedFromBytes = 0;
+  let apkActiveSource: ApkActiveSource | null = null;
+  let apkFailedOver = false;
+  let apkPauseReason: ApkPauseReason | null = null;
   let lastApplyErrorCode: string | null = null;
   let errorMessage: string | null = null;
   let initialized = false;
+
+  function resetApkState(): void {
+    apkInstallStage = 'idle';
+    apkDownloadProgress = null;
+    apkDownloadedBytes = 0;
+    apkTotalBytes = null;
+    apkBytesPerSecond = 0;
+    apkResumedFromBytes = 0;
+    apkActiveSource = null;
+    apkFailedOver = false;
+    apkPauseReason = null;
+  }
+
+  async function hydrateCachedApkState(target: {
+    version: string;
+    apkSha256?: string;
+    apkSize?: number;
+    canInstallInApp?: boolean;
+  }): Promise<void> {
+    if (installingApk || !target.canInstallInApp || !target.apkSha256 || !options.inspectCachedApk) return;
+    const inspected = await options
+      .inspectCachedApk({
+        version: target.version,
+        sha256: target.apkSha256,
+        expectedSize: target.apkSize,
+      })
+      .catch(() => null);
+    if (!inspected || installingApk) return;
+    if (inspected.state === 'ready') {
+      apkInstallStage = 'ready_to_install';
+      apkDownloadProgress = 100;
+      apkDownloadedBytes = inspected.downloadedBytes;
+      apkTotalBytes = inspected.totalBytes ?? inspected.downloadedBytes;
+      apkBytesPerSecond = 0;
+      apkResumedFromBytes = inspected.downloadedBytes;
+      apkActiveSource = 'cache';
+      apkPauseReason = null;
+      emit();
+    } else if (inspected.state === 'partial' && inspected.downloadedBytes > 0) {
+      const total = inspected.totalBytes ?? target.apkSize ?? null;
+      apkInstallStage = 'paused';
+      apkDownloadedBytes = inspected.downloadedBytes;
+      apkTotalBytes = total;
+      apkDownloadProgress =
+        total && total > 0 ? Math.min(100, Math.round((inspected.downloadedBytes / total) * 100)) : null;
+      apkBytesPerSecond = 0;
+      apkResumedFromBytes = inspected.downloadedBytes;
+      apkActiveSource = inspected.activeSource;
+      apkPauseReason = inspected.pausedReason ?? (inspected.pausedByUser ? 'user' : 'network');
+      emit();
+    }
+  }
 
   function emit(): void {
     options.onChange?.(getSnapshot());
@@ -297,6 +395,13 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       installingApk,
       apkInstallStage,
       apkDownloadProgress,
+      apkDownloadedBytes,
+      apkTotalBytes,
+      apkBytesPerSecond,
+      apkResumedFromBytes,
+      apkActiveSource,
+      apkFailedOver,
+      apkPauseReason,
       lastApplyErrorCode,
       errorMessage,
     };
@@ -365,7 +470,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       }
 
       const normalizedLatest = surface.latestVersion.trim().replace(/^v/i, '');
-      const { installUrl, apkUrl, fallbackApkUrl, apkSha256, canInstallInApp } = resolveInstallTarget(
+      const { installUrl, apkUrl, fallbackApkUrl, apkSha256, apkSize, canInstallInApp } = resolveInstallTarget(
         surface,
         options.platform,
         inAppApkInstallerSupported,
@@ -385,6 +490,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
           ...(apkUrl ? { apkUrl } : {}),
           ...(fallbackApkUrl ? { fallbackApkUrl } : {}),
           ...(apkSha256 ? { apkSha256 } : {}),
+          ...(apkSize !== undefined ? { apkSize } : {}),
           canInstallInApp: canInstallInApp && Boolean(options.installApk),
           notes: typeof surface.notes === 'string' ? surface.notes : undefined,
         };
@@ -394,6 +500,12 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
           await saveMobileUpdatePreferences(options.storage, preferences).catch(() => {});
         }
         enterForcedUpdate(target, rev);
+        void hydrateCachedApkState({
+          version: normalizedLatest,
+          apkSha256,
+          apkSize,
+          canInstallInApp: target.canInstallInApp,
+        });
       } else {
         clearForcedUpdate(rev);
       }
@@ -408,9 +520,16 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
             ...(apkUrl ? { apkUrl } : {}),
             ...(fallbackApkUrl ? { fallbackApkUrl } : {}),
             ...(apkSha256 ? { apkSha256 } : {}),
+            ...(apkSize !== undefined ? { apkSize } : {}),
             canInstallInApp: canInstallInApp && Boolean(options.installApk),
             notes: typeof surface.notes === 'string' ? surface.notes : undefined,
           };
+          void hydrateCachedApkState({
+            version: normalizedLatest,
+            apkSha256,
+            apkSize,
+            canInstallInApp: pendingUpdate.canInstallInApp,
+          });
         }
         return 'updated';
       }
@@ -550,51 +669,80 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     apkUrl?: string;
     fallbackApkUrl?: string;
     apkSha256?: string;
+    apkSize?: number;
     canInstallInApp?: boolean;
   }): Promise<MobileApplyUpdateResult> {
     if (target.canInstallInApp && target.apkUrl && target.apkSha256 && options.installApk) {
       if (installingApk) return { applied: false, code: 'INSTALL_IN_PROGRESS' };
       installingApk = true;
-      apkInstallStage = 'idle';
-      apkDownloadProgress = null;
+      const keepProgress = apkInstallStage === 'paused' || apkInstallStage === 'ready_to_install';
+      if (!keepProgress) {
+        apkInstallStage = 'idle';
+        apkDownloadProgress = null;
+        apkDownloadedBytes = 0;
+        apkTotalBytes = target.apkSize ?? null;
+        apkBytesPerSecond = 0;
+        apkResumedFromBytes = 0;
+        apkActiveSource = null;
+        apkFailedOver = false;
+      } else if (apkTotalBytes === null && target.apkSize) {
+        apkTotalBytes = target.apkSize;
+      }
+      apkPauseReason = null;
       lastApplyErrorCode = null;
       errorMessage = null;
       emit();
+      let preservedPausedState = false;
+      let preservedReadyState = false;
       try {
-        const attemptInstall = (candidateUrl: string) =>
+        const attemptInstall = (candidateUrl: string, fallbackUrl?: string) =>
           options.installApk!({
             version: target.version,
             apkUrl: candidateUrl,
+            ...(fallbackUrl ? { fallbackApkUrl: fallbackUrl } : {}),
             sha256: target.apkSha256!,
+            ...(target.apkSize !== undefined ? { expectedSize: target.apkSize } : {}),
             onStage: (stage) => {
               if (!installingApk) return;
               const nextProgress =
-                stage === 'requesting_permission' ? null : stage === 'verifying' ? 100 : apkDownloadProgress;
+                stage === 'requesting_permission'
+                  ? null
+                  : stage === 'verifying' || stage === 'ready_to_install'
+                    ? 100
+                    : apkDownloadProgress;
               if (stage !== apkInstallStage || nextProgress !== apkDownloadProgress) {
                 apkInstallStage = stage;
                 apkDownloadProgress = nextProgress;
                 emit();
               }
             },
-            onProgress: (percent) => {
+            onProgress: (percent, details) => {
               if (!installingApk || apkInstallStage === 'verifying') return;
               const next = percent === null ? null : Math.max(0, Math.min(100, Math.round(percent)));
-              if (next !== apkDownloadProgress || apkInstallStage !== 'downloading') {
-                apkInstallStage = 'downloading';
-                apkDownloadProgress = next;
-                emit();
+              apkInstallStage = details?.pauseReason ? 'paused' : 'downloading';
+              apkDownloadProgress = next;
+              if (details) {
+                apkDownloadedBytes = details.downloadedBytes;
+                apkTotalBytes = details.totalBytes ?? target.apkSize ?? apkTotalBytes;
+                apkBytesPerSecond = details.bytesPerSecond;
+                apkResumedFromBytes = details.resumedFromBytes;
+                apkActiveSource = details.activeSource;
+                apkFailedOver = details.failedOver === true || details.activeSource === 'fallback';
+                apkPauseReason = details.pauseReason;
               }
+              emit();
             },
           });
 
-        let result = await attemptInstall(target.apkUrl);
-        // One-shot failover from primary R2 mirror to GitHub Releases on download failure only
-        // (never retrying checksum/certificate verification failures).
+        let result = await attemptInstall(target.apkUrl, target.fallbackApkUrl);
+        // Legacy fallback shells without native failover still get one-shot failover on download error.
         if (
           !result.ok &&
+          !result.paused &&
           result.code === 'APK_DOWNLOAD_FAILED' &&
           target.fallbackApkUrl &&
-          target.fallbackApkUrl !== target.apkUrl
+          target.fallbackApkUrl !== target.apkUrl &&
+          !options.inspectCachedApk
         ) {
           apkInstallStage = 'downloading';
           apkDownloadProgress = null;
@@ -603,7 +751,25 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
         }
         if (result.ok) {
           lastApplyErrorCode = null;
+          preservedReadyState = true;
+          apkInstallStage = 'ready_to_install';
+          apkDownloadProgress = 100;
+          apkBytesPerSecond = 0;
           return { applied: true, method: 'in_app_apk' };
+        }
+        if (result.paused) {
+          preservedPausedState = true;
+          apkInstallStage = 'paused';
+          apkDownloadedBytes = result.downloadedBytes ?? apkDownloadedBytes;
+          apkTotalBytes = result.totalBytes ?? target.apkSize ?? apkTotalBytes;
+          apkDownloadProgress =
+            apkTotalBytes && apkTotalBytes > 0
+              ? Math.min(100, Math.round((apkDownloadedBytes / apkTotalBytes) * 100))
+              : apkDownloadProgress;
+          apkBytesPerSecond = 0;
+          apkPauseReason = result.pauseReason ?? 'user';
+          lastApplyErrorCode = result.code === 'APK_DOWNLOAD_PAUSED' ? null : result.code;
+          return { applied: false, paused: true, code: result.code };
         }
         // Permission denial keeps the user in-flow so they can retry right after enabling Unknown Sources.
         if (result.code === 'INSTALL_PERMISSION_DENIED') {
@@ -625,13 +791,92 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
         return { applied: false, code: 'APK_INSTALL_FAILED' };
       } finally {
         installingApk = false;
-        apkInstallStage = 'idle';
-        apkDownloadProgress = null;
+        if (!preservedPausedState && !preservedReadyState) {
+          resetApkState();
+        }
         emit();
       }
     }
 
     return openExternalInstallUrl(target.installUrl);
+  }
+
+  function resolveActiveStoreTarget() {
+    const forced = getForcedUpdateTarget();
+    if (forced) {
+      return {
+        version: forced.latestVersion,
+        installUrl: forced.installUrl,
+        apkUrl: forced.apkUrl,
+        fallbackApkUrl: forced.fallbackApkUrl,
+        apkSha256: forced.apkSha256,
+        apkSize: forced.apkSize,
+        canInstallInApp: forced.canInstallInApp,
+      };
+    }
+    const current = getSnapshot().pendingUpdate;
+    if (current?.kind === 'store_available') return current;
+    return null;
+  }
+
+  async function pauseApkDownload(reason: ApkPauseReason = 'user'): Promise<void> {
+    if (!installingApk && apkInstallStage !== 'downloading') return;
+    const paused = await options.pauseApkDownload?.(reason).catch(() => null);
+    apkInstallStage = 'paused';
+    apkPauseReason = reason;
+    apkBytesPerSecond = 0;
+    if (paused) {
+      apkDownloadedBytes = paused.downloadedBytes;
+      if (paused.totalBytes) apkTotalBytes = paused.totalBytes;
+      if (apkTotalBytes && apkTotalBytes > 0) {
+        apkDownloadProgress = Math.min(100, Math.round((apkDownloadedBytes / apkTotalBytes) * 100));
+      }
+    }
+    emit();
+  }
+
+  async function cancelApkDownload(deletePartial = false): Promise<void> {
+    const target = resolveActiveStoreTarget();
+    await options
+      .cancelApkDownload?.(
+        deletePartial,
+        target?.apkSha256 ? { version: target.version, sha256: target.apkSha256 } : undefined,
+      )
+      .catch(() => false);
+    if (deletePartial) {
+      resetApkState();
+      lastApplyErrorCode = null;
+      emit();
+    }
+  }
+
+  async function resumeApkDownload(): Promise<MobileApplyUpdateResult> {
+    const target = resolveActiveStoreTarget();
+    if (!target) return { applied: false };
+    return applyStoreTarget(target);
+  }
+
+  async function restartApkDownload(): Promise<MobileApplyUpdateResult> {
+    await cancelApkDownload(true);
+    const target = resolveActiveStoreTarget();
+    if (!target) return { applied: false };
+    return applyStoreTarget(target);
+  }
+
+  async function openExternalApkFallback(): Promise<MobileApplyUpdateResult> {
+    const target = resolveActiveStoreTarget();
+    if (!target) return { applied: false };
+    const url = target.fallbackApkUrl ?? target.installUrl;
+    return openExternalInstallUrl(url);
+  }
+
+  async function onNetworkBecameOnline(opts: { isWifi?: boolean } = {}): Promise<void> {
+    if (installingApk || apkInstallStage !== 'paused') return;
+    const canAutoResume = apkPauseReason === 'network' || (apkPauseReason === 'cellular' && opts.isWifi === true);
+    if (!canAutoResume) return;
+    const target = resolveActiveStoreTarget();
+    if (!target?.canInstallInApp) return;
+    await applyStoreTarget(target);
   }
 
   async function applyForcedUpdate(): Promise<MobileApplyUpdateResult> {
@@ -643,6 +888,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       apkUrl: target.apkUrl,
       fallbackApkUrl: target.fallbackApkUrl,
       apkSha256: target.apkSha256,
+      apkSize: target.apkSize,
       canInstallInApp: target.canInstallInApp,
     });
   }
@@ -708,6 +954,12 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     checkForUpdates,
     applyPendingUpdate,
     applyForcedUpdate,
+    pauseApkDownload,
+    resumeApkDownload,
+    restartApkDownload,
+    cancelApkDownload,
+    openExternalApkFallback,
+    onNetworkBecameOnline,
     dismissPendingUpdate,
     updatePreferences,
     guard,
