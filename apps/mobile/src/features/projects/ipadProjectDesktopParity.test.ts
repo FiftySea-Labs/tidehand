@@ -42,6 +42,7 @@ import {
   PAD_DUAL_DOC_MIN_RATIO,
   PAD_FLOATING_EDGE_SAFE_X,
   PAD_FLOATING_EDGE_SAFE_Y,
+  PAD_FLOATING_TOP_SAFE_Y,
   PAD_RAIL_DEFAULT_WIDTH,
   PAD_RAIL_MAX_WIDTH,
   PAD_RAIL_MIN_WIDTH,
@@ -234,11 +235,11 @@ test('4-state reading BOT lifecycle preserves floating/split/minimized across si
   );
 });
 
-test('floating assistant window snaps to 4 magnetic corners, avoids docked Context Rail, and lifts above software keyboard', () => {
-  // Release near top-left corner -> snaps cleanly with zero offset
+test('floating assistant window snaps to 4 magnetic corners below tab/breadcrumb toolbar, avoids docked Context Rail, and lifts above software keyboard', () => {
+  // Release near top-left corner -> snaps cleanly below multi-tab + breadcrumb toolbar (`PAD_FLOATING_TOP_SAFE_Y = 84pt`)
   const snappedTopLeft = settleFloatingDragRect({
     rawX: PAD_FLOATING_EDGE_SAFE_X + 18,
-    rawY: PAD_FLOATING_EDGE_SAFE_Y + 22,
+    rawY: PAD_FLOATING_TOP_SAFE_Y + 12,
     velocityX: -40,
     velocityY: -30,
     winWidth: 388,
@@ -249,6 +250,12 @@ test('floating assistant window snaps to 4 magnetic corners, avoids docked Conte
   assert.equal(snappedTopLeft.anchor, 'top-left');
   assert.equal(snappedTopLeft.offsetX, 0);
   assert.equal(snappedTopLeft.offsetY, 0);
+  const topLeftPos = resolveFloatingWindowPosition({
+    rect: snappedTopLeft,
+    stageWidth: 1080,
+    stageHeight: 760,
+  });
+  assert.equal(topLeftPos.y, PAD_FLOATING_TOP_SAFE_Y);
 
   // Docked Context Rail (272pt) shifts bottom-right floating window left so backlinks/outline stay visible
   const posWithContextRail = resolveFloatingWindowPosition({

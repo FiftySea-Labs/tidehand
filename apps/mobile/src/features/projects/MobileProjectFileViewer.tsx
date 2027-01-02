@@ -944,7 +944,7 @@ export function MobileProjectFileViewer(props: MobileProjectFileViewerProps) {
         />
       ) : null}
 
-      <View style={props.isWide && props.zenMode ? { paddingRight: 88 } : undefined}>
+      <View style={props.isWide && props.zenMode ? { paddingRight: 104 } : undefined}>
         <MobileProjectBreadcrumbHeader
           theme={theme}
           language={language}

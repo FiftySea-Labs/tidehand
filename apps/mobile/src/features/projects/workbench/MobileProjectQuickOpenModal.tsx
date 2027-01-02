@@ -1,8 +1,10 @@
 import { normalizeProjectFolderRelDir } from '@tidehand/composer-kit';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useKeyboardHeight } from '../../../components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../../components/Reicon';
+import { useReliableWindowDimensions } from '../../../components/ResponsiveLayout';
 import { SafeModal } from '../../../components/SafeModal';
 import { mobileToast } from '../../../components/toast';
 import { useRemoteActions } from '../../../context/RemoteAppContext';
@@ -34,6 +36,8 @@ export function MobileProjectQuickOpenModal(props: {
   const c = theme.colors;
   const t = translateForMobile(language);
   const insets = useSafeAreaInsets();
+  const keyboardHeight = useKeyboardHeight();
+  const { height: windowHeight } = useReliableWindowDimensions();
   const { searchProject } = useRemoteActions();
 
   const [query, setQuery] = useState(props.initialQuery ?? '');
@@ -139,23 +143,35 @@ export function MobileProjectQuickOpenModal(props: {
     }
   };
 
+  const topPad = keyboardHeight > 0 ? Math.max(12, insets.top + 6) : Math.max(44, insets.top + 24);
+  const maxCardHeight =
+    keyboardHeight > 0
+      ? Math.max(230, windowHeight - keyboardHeight - topPad - 14)
+      : Math.max(320, Math.round(windowHeight * 0.76));
+
+  const dismissModal = () => {
+    Keyboard.dismiss();
+    props.onClose();
+  };
+
   return (
-    <SafeModal visible={visible} transparent animationType="fade" onRequestClose={props.onClose}>
+    <SafeModal visible={visible} transparent animationType="fade" onRequestClose={dismissModal}>
       <View
         style={[
           styles.backdrop,
           {
             backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet,
-            paddingTop: Math.max(48, insets.top + 28),
+            paddingTop: topPad,
           },
         ]}
       >
-        <Pressable style={StyleSheet.absoluteFill} onPress={props.onClose} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={dismissModal} />
 
         <View
           style={[
             styles.card,
             {
+              maxHeight: maxCardHeight,
               backgroundColor: c.surfaceL3,
               borderColor: c.fieldBorder,
               shadowColor: MOBILE_OVERLAY_COLORS.shadow,
@@ -166,7 +182,7 @@ export function MobileProjectQuickOpenModal(props: {
           <View style={[styles.inputHeader, { borderBottomColor: c.border }]}>
             <Reicon name="search" color={c.muted} size={16} boxSize={20} />
             <TextInput
-              autoFocus
+              autoFocus={!props.initialQuery}
               value={query}
               onChangeText={setQuery}
               placeholder={t('mobile.projects.quickOpenPlaceholder')}
@@ -180,7 +196,7 @@ export function MobileProjectQuickOpenModal(props: {
                 <Reicon name="closeCircle" color={c.muted} size={15} boxSize={18} />
               </Pressable>
             ) : null}
-            <Pressable onPress={props.onClose} hitSlop={8}>
+            <Pressable onPress={dismissModal} hitSlop={8} testID="projectQuickOpen.closeBtn">
               <Reicon name="x" color={c.muted} size={16} boxSize={20} />
             </Pressable>
           </View>
@@ -446,7 +462,7 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
   },
   resultsScroll: {
-    maxHeight: 400,
+    flexShrink: 1,
   },
   resultsPad: {
     padding: 10,

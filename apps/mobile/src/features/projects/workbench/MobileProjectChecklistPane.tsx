@@ -244,7 +244,9 @@ export function MobileProjectChecklistPane(props: {
                         boxSize={15}
                       />
                     </Pressable>
-                  ) : null}
+                  ) : (
+                    <View style={{ width: 15 }} />
+                  )}
                   <Pressable onPress={() => props.onSelectTagSearch(entry.tag)} style={styles.tagLeft}>
                     <Reicon name="tag" color={c.textSecondary} size={13} boxSize={16} />
                     <Text style={[styles.tagLabel, { color: c.text }]} numberOfLines={1}>

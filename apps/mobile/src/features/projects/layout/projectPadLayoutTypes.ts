@@ -67,6 +67,8 @@ export const PAD_FLOATING_MIN_HEIGHT = 392;
 export const PAD_FLOATING_MAX_HEIGHT = 660;
 export const PAD_FLOATING_EDGE_SAFE_X = 20;
 export const PAD_FLOATING_EDGE_SAFE_Y = 16;
+/** Top clearance below the 36pt multi-tab bar + 42pt breadcrumb/folder toolbar when keyboard is closed. */
+export const PAD_FLOATING_TOP_SAFE_Y = 84;
 export const PAD_FLOATING_MAGNETIC_SNAP_DIST = 48;
 
 export const PAD_DUAL_DOC_DEFAULT_RATIO = 0.5;

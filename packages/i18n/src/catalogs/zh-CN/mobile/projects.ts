@@ -62,7 +62,7 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.tabFiles': '文件',
   'mobile.projects.tabTasks': '定时任务',
   'mobile.projects.railFiles': '文件',
-  'mobile.projects.railConversations': '历史',
+  'mobile.projects.railConversations': '对话',
   'mobile.projects.pinned': '已置顶',
   'mobile.projects.folderLoadFailed': '目录加载失败',
   'mobile.projects.folderCache': '缓存副本',

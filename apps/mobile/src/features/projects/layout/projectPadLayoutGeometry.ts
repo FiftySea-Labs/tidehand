@@ -16,6 +16,7 @@ import {
   PAD_FLOATING_MAX_WIDTH,
   PAD_FLOATING_MIN_HEIGHT,
   PAD_FLOATING_MIN_WIDTH,
+  PAD_FLOATING_TOP_SAFE_Y,
   PAD_OVERLAY_DRAWER_WIDTH,
   PAD_PDF_NOTES_DEFAULT_WIDTH,
   PAD_PDF_NOTES_MAX_WIDTH,
@@ -244,11 +245,18 @@ export function resolveProjectPadWorkbenchGeometry(params: {
   };
 }
 
+export function resolveFloatingTopMinY(stageHeight: number, winHeight: number, keyboardOpen = false): number {
+  if (keyboardOpen) return PAD_FLOATING_EDGE_SAFE_Y;
+  const maxBottomY = Math.max(PAD_FLOATING_EDGE_SAFE_Y, Math.round(stageHeight - winHeight - PAD_FLOATING_EDGE_SAFE_Y));
+  return Math.min(PAD_FLOATING_TOP_SAFE_Y, maxBottomY);
+}
+
 export function clampFloatingChatSize(
   requestedWidth: number,
   requestedHeight: number,
   stageWidth: number,
   stageHeight: number,
+  topMinY = PAD_FLOATING_EDGE_SAFE_Y,
 ): { width: number; height: number } {
   const maxW =
     stageWidth > 0
@@ -257,7 +265,7 @@ export function clampFloatingChatSize(
   const minW = Math.min(PAD_FLOATING_MIN_WIDTH, maxW);
   const maxH =
     stageHeight > 0
-      ? Math.max(300, Math.min(PAD_FLOATING_MAX_HEIGHT, Math.floor(stageHeight - PAD_FLOATING_EDGE_SAFE_Y * 2)))
+      ? Math.max(300, Math.min(PAD_FLOATING_MAX_HEIGHT, Math.floor(stageHeight - topMinY - PAD_FLOATING_EDGE_SAFE_Y)))
       : PAD_FLOATING_MAX_HEIGHT;
   const minH = Math.min(PAD_FLOATING_MIN_HEIGHT, maxH);
 
@@ -276,11 +284,12 @@ export function computeFloatingAnchorOrigin(params: {
   stageWidth: number;
   stageHeight: number;
   contextRailWidth?: number;
+  minY?: number;
 }): { x: number; y: number } {
   const rightAvoid = Math.max(0, Math.round(params.contextRailWidth ?? 0));
   const minX = PAD_FLOATING_EDGE_SAFE_X;
   const maxX = Math.max(minX, Math.round(params.stageWidth - params.winWidth - PAD_FLOATING_EDGE_SAFE_X - rightAvoid));
-  const minY = PAD_FLOATING_EDGE_SAFE_Y;
+  const minY = params.minY ?? resolveFloatingTopMinY(params.stageHeight, params.winHeight, false);
   const maxY = Math.max(minY, Math.round(params.stageHeight - params.winHeight - PAD_FLOATING_EDGE_SAFE_Y));
 
   const x = params.anchor === 'bottom-left' || params.anchor === 'top-left' ? minX : maxX;
@@ -297,7 +306,15 @@ export function resolveFloatingWindowPosition(params: {
 }): { x: number; y: number; width: number; height: number } {
   const kb = Math.max(0, Math.round(params.keyboardHeight ?? 0));
   const availableHeight = kb > 0 ? Math.max(260, params.stageHeight - kb - 12) : params.stageHeight;
-  const size = clampFloatingChatSize(params.rect.width, params.rect.height, params.stageWidth, availableHeight);
+  const preliminaryMinY = kb > 0 ? PAD_FLOATING_EDGE_SAFE_Y : PAD_FLOATING_TOP_SAFE_Y;
+  const size = clampFloatingChatSize(
+    params.rect.width,
+    params.rect.height,
+    params.stageWidth,
+    availableHeight,
+    preliminaryMinY,
+  );
+  const minY = resolveFloatingTopMinY(availableHeight, size.height, kb > 0);
   const origin = computeFloatingAnchorOrigin({
     anchor: params.rect.anchor,
     winWidth: size.width,
@@ -305,12 +322,12 @@ export function resolveFloatingWindowPosition(params: {
     stageWidth: params.stageWidth,
     stageHeight: availableHeight,
     contextRailWidth: params.contextRailWidth,
+    minY,
   });
 
   const rightAvoid = Math.max(0, Math.round(params.contextRailWidth ?? 0));
   const minX = PAD_FLOATING_EDGE_SAFE_X;
   const maxX = Math.max(minX, Math.round(params.stageWidth - size.width - PAD_FLOATING_EDGE_SAFE_X - rightAvoid));
-  const minY = PAD_FLOATING_EDGE_SAFE_Y;
   const maxY = Math.max(minY, Math.round(availableHeight - size.height - PAD_FLOATING_EDGE_SAFE_Y));
 
   const clampedX = Math.max(minX, Math.min(maxX, Math.round(origin.x + (params.rect.offsetX || 0))));
@@ -340,11 +357,12 @@ export function settleFloatingDragRect(params: {
   stageWidth: number;
   stageHeight: number;
   contextRailWidth?: number;
+  keyboardOpen?: boolean;
 }): ProjectPadFloatingRect {
   const rightAvoid = Math.max(0, Math.round(params.contextRailWidth ?? 0));
   const minX = PAD_FLOATING_EDGE_SAFE_X;
   const maxX = Math.max(minX, Math.round(params.stageWidth - params.winWidth - PAD_FLOATING_EDGE_SAFE_X - rightAvoid));
-  const minY = PAD_FLOATING_EDGE_SAFE_Y;
+  const minY = resolveFloatingTopMinY(params.stageHeight, params.winHeight, Boolean(params.keyboardOpen));
   const maxY = Math.max(minY, Math.round(params.stageHeight - params.winHeight - PAD_FLOATING_EDGE_SAFE_Y));
 
   const projectedX = params.rawX + (params.velocityX ?? 0) * 0.11;
@@ -366,6 +384,7 @@ export function settleFloatingDragRect(params: {
       stageWidth: params.stageWidth,
       stageHeight: params.stageHeight,
       contextRailWidth: params.contextRailWidth,
+      minY,
     });
     const dist = Math.hypot(projectedX - origin.x, projectedY - origin.y);
     if (dist < bestDist) {

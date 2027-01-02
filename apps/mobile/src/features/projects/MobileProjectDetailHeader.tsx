@@ -2,6 +2,7 @@ import { projectTopicLabels } from '@tidehand/composer-kit';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MobileBotAvatar, MobileGroupAvatar } from '../../components/EntityAvatar';
 import { Reicon } from '../../components/Reicon';
 import { useRemoteActions } from '../../context/RemoteAppContext';
@@ -50,6 +51,7 @@ export function MobileProjectDetailHeader(props: {
   onOpenSettings: () => void;
 }) {
   const { theme, language, detail, useWideSplit } = props;
+  const insets = useSafeAreaInsets();
 
   if (useWideSplit && props.zenMode) {
     return (
@@ -57,8 +59,8 @@ export function MobileProjectDetailHeader(props: {
         pointerEvents="box-none"
         style={{
           position: 'absolute',
-          top: 10,
-          right: 16,
+          top: Math.max(8, insets.top + 6),
+          right: 14,
           zIndex: 55,
         }}
       >

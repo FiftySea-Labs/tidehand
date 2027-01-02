@@ -100,6 +100,20 @@ export function PairCodeInputSheet({
 
   const trimmed = rawInput.trim();
   const isLinkCandidate = /^tidehand:\/\//i.test(trimmed) || trimmed.length > 16;
+  const prevIsLinkCandidateRef = useRef(isLinkCandidate);
+
+  // Preserve keyboard focus across iOS Fabric's single-line -> multiline TextInput remount.
+  useEffect(() => {
+    if (visible && prevIsLinkCandidateRef.current !== isLinkCandidate) {
+      prevIsLinkCandidateRef.current = isLinkCandidate;
+      const timer = setTimeout(() => {
+        inputRef.current?.focus();
+      }, 30);
+      return () => clearTimeout(timer);
+    }
+    prevIsLinkCandidateRef.current = isLinkCandidate;
+    return undefined;
+  }, [isLinkCandidate, visible]);
   const parsedUri = useMemo(() => (isLinkCandidate ? parsePairUri(trimmed) : null), [isLinkCandidate, trimmed]);
   const normalizedShortCode = useMemo(
     () => (isLinkCandidate ? null : normalizeShortPairCode(trimmed)),

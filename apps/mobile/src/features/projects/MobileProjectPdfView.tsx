@@ -1103,7 +1103,10 @@ export function MobileProjectPdfView(props: {
                 style={styles.notesScroll}
                 contentContainerStyle={[
                   styles.notesScrollContent,
-                  { paddingHorizontal: notesIsFull ? 6 : 12, paddingBottom: Math.max(28, insets.bottom + 16) },
+                  {
+                    paddingHorizontal: notesIsFull ? 6 : 12,
+                    paddingBottom: props.isWide ? Math.max(72, insets.bottom + 56) : Math.max(28, insets.bottom + 16),
+                  },
                 ]}
                 keyboardShouldPersistTaps="handled"
               >

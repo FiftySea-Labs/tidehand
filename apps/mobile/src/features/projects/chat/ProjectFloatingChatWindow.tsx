@@ -8,6 +8,7 @@ import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../../theme/tokens';
 import {
   clampFloatingChatSize,
   computeFloatingAnchorOrigin,
+  resolveFloatingTopMinY,
   resolveFloatingWindowPosition,
   settleFloatingDragRect,
 } from '../layout/projectPadLayoutGeometry';
@@ -20,6 +21,7 @@ import {
   PAD_FLOATING_MAX_WIDTH,
   PAD_FLOATING_MIN_HEIGHT,
   PAD_FLOATING_MIN_WIDTH,
+  PAD_FLOATING_TOP_SAFE_Y,
   type ProjectPadFloatingRect,
 } from '../layout/projectPadLayoutTypes';
 
@@ -149,6 +151,7 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
         stageWidth: cur.stageWidth,
         stageHeight: availH,
         contextRailWidth: cur.contextRailWidth,
+        keyboardOpen: kb > 0,
       });
       cur.onChangeRect(nextRect);
       if (nextRect.offsetX === 0 && nextRect.offsetY === 0) {
@@ -173,9 +176,10 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
           'worklet';
           const minX = PAD_FLOATING_EDGE_SAFE_X;
           const maxX = Math.max(minX, stageWSV.value - wSV.value - PAD_FLOATING_EDGE_SAFE_X - railWSV.value);
-          const minY = PAD_FLOATING_EDGE_SAFE_Y;
           const availH = kbHSV.value > 0 ? Math.max(260, stageHSV.value - kbHSV.value - 12) : stageHSV.value;
-          const maxY = Math.max(minY, availH - hSV.value - PAD_FLOATING_EDGE_SAFE_Y);
+          const rawMaxY = Math.max(PAD_FLOATING_EDGE_SAFE_Y, availH - hSV.value - PAD_FLOATING_EDGE_SAFE_Y);
+          const minY = kbHSV.value > 0 ? PAD_FLOATING_EDGE_SAFE_Y : Math.min(PAD_FLOATING_TOP_SAFE_Y, rawMaxY);
+          const maxY = Math.max(minY, rawMaxY);
           xSV.value = Math.max(minX, Math.min(maxX, dragStartXSV.value + e.translationX));
           ySV.value = Math.max(minY, Math.min(maxY, dragStartYSV.value + e.translationY));
         })
@@ -196,7 +200,9 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
     const cur = latestRef.current;
     const kb = Math.max(0, Math.round(cur.keyboardHeight));
     const availH = kb > 0 ? Math.max(260, cur.stageHeight - kb - 12) : cur.stageHeight;
-    const clamped = clampFloatingChatSize(finalW, finalH, cur.stageWidth, availH);
+    const topMinY = kb > 0 ? PAD_FLOATING_EDGE_SAFE_Y : PAD_FLOATING_TOP_SAFE_Y;
+    const clamped = clampFloatingChatSize(finalW, finalH, cur.stageWidth, availH, topMinY);
+    const minY = resolveFloatingTopMinY(availH, clamped.height, kb > 0);
     const origin = computeFloatingAnchorOrigin({
       anchor: cur.rect.anchor,
       winWidth: clamped.width,
@@ -204,6 +210,7 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
       stageWidth: cur.stageWidth,
       stageHeight: availH,
       contextRailWidth: cur.contextRailWidth,
+      minY,
     });
     cur.onChangeRect({
       anchor: cur.rect.anchor,
@@ -261,8 +268,9 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
         const nextX = leftSide ? resizeStartXSV.value : resizeStartXSV.value + (resizeStartWSV.value - nextW);
 
         // Vertical bounds keeping the anchored outer edge stationary (top handle pulls upward when bottom-anchored)
+        const topLimitY = kbHSV.value > 0 ? PAD_FLOATING_EDGE_SAFE_Y : PAD_FLOATING_TOP_SAFE_Y;
         const maxHByStage = bottomSide
-          ? Math.max(300, resizeStartYSV.value + resizeStartHSV.value - PAD_FLOATING_EDGE_SAFE_Y)
+          ? Math.max(300, resizeStartYSV.value + resizeStartHSV.value - topLimitY)
           : Math.max(300, availH - resizeStartYSV.value - PAD_FLOATING_EDGE_SAFE_Y);
         const maxH = Math.min(PAD_FLOATING_MAX_HEIGHT, Math.floor(maxHByStage));
         const minH = Math.min(PAD_FLOATING_MIN_HEIGHT, maxH);
@@ -399,10 +407,10 @@ const styles = StyleSheet.create({
   },
   resizeHit: {
     position: 'absolute',
-    width: 24,
-    height: 24,
+    width: 28,
+    height: 28,
     zIndex: 8,
-    padding: 5,
+    padding: 8,
   },
   resizeTop: {
     top: 0,
