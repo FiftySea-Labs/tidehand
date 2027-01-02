@@ -21,6 +21,7 @@ function loadWeComSdk(): Promise<typeof import('@wecom/aibot-node-sdk')> {
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
 import { readJsonBodySafe } from './http-retry';
+import { IM_APPROVAL_TRUNCATION_NOTICE, normalizeImApprovalCardSpec } from './im-approval-guard';
 import { chunkChannelText } from './text-chunker';
 import type {
   ApprovalCardSpec,
@@ -314,6 +315,7 @@ function clampWeComStreamUtf8(text: string): string {
 }
 
 function buildWeComApprovalCard(spec: ApprovalCardSpec, resolved?: 'approved' | 'denied' | 'expired'): TemplateCard {
+  const safe = normalizeImApprovalCardSpec('wecom', spec);
   const statusLabel =
     resolved === 'approved'
       ? 'Approved'
@@ -322,32 +324,45 @@ function buildWeComApprovalCard(spec: ApprovalCardSpec, resolved?: 'approved' | 
         : resolved === 'expired'
           ? 'Expired'
           : undefined;
-  const taskId = spec.attentionId.replace(/[^A-Za-z0-9_@-]/g, '_').slice(0, 120) || 'approval';
+  const taskId = safe.attentionId.replace(/[^A-Za-z0-9_@-]/g, '_').slice(0, 120) || 'approval';
   if (statusLabel) {
     return {
       card_type: 'text_notice',
       main_title: {
-        title: `${spec.title} (${statusLabel})`.slice(0, 26),
-        desc: spec.executorName.slice(0, 30),
+        title: `${safe.title} (${statusLabel})`.slice(0, 26),
+        desc: safe.executorName.slice(0, 30),
       },
-      sub_title_text: spec.summary.slice(0, 112),
+      sub_title_text: safe.summary.slice(0, 112),
       task_id: taskId,
     };
   }
+  const needsQuoteArea = safe.summary.length > 112 || safe.allowDisabled;
   return {
     card_type: 'button_interaction',
     main_title: {
-      title: `Approval: ${spec.title}`.slice(0, 26),
-      desc: (spec.sourceLabel ? `${spec.executorName} · ${spec.sourceLabel}` : spec.executorName).slice(0, 30),
+      title: `Approval: ${safe.title}`.slice(0, 26),
+      desc: (safe.sourceLabel ? `${safe.executorName} · ${safe.sourceLabel}` : safe.executorName).slice(0, 30),
     },
-    sub_title_text: spec.summary.slice(0, 112),
+    sub_title_text: safe.allowDisabled ? IM_APPROVAL_TRUNCATION_NOTICE.slice(0, 112) : safe.summary.slice(0, 112),
+    ...(needsQuoteArea
+      ? {
+          quote_area: {
+            type: 0,
+            quote_text: safe.summary,
+          },
+        }
+      : {}),
     task_id: taskId,
     button_list: [
-      { text: 'Allow once', style: 1, key: `tidehand:allow:${spec.attentionId}` },
-      ...(spec.sessionApprovalEligible
-        ? [{ text: 'Allow session', style: 2, key: `tidehand:allow_session:${spec.attentionId}` }]
-        : []),
-      { text: 'Decline', style: 3, key: `tidehand:deny:${spec.attentionId}` },
+      ...(safe.allowDisabled
+        ? []
+        : [
+            { text: 'Allow once', style: 1, key: `tidehand:allow:${safe.attentionId}` },
+            ...(safe.sessionApprovalEligible
+              ? [{ text: 'Allow session', style: 2, key: `tidehand:allow_session:${safe.attentionId}` }]
+              : []),
+          ]),
+      { text: 'Decline', style: 3, key: `tidehand:deny:${safe.attentionId}` },
     ],
   };
 }
@@ -982,23 +997,24 @@ export class WeComChannelDriver implements ChannelDriver {
   }
 
   async sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }> {
+    const safe = normalizeImApprovalCardSpec('wecom', spec);
     if (this.mode === 'ws' && this.wsClient) {
       const nowMs = this.now();
       setBoundedMap(
         this.approvalSpecs,
-        spec.attentionId,
-        { spec, createdAt: nowMs },
+        safe.attentionId,
+        { spec: safe, createdAt: nowMs },
         WECOM_MAX_APPROVAL_SPECS,
         (item) => nowMs - item.createdAt > WECOM_APPROVAL_SPEC_TTL_MS,
       );
-      const card = buildWeComApprovalCard(spec);
+      const card = buildWeComApprovalCard(safe);
       await this.wsClient.sendMessage(chatId, {
         msgtype: 'template_card',
         template_card: card,
       });
-      return { messageId: spec.attentionId };
+      return { messageId: safe.attentionId };
     }
-    const content = `**${spec.title}**\n> Executor: ${spec.executorName}\n> ${spec.summary}\n\nOpen TideHand to approve or deny.`;
+    const content = `**${safe.title}**\n> Executor: ${safe.executorName}${safe.sourceLabel ? ` · ${safe.sourceLabel}` : ''}\n> ${safe.summary}\n\nOpen TideHand to approve or deny.`;
     return this.sendText(chatId, content);
   }
 

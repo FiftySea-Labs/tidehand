@@ -26,11 +26,14 @@ import { normalizeChatGptResponsesRequest } from './chatgpt-siwc-adapter';
 import {
   applyAnthropicCompat,
   applyOpenAiChatCompat,
+  classifyThinkingParamRejection,
+  didInjectThinkingPatch,
   isMissingReasoningItemError,
   resolveProviderCompat,
   stripResponsesReasoningItems,
 } from './model-compat';
 import { endpoint } from './network';
+import { sanitizePromptMessageNul, sanitizeToolOutputNul } from './nul-sanitize';
 import {
   applyInlineImageHysteresis,
   isRequestSizeOrImageLimitError,
@@ -336,7 +339,13 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
   const routePolicy = input.cacheCompat?.readPolicy(routeKey) ?? {
     allowPromptCache: true,
     allowExtendedTtl: true,
+    allowThinkingParam: true,
   };
+  const allowThinkingParam = routePolicy.allowThinkingParam !== false;
+  const cleanContinuation = sanitizeToolOutputNul(continuation);
+  const cleanResponsesContinuation = sanitizeToolOutputNul(responsesContinuation);
+  const cleanAnthropicContinuation = sanitizeToolOutputNul(anthropicContinuation);
+  const cleanGeminiContinuation = sanitizeToolOutputNul(geminiContinuation);
   const isOpenAiChatWire = protocol === 'openai-chat' || protocol === 'mistral-conversations';
   const isResponsesWire = protocol === 'openai-responses' || protocol === 'azure-openai-responses';
   const injectedStreamOptions = isOpenAiChatWire && content.stream === true && content.stream_options === undefined;
@@ -369,7 +378,14 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     protocol,
   });
 
-  const buildOutbound = async (activeMessages: PromptMessage[], singleImageMaxBytes?: number) => {
+  let activeSingleImageMaxBytes: number | undefined;
+  const buildOutbound = async (
+    rawActiveMessages: PromptMessage[],
+    singleImageMaxBytes?: number,
+    allowThinking = allowThinkingParam,
+  ) => {
+    activeSingleImageMaxBytes = singleImageMaxBytes;
+    const activeMessages = rawActiveMessages.map(sanitizePromptMessageNul);
     const imageOpts = {
       maxBytes: singleImageMaxBytes ?? DEFAULT_MAX_SINGLE_INLINE_IMAGE_BYTES,
       signal: upstreamSignal,
@@ -388,6 +404,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     let nextAnthropicSystem: ReturnType<typeof buildAnthropicSystemBlocks> | undefined;
     let nextInjectedAnthropicCacheControl = false;
     let nextUsedAnthropic1hTtl = false;
+    let injectedThinkingPatch = false;
     let nextOutboundBody: string;
     let nextExtraHeaders: Record<string, string> | undefined;
 
@@ -398,7 +415,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
             encodeResponsesMessage(msg, msg.role === 'system' ? 'developer' : msg.role, imageOpts),
           ),
         )),
-        ...responsesContinuation,
+        ...cleanResponsesContinuation,
       ];
       const siwcBasePayload: Data = {
         ...content,
@@ -420,25 +437,25 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       nextOutboundBody = normalized.bodyText;
       nextExtraHeaders = normalized.extraHeaders;
     } else if (isOpenAiChatWire) {
-      nextPayload = applyOpenAiChatCompat(
-        {
-          model: content.model,
-          messages: [
-            ...(await Promise.all(activeMessages.map((msg) => encodeOpenAiMessage(msg, imageOpts)))),
-            ...continuation,
-          ],
-          stream: content.stream === true,
-          tools: exposedTools.length ? exposedTools : undefined,
-          tool_choice: content.tool_choice,
-          max_tokens: content.max_tokens,
-          max_completion_tokens: content.max_completion_tokens,
-          reasoning_effort: content.reasoning_effort,
-          stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
-          ...(injectedOpenAiCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
-        },
-        compat,
-        input.effort,
-      );
+      const rawChatPayload: Data = {
+        model: content.model,
+        messages: [
+          ...(await Promise.all(activeMessages.map((msg) => encodeOpenAiMessage(msg, imageOpts)))),
+          ...cleanContinuation,
+        ],
+        stream: content.stream === true,
+        tools: exposedTools.length ? exposedTools : undefined,
+        tool_choice: content.tool_choice,
+        max_tokens: content.max_tokens,
+        max_completion_tokens: content.max_completion_tokens,
+        reasoning_effort: content.reasoning_effort,
+        stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
+        ...(injectedOpenAiCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+      };
+      nextPayload = applyOpenAiChatCompat(rawChatPayload, compat, input.effort, {
+        allowThinkingPatch: allowThinking,
+      });
+      injectedThinkingPatch = didInjectThinkingPatch(rawChatPayload, nextPayload);
       nextOutboundBody = JSON.stringify(nextPayload);
     } else if (protocol === 'google-generative-ai') {
       const encodedGeminiTurns = await Promise.all(turns.map((item) => encodeGeminiMessage(item, imageOpts)));
@@ -456,7 +473,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         geminiTools.push(nativeSearchTool);
       }
       nextNativePayload = {
-        contents: [...encodedGeminiTurns, ...geminiContinuation],
+        contents: [...encodedGeminiTurns, ...cleanGeminiContinuation],
         ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
         ...(content.generationConfig ? { generationConfig: content.generationConfig } : {}),
         ...(content.safetySettings ? { safetySettings: content.safetySettings } : {}),
@@ -472,22 +489,22 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       }));
       const allAnthropicTools = [...exposedAnthropicTools, ...(nativeSearchTool ? [nativeSearchTool] : [])];
       const encodedTurns = await Promise.all(turns.map((item) => encodeAnthropicMessage(item, imageOpts)));
-      const mergedAnthropicMessages = appendAnthropicContinuation(encodedTurns, anthropicContinuation);
+      const mergedAnthropicMessages = appendAnthropicContinuation(encodedTurns, cleanAnthropicContinuation);
       nextAnthropicSystem = buildAnthropicSystemBlocks({ systemSegments: input.systemSegments, systemText });
-      nextNativePayloadFallbackBase = applyAnthropicCompat(
-        {
-          model: content.model,
-          messages: mergedAnthropicMessages,
-          system: systemText || undefined,
-          stream: content.stream === true,
-          max_tokens: content.max_tokens,
-          thinking: content.thinking,
-          output_config: content.output_config,
-          ...(exposedAnthropicTools.length > 0 ? { tools: exposedAnthropicTools } : {}),
-        },
-        compat,
-        input.effort,
-      );
+      const rawAnthropicPayload: Data = {
+        model: content.model,
+        messages: mergedAnthropicMessages,
+        system: systemText || undefined,
+        stream: content.stream === true,
+        max_tokens: content.max_tokens,
+        thinking: content.thinking,
+        output_config: content.output_config,
+        ...(exposedAnthropicTools.length > 0 ? { tools: exposedAnthropicTools } : {}),
+      };
+      nextNativePayloadFallbackBase = applyAnthropicCompat(rawAnthropicPayload, compat, input.effort, {
+        allowThinkingPatch: allowThinking,
+      });
+      injectedThinkingPatch = didInjectThinkingPatch(rawAnthropicPayload, nextNativePayloadFallbackBase);
       nextAnthropicBasePayload = {
         ...nextNativePayloadFallbackBase,
         system: nextAnthropicSystem?.blocks ?? (systemText || undefined),
@@ -531,7 +548,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         model: content.model,
         input: [
           ...(await Promise.all(turns.map((item) => encodeResponsesMessage(item, undefined, imageOpts)))),
-          ...responsesContinuation,
+          ...cleanResponsesContinuation,
         ],
         instructions: systemText || undefined,
         stream: content.stream === true,
@@ -572,6 +589,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
       anthropicSystem: nextAnthropicSystem,
       injectedAnthropicCacheControl: nextInjectedAnthropicCacheControl,
       usedAnthropic1hTtl: nextUsedAnthropic1hTtl,
+      injectedThinkingPatch,
       outboundBody: nextOutboundBody,
       extraHeaders: nextExtraHeaders,
     };
@@ -664,6 +682,23 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
         );
         outbound = await buildOutbound(mediaControl.messages, tightenedSingleCap);
         setUpstream(await sendUpstream(outbound.outboundBody, outbound.extraHeaders));
+      }
+    }
+  }
+
+  // Single-shot HTTP 400 auto-demotion when upstream rejects injected provider thinking fields:
+  // strip injected thinking fields once before headers commit and record `'thinking_param'` compatibility.
+  if (!accepted && upstream.status === 400 && outbound.injectedThinkingPatch) {
+    const errText = await readBoundedErrorText(upstream);
+    const thinkingEvidence = !isContextOverflowErrorMessage(errText)
+      ? classifyThinkingParamRejection(400, errText)
+      : undefined;
+    if (thinkingEvidence) {
+      safeCancelBody(upstream);
+      outbound = await buildOutbound(mediaControl.messages, activeSingleImageMaxBytes, false);
+      setUpstream(await sendUpstream(outbound.outboundBody, outbound.extraHeaders));
+      if (upstream.ok || thinkingEvidence === 'explicit') {
+        input.cacheCompat?.recordRejection(routeKey, 'thinking_param', thinkingEvidence);
       }
     }
   }

@@ -174,6 +174,7 @@ export interface SessionModelOverrideDeps {
   readonly getActiveBot: (botId: string) => Bot;
   readonly getSession: (botId: string, sessionId: string, requireActive?: boolean) => Session;
   readonly invalidateSessionWarmPrefix: (sessionId: string) => void;
+  readonly abortSessionPreCompaction?: (sessionId: string) => void;
   readonly onSessionChanged?: (botId: string, sessionId: string) => void;
   readonly now?: () => number;
 }
@@ -220,6 +221,7 @@ export function applySessionModelOverride(deps: SessionModelOverrideDeps, input:
 
   if (changed) {
     deps.invalidateSessionWarmPrefix(saved.id);
+    deps.abortSessionPreCompaction?.(saved.id);
     deps.onSessionChanged?.(saved.botId, saved.id);
   }
   return saved;

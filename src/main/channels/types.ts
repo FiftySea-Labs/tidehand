@@ -179,6 +179,8 @@ export interface ApprovalCardSpec {
   sessionApprovalEligible?: boolean;
   sessionScopeLabel?: string;
   expiresAt?: number;
+  truncated?: boolean;
+  allowDisabled?: boolean;
 }
 
 export interface ChannelDriverConfig {

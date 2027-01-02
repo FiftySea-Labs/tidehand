@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HostError } from '../../../shared/host';
 import { isSensitiveWorkspacePath } from '../../domains/turn-changes';
+import { normalizeImApprovalCardSpec } from '../im-approval-guard';
 import { ConnectionRetry } from '../retry';
 import type {
   ApprovalCardSpec,
@@ -627,16 +628,17 @@ export class WeixinChannelDriver implements ChannelDriver {
   }
 
   async sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }> {
+    const safe = normalizeImApprovalCardSpec('weixin', spec);
     const lines = [
-      `[Approval Required] ${spec.title}`,
-      `BOT: ${spec.executorName}`,
-      ...(spec.sourceLabel ? [`Source: ${spec.sourceLabel}`] : []),
-      spec.summary,
+      `[Approval Required] ${safe.title}`,
+      `BOT: ${safe.executorName}`,
+      ...(safe.sourceLabel ? [`Source: ${safe.sourceLabel}`] : []),
+      safe.summary,
       '',
       'Reply with a number:',
-      '1 - Allow once',
-      '2 - Decline',
-      ...(spec.sessionApprovalEligible ? ['3 - Allow for session'] : []),
+      ...(safe.allowDisabled
+        ? ['2 - Decline']
+        : ['1 - Allow once', '2 - Decline', ...(safe.sessionApprovalEligible ? ['3 - Allow for session'] : [])]),
     ];
     return this.sendText(chatId, lines.join('\n'));
   }

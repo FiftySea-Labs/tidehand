@@ -13,6 +13,7 @@ function loadDingTalkSdk(): Promise<typeof import('dingtalk-stream')> {
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
 import { readJsonBodySafe } from './http-retry';
+import { normalizeImApprovalCardSpec } from './im-approval-guard';
 import { chunkChannelText } from './text-chunker';
 import type {
   ApprovalCardSpec,
@@ -801,23 +802,22 @@ export class DingTalkChannelDriver implements ChannelDriver {
   }
 
   async sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }> {
+    const safe = normalizeImApprovalCardSpec('dingtalk', spec);
     if (this.mode === 'stream') {
-      const options = [
-        '1 - Allow once',
-        '2 - Decline',
-        ...(spec.sessionApprovalEligible ? ['3 - Allow for session'] : []),
-      ];
+      const options = safe.allowDisabled
+        ? ['2 - Decline']
+        : ['1 - Allow once', '2 - Decline', ...(safe.sessionApprovalEligible ? ['3 - Allow for session'] : [])];
       const text = [
-        `### [Approval Required] ${spec.title}`,
-        `- BOT: ${spec.executorName}`,
-        ...(spec.sourceLabel ? [`- Source: ${spec.sourceLabel}`] : []),
-        `- Detail: ${spec.summary}`,
+        `### [Approval Required] ${safe.title}`,
+        `- BOT: ${safe.executorName}`,
+        ...(safe.sourceLabel ? [`- Source: ${safe.sourceLabel}`] : []),
+        `- Detail: ${safe.summary}`,
         '',
         `Reply with a number:\n${options.join('\n')}`,
       ].join('\n');
       return this.sendText(chatId, text);
     }
-    const text = `### ${spec.title}\n\n- Executor: ${spec.executorName}\n- Detail: ${spec.summary}\n\nPlease approve or deny in TideHand desktop/mobile.`;
+    const text = `### ${safe.title}\n\n- Executor: ${safe.executorName}\n- Detail: ${safe.summary}\n\nPlease approve or deny in TideHand desktop/mobile.`;
     return this.sendText(chatId, text);
   }
 }

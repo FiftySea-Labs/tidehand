@@ -65,6 +65,7 @@ import type { AppearanceService } from '../appearance';
 import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import type { UpdateBackend } from '../desktop/updater';
+import { startV8CodeSpaceMonitor } from '../desktop/v8-code-space';
 import {
   countActiveRuntimeDownloads,
   createHostUpdatesBridge,
@@ -241,6 +242,7 @@ export function createCoreHost(
 
   const eventLoop = createEventLoopDelayMonitor();
   eventLoop.enable();
+  const codeSpaceMonitor = startV8CodeSpaceMonitor(hostLog);
   runStartupUserAssetsMigration(store, root, hostLog);
 
   const buildCommit = resolveMainBuildCommit({
@@ -1176,6 +1178,7 @@ export function createCoreHost(
             ),
           );
         }
+        codeSpaceMonitor.stop();
         eventLoop.disable();
         processes.close();
         secrets.clearCache();

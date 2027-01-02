@@ -6,6 +6,7 @@ import solid from '@solidjs/vite-plugin';
 import { build } from 'vite';
 import { createViteBuildDefines, resolveBuildInfo } from './build-info.mjs';
 import { buildMacosPermissionsAddon } from './build-macos-permissions.mjs';
+import { viteAsciiPlugin } from './vite-ascii-plugin.mjs';
 import {
   createRendererResolveOptions,
   createRendererRolldownOptions,
@@ -70,6 +71,7 @@ export async function buildMainAndPreload(mode = 'production') {
     ),
     ...createViteBuildDefines(buildInfo),
   };
+  const cjsPlugins = mode === 'production' ? [viteAsciiPlugin()] : [];
   const commonBuild = {
     sourcemap: mode === 'development' ? true : hiddenSourcemaps ? 'hidden' : false,
     minify: mode === 'production',
@@ -84,85 +86,31 @@ export async function buildMainAndPreload(mode = 'production') {
     },
   };
 
-  await build({
-    root,
-    mode,
-    configFile: false,
-    logLevel: 'warn',
-    define,
-    build: {
-      ...commonBuild,
-      outDir: 'out/main',
-      lib: {
-        entry: { index: resolve(root, 'src/main/index.ts') },
-        formats: ['cjs'],
+  for (const [entryName, entryRelPath] of [
+    ['index', 'src/main/index.ts'],
+    ['preload', 'src/main/preload.ts'],
+    ['browser-page-preload', 'src/main/browser/page-preload.ts'],
+    ['browser-sw-preload', 'src/main/browser/service-worker-preload.ts'],
+    ['video-worker-preload', 'src/main/desktop/video-worker-preload.ts'],
+    ['spreadsheet-worker', 'src/main/domains/projects/spreadsheet-worker.ts'],
+  ]) {
+    await build({
+      root,
+      mode,
+      configFile: false,
+      logLevel: 'warn',
+      define,
+      plugins: cjsPlugins,
+      build: {
+        ...commonBuild,
+        outDir: 'out/main',
+        lib: {
+          entry: { [entryName]: resolve(root, entryRelPath) },
+          formats: ['cjs'],
+        },
       },
-    },
-  });
-
-  await build({
-    root,
-    mode,
-    configFile: false,
-    logLevel: 'warn',
-    define,
-    build: {
-      ...commonBuild,
-      outDir: 'out/main',
-      lib: {
-        entry: { preload: resolve(root, 'src/main/preload.ts') },
-        formats: ['cjs'],
-      },
-    },
-  });
-
-  await build({
-    root,
-    mode,
-    configFile: false,
-    logLevel: 'warn',
-    define,
-    build: {
-      ...commonBuild,
-      outDir: 'out/main',
-      lib: {
-        entry: { 'browser-page-preload': resolve(root, 'src/main/browser/page-preload.ts') },
-        formats: ['cjs'],
-      },
-    },
-  });
-
-  await build({
-    root,
-    mode,
-    configFile: false,
-    logLevel: 'warn',
-    define,
-    build: {
-      ...commonBuild,
-      outDir: 'out/main',
-      lib: {
-        entry: { 'browser-sw-preload': resolve(root, 'src/main/browser/service-worker-preload.ts') },
-        formats: ['cjs'],
-      },
-    },
-  });
-
-  await build({
-    root,
-    mode,
-    configFile: false,
-    logLevel: 'warn',
-    define,
-    build: {
-      ...commonBuild,
-      outDir: 'out/main',
-      lib: {
-        entry: { 'video-worker-preload': resolve(root, 'src/main/desktop/video-worker-preload.ts') },
-        formats: ['cjs'],
-      },
-    },
-  });
+    });
+  }
 
   // Sandboxed browser-context bundle for WebCodecs/mediabunny video transcoding & poster extraction.
   await build({

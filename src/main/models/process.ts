@@ -250,7 +250,12 @@ export function mergePathEnv(preferredDirs: readonly string[], existingPath?: st
   return merged.join(delimiter);
 }
 
-export function processEnv(dir: string, executable: string, values: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+export function processEnv(
+  dir: string,
+  executable: string,
+  values: NodeJS.ProcessEnv = {},
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
   const location = dirname(executable);
   const defaultPaths = [location, dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
   if (basename(executable) === 'codex') defaultPaths.splice(1, 0, join(location, '..', 'codex-path'));
@@ -266,17 +271,25 @@ export function processEnv(dir: string, executable: string, values: NodeJS.Proce
     UV_TOOL_BIN_DIR: process.env.UV_TOOL_BIN_DIR || join(hostHome, '.local', 'bin'),
     PIP_CACHE_DIR:
       process.env.PIP_CACHE_DIR ||
-      (process.platform === 'darwin' ? join(hostHome, 'Library', 'Caches', 'pip') : join(hostHome, '.cache', 'pip')),
+      (platform === 'darwin' ? join(hostHome, 'Library', 'Caches', 'pip') : join(hostHome, '.cache', 'pip')),
   };
-  return {
+  const merged: NodeJS.ProcessEnv = {
     HOME: dir,
     TMPDIR: tmpdir(),
     LANG: 'en_US.UTF-8',
     NO_COLOR: '1',
+    ...(platform === 'win32' ? { WSL_UTF8: '1' } : {}),
     ...durableToolchainEnv,
     ...values,
     PATH: mergePathEnv([...callerPaths, ...defaultPaths]),
   };
+  // Strip ANTHROPIC_LOG so SDK debug lines never corrupt stdout stream-json / JSON-RPC frames.
+  for (const key of Object.keys(merged)) {
+    if (key.toUpperCase() === 'ANTHROPIC_LOG') {
+      delete merged[key];
+    }
+  }
+  return merged;
 }
 
 function developmentExecutable(command: string): string | undefined {

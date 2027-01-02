@@ -2,6 +2,12 @@ import type { Data, Run, Runs, Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import type { ApprovalCardBinding, ChannelRuntimeHooks } from './channel-helpers';
 import { hasNonImSessionIntervention, type createInboundDeliveryTracker } from './delivery-ledger';
+import {
+  createImApprovalAllowGuard,
+  isAttentionRecordPayloadTruncated,
+  normalizeImApprovalCardSpec,
+  type ImApprovalAllowGuard,
+} from './im-approval-guard';
 import { deliverImInputAttention, sendChannelText } from './input-delivery';
 import type { NumericInteractionRouter } from './numeric-interactions';
 import type { SameOriginOutboundGuard } from './same-origin-guard';
@@ -22,6 +28,7 @@ export interface ChannelOutboundDeps {
   sameOriginGuard: SameOriginOutboundGuard;
   deliveryTracker: ReturnType<typeof createInboundDeliveryTracker>;
   redactForChannel: (channelId: string, content: string) => string;
+  imApprovalGuard?: ImApprovalAllowGuard;
 }
 
 /**
@@ -41,6 +48,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
     deliveryTracker,
     redactForChannel,
   } = deps;
+  const imApprovalGuard = deps.imApprovalGuard ?? createImApprovalAllowGuard();
   const table = STORE_TABLES.channels;
   const cardsTable = STORE_TABLES.channel_approval_cards;
 
@@ -91,6 +99,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
       typeof record.details.argumentSummary === 'string'
         ? record.details.argumentSummary
         : 'Approval required before execution.';
+    const upstreamTruncated = isAttentionRecordPayloadTruncated(record.details);
 
     if (run.request.origin?.kind !== 'channel') {
       if (!hasScheduledRunAncestor(runs, run, record.details)) return;
@@ -99,15 +108,20 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
         if (!channel.enabled || channel.pushScheduleApprovals !== true || !channel.ownerDmChatId) continue;
         const driver = liveDrivers.get(channel.id);
         if (!driver) continue;
+        const scheduledSpec = normalizeImApprovalCardSpec(channel.platform, {
+          attentionId: record.id,
+          title: toolLabel,
+          executorName,
+          sourceLabel: `${channel.name} (Scheduled)`,
+          summary: redactForChannel(channel.id, rawSummary),
+          expiresAt: record.expiresAt,
+          truncated: upstreamTruncated,
+        });
+        if (scheduledSpec.allowDisabled) {
+          imApprovalGuard.markAllowDisabled(channel.id, record.id);
+        }
         void driver
-          .sendApprovalCard(channel.ownerDmChatId, {
-            attentionId: record.id,
-            title: toolLabel,
-            executorName,
-            sourceLabel: `${channel.name} (Scheduled)`,
-            summary: redactForChannel(channel.id, rawSummary),
-            expiresAt: record.expiresAt,
-          })
+          .sendApprovalCard(channel.ownerDmChatId, scheduledSpec)
           .then((sent) => {
             const live = hooks.getAttention(record.id);
             if (live?.status !== 'pending') {
@@ -120,7 +134,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
               }
               return;
             }
-            store.put<ApprovalCardBinding>(cardsTable, {
+            store.put<ApprovalCardBinding & { allowDisabled?: boolean }>(cardsTable, {
               id: `${record.id}:${channel.id}`,
               attentionId: record.id,
               channelId: channel.id,
@@ -129,6 +143,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
               runId: run.id,
               groupOrigin: true, // Restrict approval strictly to channel owner.
               ownerOnly: true,
+              ...(scheduledSpec.allowDisabled ? { allowDisabled: true } : {}),
             });
             if (driver.supportsInteractiveCards === false) {
               numericInteractions.register({
@@ -136,7 +151,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
                 attentionId: record.id,
                 channelId: channel.id,
                 chatId: channel.ownerDmChatId!,
-                title: toolLabel,
+                title: scheduledSpec.title,
                 sessionApprovalEligible: false,
                 groupOrigin: true,
                 expiresAt: record.expiresAt,
@@ -179,26 +194,28 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
         ? run.request.origin.threadId
         : undefined;
 
+    const approvalSpec = normalizeImApprovalCardSpec(channel.platform, {
+      attentionId: record.id,
+      title: toolLabel,
+      executorName,
+      sourceLabel,
+      summary: redactForChannel(channel.id, rawSummary),
+      ...(canRememberForSession
+        ? {
+            sessionApprovalEligible: true,
+            sessionScopeLabel:
+              typeof record.details.sessionScopeLabel === 'string' ? record.details.sessionScopeLabel : undefined,
+          }
+        : {}),
+      expiresAt: record.expiresAt,
+      truncated: upstreamTruncated,
+    });
+    if (approvalSpec.allowDisabled) {
+      imApprovalGuard.markAllowDisabled(channel.id, record.id);
+    }
+
     void driver
-      .sendApprovalCard(
-        targetChatId,
-        {
-          attentionId: record.id,
-          title: toolLabel,
-          executorName,
-          sourceLabel,
-          summary: redactForChannel(channel.id, rawSummary),
-          ...(canRememberForSession
-            ? {
-                sessionApprovalEligible: true,
-                sessionScopeLabel:
-                  typeof record.details.sessionScopeLabel === 'string' ? record.details.sessionScopeLabel : undefined,
-              }
-            : {}),
-          expiresAt: record.expiresAt,
-        },
-        approvalThreadId ? { threadId: approvalThreadId } : undefined,
-      )
+      .sendApprovalCard(targetChatId, approvalSpec, approvalThreadId ? { threadId: approvalThreadId } : undefined)
       .then((sent) => {
         const live = hooks.getAttention(record.id);
         if (live?.status !== 'pending') {
@@ -218,7 +235,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
           }
           return;
         }
-        store.put<ApprovalCardBinding>(cardsTable, {
+        store.put<ApprovalCardBinding & { allowDisabled?: boolean }>(cardsTable, {
           id: record.id,
           attentionId: record.id,
           channelId: channel.id,
@@ -228,6 +245,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
           runId: run.id,
           groupOrigin: isGroup || !isOwnerDm,
           ownerOnly: true,
+          ...(approvalSpec.allowDisabled ? { allowDisabled: true } : {}),
         });
         if (driver.supportsInteractiveCards === false) {
           numericInteractions.register({
@@ -235,8 +253,8 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
             attentionId: record.id,
             channelId: channel.id,
             chatId: targetChatId,
-            title: toolLabel,
-            sessionApprovalEligible: canRememberForSession,
+            title: approvalSpec.title,
+            sessionApprovalEligible: approvalSpec.allowDisabled ? false : canRememberForSession,
             groupOrigin: isGroup || !isOwnerDm,
             expiresAt: record.expiresAt,
           });
@@ -252,6 +270,7 @@ export function createChannelOutboundNotifier(deps: ChannelOutboundDeps) {
    * the IM card and numeric reply slots immediately update to their final state.
    */
   function onAttentionSettled(record: { id: string; status: string }) {
+    imApprovalGuard.clearAttention(record.id);
     const removedNumeric = numericInteractions.removeByAttention(record.id);
     const inputThreadId = pendingInputThreads.get(record.id)?.threadId ?? removedNumeric?.threadId;
     pendingInputThreads.delete(record.id);

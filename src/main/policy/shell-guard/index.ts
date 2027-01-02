@@ -33,6 +33,12 @@ import {
   type ShellRiskLevel,
   type ShellSegment,
 } from './parser';
+import {
+  checkGitSegmentDanger,
+  deriveShellSegmentPrefix,
+  extractGitTraceFileTargets,
+  findTrailingPkillOptionHazard,
+} from './process-and-env-rules';
 import { isFullEnvironmentDumpSegment, isSegmentSafeReadonly } from './readonly-rules';
 
 import {
@@ -532,6 +538,19 @@ function checkSegmentCatastrophic(
       catastrophicReasons.push(`Output redirection targets protected system or device path: ${out}`);
     }
   }
+  for (const traceTarget of extractGitTraceFileTargets(seg)) {
+    if (isProtectedSystemPath(traceTarget.value) || isRawBlockDevicePath(traceTarget.value)) {
+      catastrophicReasons.push(
+        `${traceTarget.name} writes trace output to protected system or device path: ${traceTarget.value}`,
+      );
+    }
+  }
+  const trailingPkillHazard = findTrailingPkillOptionHazard(bin, args);
+  if (trailingPkillHazard) {
+    catastrophicReasons.push(
+      `BSD/macOS ${bin} trailing option "${trailingPkillHazard.option}" after pattern "${trailingPkillHazard.pattern}" is misparsed and risks killing unintended processes`,
+    );
+  }
 
   if (bin === 'rm' || bin === 'rmdir') {
     const operands = inCmdContext ? extractWindowsDeleteOperands(args) : extractPosixOperands(args);
@@ -812,12 +831,21 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
     }
   }
 
-  // Output redirections to system paths or outside workspace.
+  // Output redirections and GIT_TRACE* file targets to system paths, sockets, or outside workspace.
   for (const out of seg.outputRedirections) {
     if (isProtectedSystemPath(out)) {
       reasons.push(`Output redirection targets protected system path: ${out}`);
     } else if (isPathOutsideWorkspace(out, workspaceRoot)) {
       reasons.push(`Output redirection targets path outside workspace: ${out}`);
+    }
+  }
+  for (const traceTarget of extractGitTraceFileTargets(seg)) {
+    if (traceTarget.value.toLowerCase().startsWith('af_unix:')) {
+      reasons.push(`${traceTarget.name} socket redirection requires explicit review`);
+    } else if (isProtectedSystemPath(traceTarget.value)) {
+      reasons.push(`${traceTarget.name} targets protected system path: ${traceTarget.value}`);
+    } else if (looksLikePathToken(traceTarget.value) && isPathOutsideWorkspace(traceTarget.value, workspaceRoot)) {
+      reasons.push(`${traceTarget.name} targets path outside workspace: ${traceTarget.value}`);
     }
   }
 
@@ -884,49 +912,8 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
 
   // Destructive git operations
   if (bin === 'git') {
-    const sub = args.find((a) => !a.startsWith('-'))?.toLowerCase();
-    if (sub === 'push' && args.some((a) => a === '-f' || a === '--force' || a === '--force-with-lease')) {
-      reasons.push('Force git push is destructive');
-    }
-    if (sub === 'reset' && args.includes('--hard')) {
-      reasons.push('git reset --hard discards uncommitted work');
-    }
-    if (sub === 'clean' && args.some((a) => /^-[A-Za-z]*f/.test(a))) {
-      reasons.push('git clean -f permanently removes untracked files');
-    }
-    if (
-      args.some(
-        (a) => a === '-c' || a === '--config-env' || a.startsWith('--exec-path') || a.startsWith('--upload-pack'),
-      )
-    ) {
-      reasons.push('git config/exec override flag requires explicit review');
-    }
+    checkGitSegmentDanger(args, reasons);
   }
-}
-
-function derivePrefix(segments: readonly ShellSegment[]): { key: string; label: string } | undefined {
-  const nonEmpty = segments.filter((s) => s.bin);
-  if (nonEmpty.length === 0 || nonEmpty.length > 3) return undefined;
-  const parts = nonEmpty.map((seg) => {
-    const firstSub = seg.args.find(
-      (a) => /^[a-z0-9][a-z0-9:_-]{0,31}$/i.test(a) && !a.includes('/') && !a.includes('.'),
-    );
-    if (
-      (seg.bin === 'git' ||
-        seg.bin === 'npm' ||
-        seg.bin === 'pnpm' ||
-        seg.bin === 'yarn' ||
-        seg.bin === 'cargo' ||
-        seg.bin === 'docker' ||
-        seg.bin === 'gh') &&
-      firstSub
-    ) {
-      return `${seg.bin} ${firstSub}`;
-    }
-    return seg.bin;
-  });
-  const label = parts.join(' | ');
-  return { key: `run_shell:${label.toLowerCase()}`, label };
 }
 
 export interface AssessShellCommandOptions {
@@ -1181,7 +1168,8 @@ function assessShellCommandInternal(
         isPathOutsideWorkspace(candidate, workspaceRoot, extraReadOnlyDirs),
       ),
     );
-  const prefix = promptEachTime || projectProtection?.hasMetadataReadOnly ? undefined : derivePrefix(segments);
+  const prefix =
+    promptEachTime || projectProtection?.hasMetadataReadOnly ? undefined : deriveShellSegmentPrefix(segments);
   const hasNetworkIntent = detectShellNetworkIntent(segments);
 
   return {

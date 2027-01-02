@@ -11,6 +11,7 @@ function loadLarkSdk(): Promise<typeof import('@larksuiteoapi/node-sdk')> {
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError, type Data, type Item, type Store } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { normalizeImApprovalCardSpec } from './im-approval-guard';
 import { ConnectionRetry } from './retry';
 import { chunkChannelText } from './text-chunker';
 import type {
@@ -284,6 +285,7 @@ async function readBoundedResourceBytes(
 }
 
 function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approved' | 'denied' | 'expired'): string {
+  const safe = normalizeImApprovalCardSpec('feishu', spec);
   const statusTag =
     resolved === 'approved'
       ? 'Approved'
@@ -296,9 +298,9 @@ function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approve
     {
       tag: 'markdown',
       content: [
-        `**BOT**: ${spec.executorName}`,
-        ...(spec.sourceLabel ? [`**Source**: ${spec.sourceLabel}`] : []),
-        spec.summary,
+        `**BOT**: ${safe.executorName}`,
+        ...(safe.sourceLabel ? [`**Source**: ${safe.sourceLabel}`] : []),
+        safe.summary,
         ...(statusTag ? [`\n**Status**: ${statusTag}`] : []),
       ].join('\n'),
     },
@@ -307,32 +309,36 @@ function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approve
     elements.push({
       tag: 'action',
       actions: [
-        {
-          tag: 'button',
-          text: { tag: 'plain_text', content: 'Allow once' },
-          type: 'primary',
-          value: { kind: 'tidehand_approval', attentionId: spec.attentionId, decision: 'allow' },
-        },
-        ...(spec.sessionApprovalEligible
-          ? [
+        ...(safe.allowDisabled
+          ? []
+          : [
               {
                 tag: 'button',
-                text: { tag: 'plain_text', content: 'Allow for session' },
-                type: 'default',
-                value: {
-                  kind: 'tidehand_approval',
-                  attentionId: spec.attentionId,
-                  decision: 'allow',
-                  rememberForSession: true,
-                },
+                text: { tag: 'plain_text', content: 'Allow once' },
+                type: 'primary',
+                value: { kind: 'tidehand_approval', attentionId: safe.attentionId, decision: 'allow' },
               },
-            ]
-          : []),
+              ...(safe.sessionApprovalEligible
+                ? [
+                    {
+                      tag: 'button',
+                      text: { tag: 'plain_text', content: 'Allow for session' },
+                      type: 'default',
+                      value: {
+                        kind: 'tidehand_approval',
+                        attentionId: safe.attentionId,
+                        decision: 'allow',
+                        rememberForSession: true,
+                      },
+                    },
+                  ]
+                : []),
+            ]),
         {
           tag: 'button',
           text: { tag: 'plain_text', content: 'Decline' },
           type: 'danger',
-          value: { kind: 'tidehand_approval', attentionId: spec.attentionId, decision: 'deny' },
+          value: { kind: 'tidehand_approval', attentionId: safe.attentionId, decision: 'deny' },
         },
       ],
     });
@@ -340,7 +346,7 @@ function buildFeishuApprovalCardJson(spec: ApprovalCardSpec, resolved?: 'approve
   return JSON.stringify({
     config: { wide_screen_mode: true },
     header: {
-      title: { tag: 'plain_text', content: statusTag ? `${spec.title} (${statusTag})` : `Approval: ${spec.title}` },
+      title: { tag: 'plain_text', content: statusTag ? `${safe.title} (${statusTag})` : `Approval: ${safe.title}` },
       template: resolved === 'approved' ? 'green' : resolved === 'denied' ? 'red' : 'orange',
     },
     elements,
@@ -1003,16 +1009,17 @@ export class FeishuChannelDriver implements ChannelDriver {
     spec: ApprovalCardSpec,
     options?: { threadId?: string },
   ): Promise<{ messageId?: string }> {
+    const safe = normalizeImApprovalCardSpec('feishu', spec);
     const sent = await this.sendFeishuMessage(
       chatId,
       'interactive',
-      buildFeishuApprovalCardJson(spec),
+      buildFeishuApprovalCardJson(safe),
       undefined,
       options?.threadId,
     );
     const messageId = sent.messageId;
     if (messageId) {
-      this.cardSpecs.set(messageId, spec);
+      this.cardSpecs.set(messageId, safe);
       if (this.approvalCardChats.size >= 500) {
         const oldest = this.approvalCardChats.keys().next().value;
         if (oldest) this.approvalCardChats.delete(oldest);

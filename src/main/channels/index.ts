@@ -13,6 +13,7 @@ import { createChannelLifecycle } from './channel-lifecycle';
 import { createChannelOutboundNotifier } from './channel-outbound';
 import { createChannelRecordsHandlers } from './channel-records';
 import { createInboundDeliveryTracker } from './delivery-ledger';
+import { createImApprovalAllowGuard } from './im-approval-guard';
 import { NumericInteractionRouter } from './numeric-interactions';
 import { createChannelOutboundBridge } from './outbound-bridge';
 import { ChannelProgressStream } from './progress-stream';
@@ -49,6 +50,7 @@ export function createChannels(
   const pendingInputThreads = new Map<string, { channelId: string; threadId: string }>();
   const sameOriginGuard = new SameOriginOutboundGuard();
   const deliveryTracker = createInboundDeliveryTracker(store);
+  const imApprovalGuard = createImApprovalAllowGuard();
   const weixinRuntimeStore = new WeixinRuntimeStore(store);
   const weixinMediaCache = new WeixinMediaCache(options?.mediaCacheRoot);
 
@@ -70,10 +72,33 @@ export function createChannels(
     platformThrottleMs: options?.progressThrottleMs,
   });
 
+  const inboundHooks: ChannelRuntimeHooks = {
+    ...hooks,
+    respondAttention(input) {
+      const attentionId = typeof input.attentionId === 'string' ? input.attentionId : '';
+      if (attentionId && input.decision === 'allow') {
+        const reqStr = typeof input.requestId === 'string' ? input.requestId : '';
+        const channelId = /^channel-(?:approval|input):([^:]+):/u.exec(reqStr)?.[1];
+        if (
+          imApprovalGuard.isAllowDisabled({
+            store,
+            channelId,
+            attentionId,
+            getAttention: hooks.getAttention,
+          })
+        ) {
+          // Fail-closed: reject IM text/button allow responses whenever the IM preview was truncated.
+          return undefined;
+        }
+      }
+      return hooks.respondAttention(input);
+    },
+  };
+
   const inbound = createChannelInboundHandler({
     store,
     runs,
-    hooks,
+    hooks: inboundHooks,
     liveDrivers,
     stopHandledRuns,
     numericInteractions,
@@ -97,7 +122,20 @@ export function createChannels(
     driverFactory,
     options,
     onMessage: inbound.handleInboundMessage,
-    onAction: inbound.handleInboundAction,
+    onAction: async (action) => {
+      if (
+        action.decision === 'allow' &&
+        imApprovalGuard.isAllowDisabled({
+          store,
+          channelId: action.channelId,
+          attentionId: action.attentionId,
+          getAttention: hooks.getAttention,
+        })
+      ) {
+        return;
+      }
+      await inbound.handleInboundAction(action);
+    },
   });
 
   const outbound = createChannelOutboundNotifier({
@@ -110,6 +148,7 @@ export function createChannels(
     sameOriginGuard,
     deliveryTracker,
     redactForChannel,
+    imApprovalGuard,
   });
 
   const records = createChannelRecordsHandlers({

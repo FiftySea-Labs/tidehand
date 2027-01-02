@@ -1,4 +1,5 @@
 import { SAFE_GIT_SUBCOMMANDS, SAFE_READONLY_BINS, type ShellSegment } from './parser';
+import { hasFileWritingGitTraceAssignment } from './process-and-env-rules';
 
 const SAFE_GH_READONLY_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['pr', new Set(['view', 'list', 'diff', 'checks', 'status'])],
@@ -282,6 +283,31 @@ export function isSafeReadonlyGit(
   if (SAFE_GIT_SUBCOMMANDS.has(sub)) return true;
 
   if (sub === 'branch') {
+    const readonlyBranchLongFlags = new Set([
+      '--all',
+      '--remotes',
+      '--verbose',
+      '--quiet',
+      '--abbrev',
+      '--no-abbrev',
+      '--color',
+      '--no-color',
+      '--column',
+      '--no-column',
+      '--show-current',
+      '--ignore-case',
+      '--omit-empty',
+      '--recurse-submodules',
+    ]);
+    const branchFilterValueFlags = new Set([
+      '--contains',
+      '--no-contains',
+      '--merged',
+      '--no-merged',
+      '--points-at',
+      '--sort',
+      '--format',
+    ]);
     let explicitListMode = false;
     for (let i = 0; i < subArgs.length; i += 1) {
       const a = subArgs[i]!;
@@ -291,33 +317,37 @@ export function isSafeReadonlyGit(
       }
       if (
         a === '--delete' ||
-        a === '--move' ||
-        a === '--copy' ||
-        a === '--force' ||
+        a === '--delete-merged' ||
+        a.startsWith('--delete') ||
+        a.startsWith('--move') ||
+        a.startsWith('--copy') ||
+        a.startsWith('--force') ||
         a === '--set-upstream-to' ||
         a.startsWith('--set-upstream-to=') ||
         a === '--unset-upstream' ||
-        a === '--edit-description' ||
+        a.startsWith('--edit-description') ||
         a === '--track' ||
         a.startsWith('--track=') ||
         a === '--no-track' ||
-        a === '--create-reflog'
+        a.startsWith('--create-reflog')
       ) {
         return false;
       }
       if (a.startsWith('--')) {
-        if (
-          a === '--contains' ||
-          a === '--no-contains' ||
-          a === '--merged' ||
-          a === '--no-merged' ||
-          a === '--points-at' ||
-          a === '--sort' ||
-          a === '--format'
-        ) {
-          i += 1;
+        const eqIdx = a.indexOf('=');
+        const flagName = eqIdx >= 0 ? a.slice(0, eqIdx) : a;
+        if (branchFilterValueFlags.has(flagName)) {
+          // Only consume the next token as an optional commit/pattern argument if it is not another flag
+          // so `git branch --no-merged -D` or `git branch --merged -d` never skips `-d`/`-D`.
+          if (eqIdx < 0 && subArgs[i + 1] !== undefined && !subArgs[i + 1]!.startsWith('-')) {
+            i += 1;
+          }
+          continue;
         }
-        continue;
+        if (readonlyBranchLongFlags.has(flagName)) {
+          continue;
+        }
+        return false;
       }
       if (a.startsWith('-') && a.length > 1) {
         const flags = a.slice(1);
@@ -421,6 +451,7 @@ export function isSegmentSafeReadonly(
 ): boolean {
   if (!seg.bin || seg.hasSubstitution || seg.hasHeredoc) return false;
   if (seg.outputRedirections.some((out) => out !== '/dev/null')) return false;
+  if (hasFileWritingGitTraceAssignment(seg)) return false;
   if (isFullEnvironmentDumpSegment(seg)) return false;
 
   // Reject bare env/printenv/set/export.

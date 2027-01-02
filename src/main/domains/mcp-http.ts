@@ -24,11 +24,7 @@ const NATIVE_FETCH = globalThis.fetch;
 const SESSION_EXPIRED_BODY_RE =
   /\b(?:mcp-session-id|server not initialized|not initialized|session\s+(?:not\s+found|expired|invalid|unknown|closed|terminated)|(?:invalid|unknown|missing|expired)\s+session)\b/i;
 
-/**
- * Internal symbol allowing `dispatchSafeMcpFetch` to forward an already
- * DNS-validated endpoint record into `createAuthorizedMcpFetch` so
- * `fetchSameOriginSafe` + `authorizedFetch` perform only one DNS lookup per hop.
- */
+/** Internal symbol forwarding an already DNS-validated endpoint record into `createAuthorizedMcpFetch`. */
 export const MCP_PREVALIDATED_FETCH = Symbol('mcpPrevalidatedFetch');
 
 export interface PreValidatedMcpFetch {
@@ -41,36 +37,23 @@ export interface McpWafChallengeInfo {
   action: 'challenge' | 'deny';
 }
 
-/**
- * Detects Cloudflare (`cf-mitigated: challenge`) or Vercel
- * (`x-vercel-mitigated: challenge|deny`) WAF/bot-protection responses on HTTP
- * 403/429 so they classify as network/WAF errors rather than auth failures.
- */
+/** Classifies Cloudflare (`cf-mitigated`) or Vercel (`x-vercel-mitigated`) WAF challenges on HTTP 403/429. */
 export function detectWafChallenge(response: Response): McpWafChallengeInfo | undefined {
   const cfMitigated = response.headers.get('cf-mitigated')?.trim().toLowerCase();
   if (cfMitigated?.split(',').some((part) => part.trim() === 'challenge')) {
     return { provider: 'cloudflare', action: 'challenge' };
   }
   const vercelMitigated = response.headers.get('x-vercel-mitigated')?.trim().toLowerCase();
-  if (vercelMitigated) {
-    const action = vercelMitigated
-      .split(',')
-      .map((part) => part.trim())
-      .find((part): part is 'challenge' | 'deny' => part === 'challenge' || part === 'deny');
-    if (action) {
-      return { provider: 'vercel', action };
-    }
-  }
-  return undefined;
+  const action = vercelMitigated
+    ?.split(',')
+    .map((part) => part.trim())
+    .find((part): part is 'challenge' | 'deny' => part === 'challenge' || part === 'deny');
+  return action ? { provider: 'vercel', action } : undefined;
 }
 
 function isExpiredSessionHttpError(status: number, hadSessionId: boolean, bodyPreview?: string): boolean {
   if (!hadSessionId) return false;
-  if (status === 404) return true;
-  if (status === 400) {
-    return Boolean(bodyPreview && SESSION_EXPIRED_BODY_RE.test(bodyPreview));
-  }
-  return false;
+  return status === 404 || (status === 400 && Boolean(bodyPreview && SESSION_EXPIRED_BODY_RE.test(bodyPreview)));
 }
 
 export interface SafeMcpEndpointOptions {
@@ -90,24 +73,16 @@ function assertStaticMcpHostAllowed(hostname: string, loopback: boolean): void {
     .replace(/^\[|\]$/gu, '');
   if (!bareHost) throw new HostError('MCP_URL_INVALID');
   if (isIP(bareHost)) {
-    if (isCloudMetadataIp(bareHost)) {
-      throw new HostError('MCP_URL_INVALID', { reason: 'CLOUD_METADATA_IP' });
-    }
+    if (isCloudMetadataIp(bareHost)) throw new HostError('MCP_URL_INVALID', { reason: 'CLOUD_METADATA_IP' });
     if (isPrivateOrReservedIp(bareHost) && !(loopback && isLoopbackIp(bareHost))) {
       throw new HostError('MCP_URL_INVALID', { reason: 'PRIVATE_IP' });
     }
     return;
   }
-  if (isLocalHostname(bareHost) && !loopback) {
-    throw new HostError('MCP_URL_INVALID', { reason: 'LOCAL_HOSTNAME' });
-  }
+  if (isLocalHostname(bareHost) && !loopback) throw new HostError('MCP_URL_INVALID', { reason: 'LOCAL_HOSTNAME' });
 }
 
-/**
- * Validates and normalizes an HTTP MCP endpoint URL. Strips any local multi-account
- * fragment (e.g. `#account-2`) from the upstream request URL while preserving a
- * stable `accountKey` for per-account credential isolation.
- */
+/** Validates and normalizes an HTTP MCP endpoint URL while preserving per-account fragment `accountKey`. */
 export function normalizeRemoteMcpUrl(rawUrl: string): { upstreamUrl: string; accountKey: string } {
   let parsed: URL;
   try {
@@ -126,13 +101,7 @@ export function normalizeRemoteMcpUrl(rawUrl: string): { upstreamUrl: string; ac
   return { upstreamUrl: parsed.href, accountKey };
 }
 
-/**
- * Performs DNS-aware SSRF validation for an outbound HTTP MCP request via `net-guard`
- * and returns the validated URL along with its resolved IP addresses for IP-pinned dispatch.
- * Explicit loopback hosts (`localhost`, `127.0.0.1`, `::1`) remain permitted unless
- * `options.allowLoopback === false`, while non-loopback hostnames resolving to private,
- * reserved, cloud-metadata, or loopback addresses (DNS rebinding) are always rejected.
- */
+/** Performs DNS-aware SSRF validation for an outbound HTTP MCP request and returns IP-pinned target info. */
 export async function resolveSafeMcpEndpointUrl(
   rawUrl: string,
   options?: SafeMcpEndpointOptions,
@@ -180,12 +149,9 @@ export async function resolveSafeMcpEndpointUrl(
   }
 }
 
-/**
- * Performs DNS-aware SSRF validation for an outbound HTTP MCP request via `net-guard`.
- */
+/** Performs DNS-aware SSRF validation for an outbound HTTP MCP request via `net-guard`. */
 export async function assertSafeMcpEndpointUrl(rawUrl: string, options?: SafeMcpEndpointOptions): Promise<URL> {
-  const resolved = await resolveSafeMcpEndpointUrl(rawUrl, options);
-  return resolved.url;
+  return (await resolveSafeMcpEndpointUrl(rawUrl, options)).url;
 }
 
 function headersInitToRecord(headers: RequestInit['headers']): Record<string, string> | undefined {
@@ -197,10 +163,7 @@ function headersInitToRecord(headers: RequestInit['headers']): Record<string, st
   return out;
 }
 
-/**
- * Dispatches a single DNS-validated HTTP MCP request, pinning the resolved IP via
- * `pinnedNodeFetch` on the default Node `fetch` path to eliminate DNS-rebinding TOCTOU.
- */
+/** Dispatches a single DNS-validated HTTP MCP request, pinning resolved IPs on the Node fetch path. */
 export async function dispatchSafeMcpFetch(
   url: string,
   init: RequestInit,
@@ -247,10 +210,7 @@ export async function dispatchSafeMcpFetch(
   return (nonElectronCustomFetch ?? registeredFetch ?? fetch)(validated.url.href, init);
 }
 
-/**
- * Returns a log-safe representation of a remote URL (origin + pathname only,
- * stripping credentials, query strings, and fragments).
- */
+/** Returns a log-safe URL (`origin + pathname`, stripping credentials, query, and fragment). */
 export function sanitizeUrlForLog(rawUrl: string | undefined): string | undefined {
   if (!rawUrl) return undefined;
   try {
@@ -266,18 +226,19 @@ function readChunkWithAbort(
   signal?: AbortSignal,
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
   if (!signal) return reader.read();
+  const abortError = () => (signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
   if (signal.aborted) {
     void reader.cancel().catch(() => {
       // Best-effort cancellation on pre-aborted signal.
     });
-    return Promise.reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+    return Promise.reject(abortError());
   }
   return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
     const onAbort = () => {
       void reader.cancel().catch(() => {
         // Best-effort cancellation when stream abort fires mid-read.
       });
-      reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+      reject(abortError());
     };
     signal.addEventListener('abort', onAbort, { once: true });
     reader.read().then(
@@ -293,10 +254,7 @@ function readChunkWithAbort(
   });
 }
 
-/**
- * Reads a bounded UTF-8 response body to prevent memory exhaustion from
- * misbehaving remote endpoints, aborting promptly when `signal` fires.
- */
+/** Reads a bounded UTF-8 response body, aborting promptly when `signal` fires. */
 export async function readBoundedText(
   response: Response,
   limit = MAX_MCP_HTTP_RESPONSE_BYTES,
@@ -323,11 +281,7 @@ export async function readBoundedText(
   return new TextDecoder('utf-8', { fatal: false }).decode(Buffer.concat(chunks, total));
 }
 
-/**
- * Follows at most 3 same-origin HTTP redirects (301/302/303/307/308) so
- * credentials never leak across origins on redirect while supporting canonical
- * trailing-slash redirects on remote MCP endpoints.
- */
+/** Follows up to 3 same-origin HTTP redirects (301/302/303/307/308) without leaking cross-origin credentials. */
 export async function fetchSameOriginSafe(
   url: string,
   init: RequestInit,
@@ -369,9 +323,7 @@ export async function fetchSameOriginSafe(
       }
       await response.body?.cancel().catch(() => {});
       current = next.href;
-      if (response.status === 303) {
-        currentInit = { ...currentInit, method: 'GET', body: undefined };
-      }
+      if (response.status === 303) currentInit = { ...currentInit, method: 'GET', body: undefined };
       continue;
     }
     return response;
@@ -382,9 +334,7 @@ export async function fetchSameOriginSafe(
 function parseSseEventBlock(block: string): Data[] {
   const dataLines: string[] = [];
   for (const line of block.split(/\r?\n/)) {
-    if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).trimStart());
-    }
+    if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
   }
   if (!dataLines.length) return [];
   const payload = dataLines.join('\n').trim();
@@ -394,41 +344,28 @@ function parseSseEventBlock(block: string): Data[] {
     if (Array.isArray(parsed)) {
       return parsed.filter((item): item is Data => Boolean(item) && typeof item === 'object' && !Array.isArray(item));
     }
-    if (parsed && typeof parsed === 'object') {
-      return [parsed as Data];
-    }
+    return parsed && typeof parsed === 'object' ? [parsed as Data] : [];
   } catch {
     // Ignore non-JSON SSE comments or keep-alive payloads.
+    return [];
   }
-  return [];
 }
 
 function extractSseJsonRpcFrames(body: string): Data[] {
-  const frames: Data[] = [];
-  for (const event of body.split(/\r?\n\r?\n/)) {
-    frames.push(...parseSseEventBlock(event));
-  }
-  return frames;
+  return body.split(/\r?\n\r?\n/).flatMap(parseSseEventBlock);
 }
 
 function frameMatchesId(frame: Data, id: number): boolean {
-  if (frame.id === id) return true;
-  if (typeof frame.id === 'string' && frame.id === String(id)) return true;
-  return false;
+  return frame.id === id || (typeof frame.id === 'string' && frame.id === String(id));
 }
 
 function sanitizeRpcMessage(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const cleaned = raw.replace(/\s+/g, ' ').trim();
-  if (!cleaned) return undefined;
-  return cleaned.slice(0, 240);
+  return cleaned ? cleaned.slice(0, 240) : undefined;
 }
 
-/**
- * Incrementally parses a `text/event-stream` response until the JSON-RPC
- * response matching `id` arrives (or EOF), preventing hangs when remote MCP
- * servers keep the SSE stream open after emitting the response frame.
- */
+/** Incrementally parses `text/event-stream` until the JSON-RPC response matching `id` arrives (or EOF). */
 async function readSseResponseUntilId(
   response: Response,
   id: number,
@@ -552,28 +489,17 @@ export class HttpMcpConnection implements McpTransport {
     };
   }
 
-  /**
-   * Sends a best-effort MCP Streamable HTTP `DELETE` request to terminate an
-   * active server-side session (`mcp-session-id`) on pool eviction or shutdown.
-   */
+  /** Sends a best-effort HTTP `DELETE` to terminate an active `mcp-session-id` on eviction/shutdown. */
   terminateSession(): Promise<void> {
     const sid = this.sessionId;
     if (!sid) return Promise.resolve();
     this.sessionId = undefined;
-    const headers: Record<string, string> = {
-      ...this.buildHeaders(false),
-      'mcp-session-id': sid,
-    };
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), SESSION_DELETE_TIMEOUT_MS);
     timer.unref?.();
     return fetchSameOriginSafe(
       this.url,
-      {
-        method: 'DELETE',
-        headers,
-        signal: ctrl.signal,
-      },
+      { method: 'DELETE', headers: { ...this.buildHeaders(false), 'mcp-session-id': sid }, signal: ctrl.signal },
       this.fetchImpl,
       this.lookupImpl ? { lookupImpl: this.lookupImpl } : undefined,
     )
@@ -581,9 +507,7 @@ export class HttpMcpConnection implements McpTransport {
       .catch(() => {
         // Best-effort MCP Streamable HTTP session termination.
       })
-      .finally(() => {
-        clearTimeout(timer);
-      });
+      .finally(() => clearTimeout(timer));
   }
 
   private handleNotification(frame: Data): void {
@@ -676,45 +600,22 @@ export class HttpMcpConnection implements McpTransport {
               await readBoundedText(response, MAX_MCP_HTTP_RESPONSE_BYTES, requestSignal).catch(() => ''),
             )
           : undefined;
-        if (errorPreview === undefined) {
-          await response.body?.cancel().catch(() => {});
-        }
+        if (errorPreview === undefined) await response.body?.cancel().catch(() => {});
         const sessionExpired = isExpiredSessionHttpError(response.status, Boolean(sentSessionId), errorPreview);
-        if (sessionExpired && this.sessionId === sentSessionId) {
-          // Clear expired session ID so teardown does not send DELETE for an invalidated session.
-          this.sessionId = undefined;
-        }
-        if (method === 'tools/call' && response.status === 429) {
-          throw new HostError('MCP_RATE_LIMITED', {
-            status: response.status,
-            method,
-            ...(errorPreview ? { message: errorPreview } : {}),
-          });
-        }
+        if (sessionExpired && this.sessionId === sentSessionId) this.sessionId = undefined;
+        const baseErr = {
+          status: response.status,
+          method,
+          ...(sessionExpired ? { sessionExpired: true } : {}),
+          ...(errorPreview ? { message: errorPreview } : {}),
+        };
+        if (method === 'tools/call' && response.status === 429) throw new HostError('MCP_RATE_LIMITED', baseErr);
         if (method === 'tools/call' && (response.status === 400 || response.status === 422)) {
-          throw new HostError('MCP_TOOL_ERROR', {
-            status: response.status,
-            method,
-            ...(sessionExpired ? { sessionExpired: true } : {}),
-            ...(errorPreview ? { message: errorPreview } : {}),
-          });
+          throw new HostError('MCP_TOOL_ERROR', baseErr);
         }
         throw new HostError(
           method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_CONNECTION_FAILED',
-          method === 'tools/call'
-            ? {
-                needsVerification: true,
-                status: response.status,
-                method,
-                ...(sessionExpired ? { sessionExpired: true } : {}),
-                ...(errorPreview ? { message: errorPreview } : {}),
-              }
-            : {
-                status: response.status,
-                method,
-                ...(sessionExpired ? { sessionExpired: true } : {}),
-                ...(errorPreview ? { message: errorPreview } : {}),
-              },
+          method === 'tools/call' ? { needsVerification: true, ...baseErr } : baseErr,
         );
       }
       const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
@@ -839,9 +740,15 @@ interface PendingHttpBoot<TTool> {
   cancelIfOrphaned: () => void;
 }
 
+export const DEFAULT_MCP_UNRESPONSIVE_THRESHOLD_MS = 20_000;
+export const DEFAULT_MCP_UNRESPONSIVE_COOLDOWN_MS = 60_000;
+
 export interface CreateHttpSessionPoolDeps<TTarget extends HttpSessionTarget, TTool> {
   httpIdleMs: number;
   now?: () => number;
+  unresponsiveThresholdMs?: number;
+  unresponsiveCooldownMs?: number;
+  enableBackgroundRecoveryProbe?: boolean;
   createConnection: (target: TTarget) => HttpMcpConnection;
   discover: (
     connection: HttpMcpConnection,
@@ -851,26 +758,106 @@ export interface CreateHttpSessionPoolDeps<TTarget extends HttpSessionTarget, TT
   requireCurrent: (target: TTarget) => void;
 }
 
+interface UnresponsiveCooldownEntry {
+  serverId: string;
+  expiresAt: number;
+  lastError: HostError;
+  probing: boolean;
+  probeController?: AbortController;
+}
+
 const httpPoolKey = (serverId: string, fingerprint: string) => `${serverId}\0${fingerprint}`;
 
 /**
  * Lightweight Streamable HTTP MCP session pool keyed by `serverId + fingerprint`.
  * Reuses `mcp-session-id` across calls, coalesces concurrent cold-start boots,
- * evicts idle sessions with best-effort HTTP `DELETE`, and transparently
- * re-initializes once when the remote server expires a session (HTTP 404/400).
+ * isolates unresponsive endpoints (`>= 20s` timeout -> `60s` cooldown with background recovery),
+ * and re-initializes once when a remote server expires a session (HTTP 404/400).
  */
 export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
   deps: CreateHttpSessionPoolDeps<TTarget, TTool>,
 ) {
-  const { httpIdleMs, now = Date.now, createConnection, discover, requireCurrent } = deps;
+  const {
+    httpIdleMs,
+    now = Date.now,
+    unresponsiveThresholdMs = DEFAULT_MCP_UNRESPONSIVE_THRESHOLD_MS,
+    unresponsiveCooldownMs = DEFAULT_MCP_UNRESPONSIVE_COOLDOWN_MS,
+    enableBackgroundRecoveryProbe = true,
+    createConnection,
+    discover,
+    requireCurrent,
+  } = deps;
   const pool = new Map<string, PooledHttpSession<TTool>>();
   const pending = new Map<string, PendingHttpBoot<TTool>>();
+  const cooldowns = new Map<string, UnresponsiveCooldownEntry>();
+
+  function commitDiscoveredSession(
+    key: string,
+    target: TTarget,
+    connection: HttpMcpConnection,
+    discovered: { tools: TTool[]; protocol: string; hasToolsCapability: boolean },
+  ): PooledHttpSession<TTool> {
+    const session: PooledHttpSession<TTool> = {
+      serverId: target.serverId,
+      fingerprint: target.fingerprint,
+      connection,
+      protocol: discovered.protocol,
+      hasToolsCapability: discovered.hasToolsCapability,
+      tools: discovered.tools,
+      toolsFetchedAt: now(),
+      directoryVersion: connection.directoryVersion,
+      inFlight: 0,
+    };
+    cooldowns.delete(key);
+    const previous = pool.get(key);
+    if (previous && previous !== session) retireSession(previous, 'MCP_SERVER_CHANGED');
+    pool.set(key, session);
+    scheduleIdleEviction(session);
+    return session;
+  }
+
+  function clearServerCooldowns(serverId: string): void {
+    for (const [key, entry] of [...cooldowns.entries()]) {
+      if (entry.serverId !== serverId) continue;
+      entry.probeController?.abort();
+      cooldowns.delete(key);
+    }
+  }
+
+  function startBackgroundRecoveryProbe(key: string, target: TTarget, entry: UnresponsiveCooldownEntry): void {
+    if (entry.probing || !enableBackgroundRecoveryProbe) return;
+    const probeController = new AbortController();
+    entry.probing = true;
+    entry.probeController = probeController;
+    void (async () => {
+      let connection: HttpMcpConnection | undefined;
+      try {
+        requireCurrent(target);
+        connection = createConnection(target);
+        const discovered = await discover(connection, target, probeController.signal);
+        if (probeController.signal.aborted || cooldowns.get(key) !== entry) {
+          void connection.terminateSession();
+          connection.stop('RUN_CANCELLED');
+          return;
+        }
+        requireCurrent(target);
+        commitDiscoveredSession(key, target, connection, discovered);
+      } catch {
+        // Keep cooldown active until expiry when background probe fails.
+        void connection?.terminateSession();
+        connection?.stop();
+      } finally {
+        if (cooldowns.get(key) === entry) {
+          entry.probing = false;
+          entry.probeController = undefined;
+        }
+      }
+    })();
+  }
 
   function teardownSession(session: PooledHttpSession<TTool>, reason: string): void {
-    if (session.idleTimer) {
-      clearTimeout(session.idleTimer);
-      session.idleTimer = undefined;
-    }
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    session.idleTimer = undefined;
     void session.connection.terminateSession();
     session.connection.stop(reason);
   }
@@ -878,10 +865,8 @@ export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
   function retireSession(session: PooledHttpSession<TTool>, reason = 'MCP_SESSION_EXPIRED'): void {
     session.retired = true;
     session.retireReason = reason;
-    if (session.idleTimer) {
-      clearTimeout(session.idleTimer);
-      session.idleTimer = undefined;
-    }
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    session.idleTimer = undefined;
     const key = httpPoolKey(session.serverId, session.fingerprint);
     if (pool.get(key) === session) pool.delete(key);
     if (session.inFlight === 0) teardownSession(session, reason);
@@ -902,6 +887,7 @@ export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
   }
 
   function evict(serverId: string, reason = 'MCP_SERVER_CHANGED'): void {
+    clearServerCooldowns(serverId);
     orphanPendingBoot(serverId, reason);
     for (const [key, session] of [...pool.entries()]) {
       if (session.serverId !== serverId) continue;
@@ -927,10 +913,8 @@ export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
   }
 
   function claimSession(session: PooledHttpSession<TTool>): PooledHttpSession<TTool> {
-    if (session.idleTimer) {
-      clearTimeout(session.idleTimer);
-      session.idleTimer = undefined;
-    }
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    session.idleTimer = undefined;
     session.inFlight++;
     return session;
   }
@@ -994,6 +978,7 @@ export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
 
       const existing = pool.get(key);
       if (existing && sessionMatches(target, existing)) {
+        cooldowns.delete(key);
         return { session: claimSession(existing), freshlyDiscovered: false };
       }
       if (existing) retireSession(existing, 'MCP_SERVER_CHANGED');
@@ -1001,6 +986,21 @@ export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
         if (otherKey !== key && otherSession.serverId === target.serverId) {
           retireSession(otherSession, 'MCP_SERVER_CHANGED');
         }
+      }
+
+      const activeCooldown = cooldowns.get(key);
+      if (activeCooldown) {
+        const currentNow = now();
+        if (currentNow < activeCooldown.expiresAt) {
+          startBackgroundRecoveryProbe(key, target, activeCooldown);
+          throw new HostError(activeCooldown.lastError.code, {
+            ...(activeCooldown.lastError.details ?? {}),
+            cooldownActive: true,
+            cooldownRemainingMs: Math.max(1, activeCooldown.expiresAt - currentNow),
+          });
+        }
+        activeCooldown.probeController?.abort();
+        cooldowns.delete(key);
       }
 
       const inflight = pending.get(key);
@@ -1040,6 +1040,7 @@ export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
       };
 
       boot.promise = (async () => {
+        const bootStartedAt = now();
         const connection = createConnection(target);
         boot.connection = connection;
         if (boot.orphaned) {
@@ -1056,26 +1057,27 @@ export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
             throw new HostError(reason);
           }
           requireCurrent(target);
-          const session: PooledHttpSession<TTool> = {
-            serverId: target.serverId,
-            fingerprint: target.fingerprint,
-            connection,
-            protocol: discovered.protocol,
-            hasToolsCapability: discovered.hasToolsCapability,
-            tools: discovered.tools,
-            toolsFetchedAt: now(),
-            directoryVersion: connection.directoryVersion,
-            inFlight: 0,
-          };
-          const previous = pool.get(key);
-          if (previous && previous !== session) retireSession(previous, 'MCP_SERVER_CHANGED');
           boot.completed = true;
-          pool.set(key, session);
-          scheduleIdleEviction(session);
-          return session;
+          return commitDiscoveredSession(key, target, connection, discovered);
         } catch (error) {
           void connection.terminateSession();
           connection.stop(boot.orphaned ? (boot.orphanReason ?? 'RUN_CANCELLED') : undefined);
+          const elapsedMs = Math.max(0, now() - bootStartedAt);
+          if (
+            !boot.orphaned &&
+            !bootController.signal.aborted &&
+            unresponsiveCooldownMs > 0 &&
+            elapsedMs >= unresponsiveThresholdMs &&
+            error instanceof HostError &&
+            (error.code === 'MCP_TIMEOUT' || error.code === 'MCP_CONNECTION_FAILED')
+          ) {
+            cooldowns.set(key, {
+              serverId: target.serverId,
+              expiresAt: now() + unresponsiveCooldownMs,
+              lastError: error,
+              probing: false,
+            });
+          }
           throw error;
         } finally {
           if (pending.get(key) === boot) pending.delete(key);
@@ -1153,6 +1155,7 @@ export function createHttpSessionPool<TTarget extends HttpSessionTarget, TTool>(
 
   function closeAll(): void {
     const serverIds = new Set<string>();
+    for (const entry of cooldowns.values()) serverIds.add(entry.serverId);
     for (const boot of pending.values()) serverIds.add(boot.serverId);
     for (const session of pool.values()) serverIds.add(session.serverId);
     for (const serverId of serverIds) evict(serverId, 'MCP_SERVER_CHANGED');

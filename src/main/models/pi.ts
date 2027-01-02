@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { modelProtocol, providerPreset, type ModelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type NativeCompactionResult, type RunUsage } from '../../shared/host';
@@ -11,7 +11,7 @@ import { createLeakedToolMarkupStreamFilter } from './leaked-tool-markup';
 import { normalizeGenericUsage } from '../../shared/usage-normalize';
 import { assertEndpointStatus, endpoint, isCopilotEndpoint, readLimited } from './network';
 import { isMagpiePreset, parseMagpieCatalogItems, probeMagpieHello } from './magpie';
-import { DEFAULT_MODEL_CONTEXT_WINDOW, DEFAULT_MODEL_MAX_OUTPUT } from './metadata-catalog';
+import { DEFAULT_MODEL_MAX_OUTPUT } from './metadata-catalog';
 import { resolveProviderCompat } from './model-compat';
 import { getModelNetworkFetch } from './proxy-env';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
@@ -28,12 +28,18 @@ import {
 import { buildModelProxyEnv } from './proxy-env';
 import { mergeRunUsage, piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-proxy';
 import {
+  buildCloudSdkEnv,
   buildDirectSdkPrompt,
   classifyDirectSdkErrorCode,
+  createPiSessionCompactionCoordinator,
   DIRECT_SDK_PROTOCOLS,
-  extractBedrockRegionFromBaseUrl,
-  extractVertexLocationFromBaseUrl,
+  hasPiSessionJsonl,
+  parseCatalogEntries,
+  positiveFiniteNumber,
+  resolvePiSessionWindowAndTarget,
   resolvePiToolCallName,
+  writePiModelsJson,
+  type PiSessionModelWindowState,
 } from './pi-direct-sdk-helpers';
 import { RunawayRepetitionWatch } from './runaway-repetition';
 import { attachStepRelaySnapshot } from './step-relay';
@@ -52,6 +58,7 @@ import {
   type ListedModel,
   type NativeMidTurnCompaction,
   type Runtime,
+  type RuntimeInput,
   type RuntimeOutput,
 } from './types';
 
@@ -99,23 +106,12 @@ const PROXY_UPSTREAM_FAULT_RE =
   /^(?:Upstream stream interrupted|Upstream model request failed|Model stream closed)\b/iu;
 const LOOPBACK_SECONDARY_ERROR_RE =
   /^(?:(?:Type|API|Connection)?Error:\s*)?(?:ECONNRESET|EPIPE|ECONNABORTED|UND_ERR_SOCKET|UND_ERR_CLOSED|fetch failed|terminated)\b|socket connection was closed|socket hang up|other side closed/iu;
+export { resolvePiSessionWindowAndTarget, type PiSessionModelWindowState };
+
 const PI_COMPACT_NOOP_RE = /nothing to compact|too small|already compacted/iu;
 const PI_COMPACT_RPC_TIMEOUT_MS = 55_000;
 const PI_SESSION_STATS_TIMEOUT_MS = 2_000;
 const piLogger = createLogger('models:pi', { stream: 'runtime' });
-
-function positiveFiniteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : undefined;
-}
-
-async function hasPiSessionJsonl(historyDir: string): Promise<boolean> {
-  try {
-    const entries = await readdir(historyDir);
-    return entries.some((entry) => entry.endsWith('.jsonl'));
-  } catch {
-    return false;
-  }
-}
 
 export function mergePiErrorDetails(
   proxyDetail: PiProxyErrorDetail | undefined,
@@ -151,51 +147,6 @@ export function mergePiErrorDetails(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function parseCatalogEntries(raw: unknown): {
-  items: unknown[];
-  nextCursor?: { param: 'after_id' | 'page_token' | 'pageToken'; value: string };
-} {
-  if (Array.isArray(raw)) return { items: raw };
-  const obj = record(raw);
-  const items = Array.isArray(obj.data) ? obj.data : Array.isArray(obj.models) ? obj.models : undefined;
-  if (!items) throw new HostError('MODEL_PROTOCOL_ERROR');
-  if (obj.has_more === true) {
-    const lastId = str(obj.last_id);
-    if (lastId) return { items, nextCursor: { param: 'after_id', value: lastId } };
-  }
-  const snakePageToken = str(obj.next_page_token);
-  if (snakePageToken) return { items, nextCursor: { param: 'page_token', value: snakePageToken } };
-  const camelPageToken = str(obj.nextPageToken);
-  if (camelPageToken) return { items, nextCursor: { param: 'pageToken', value: camelPageToken } };
-  return { items };
-}
-
-function buildCloudSdkEnv(
-  protocol: ModelProtocol,
-  effectiveBaseUrl: string | undefined,
-  credentials: { apiKey?: string; envVars?: Record<string, string> },
-): Record<string, string> {
-  const cloudSdkEnv: Record<string, string> = {};
-  if (protocol === 'bedrock-converse-stream') {
-    const derivedRegion = extractBedrockRegionFromBaseUrl(effectiveBaseUrl);
-    if (derivedRegion && !credentials.envVars?.AWS_REGION) {
-      cloudSdkEnv.AWS_REGION = derivedRegion;
-    }
-    if (credentials.apiKey && !credentials.envVars?.AWS_BEARER_TOKEN_BEDROCK) {
-      cloudSdkEnv.AWS_BEARER_TOKEN_BEDROCK = credentials.apiKey;
-    }
-  } else if (protocol === 'google-vertex') {
-    const derivedLocation = extractVertexLocationFromBaseUrl(effectiveBaseUrl);
-    if (derivedLocation && !credentials.envVars?.GOOGLE_CLOUD_LOCATION) {
-      cloudSdkEnv.GOOGLE_CLOUD_LOCATION = derivedLocation;
-    }
-    if (credentials.apiKey && !credentials.envVars?.GOOGLE_CLOUD_API_KEY) {
-      cloudSdkEnv.GOOGLE_CLOUD_API_KEY = credentials.apiKey;
-    }
-  }
-  return cloudSdkEnv;
-}
-
 /** Attaches a diagnostic `phase` while preserving `RunError` `outcome` and `retryable`. */
 export function attachPiErrorPhase(err: HostError, phase: string): HostError {
   const details: Data = { ...(err.details ?? {}), phase };
@@ -208,9 +159,11 @@ export function createPi(
   processes: ChildProcesses,
   root: string,
   resolveExecutable: ResolveRuntime = executablePath,
-): Runtime {
+): Runtime & { isCompacting: (handle?: string) => boolean } {
+  const coordinator = createPiSessionCompactionCoordinator();
   return {
     tools: true,
+    isCompacting: (handle?: string) => coordinator.isCompacting(handle),
     async catalog(connection, credentials) {
       if (!connection.baseUrl) throw new HostError('INVALID_MODEL_DESTINATION');
       const protocol = modelProtocol(connection.protocol);
@@ -297,24 +250,37 @@ export function createPi(
       return workspace(async (dir) => {
         const executable = await resolveExecutable(input.connection.executable, 'pi', input.signal);
         input.signal.throwIfAborted();
-        const modelWindow = input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
         const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
         const effectiveBaseUrl = input.endpoint ?? input.connection.baseUrl;
+        const incomingHandle = input.sessionMode === 'resume_owned' ? input.handle : undefined;
+        await coordinator.cancelAndAwaitInflightCompaction(incomingHandle, input.signal);
+        const resolvedWindow = resolvePiSessionWindowAndTarget({
+          modelId: input.modelId,
+          explicitContextWindow: input.contextWindow,
+          autoCompactTargetTokens: input.autoCompactTargetTokens,
+          presetId: input.connection.presetId,
+          baseUrl: effectiveBaseUrl,
+          previousState: coordinator.getPreviousWindow(incomingHandle),
+        });
+        const modelWindow = resolvedWindow.contextWindow;
+        const effectiveCompactTarget = resolvedWindow.autoCompactTargetTokens;
         const isOwnedPersistent = input.sessionMode !== 'new_ephemeral' && !input.probe;
         const enableAutoCompaction =
           !directSdkMode &&
           isOwnedPersistent &&
-          typeof input.autoCompactTargetTokens === 'number' &&
-          Number.isFinite(input.autoCompactTargetTokens) &&
-          input.autoCompactTargetTokens > 0 &&
+          typeof effectiveCompactTarget === 'number' &&
+          Number.isFinite(effectiveCompactTarget) &&
+          effectiveCompactTarget > 0 &&
           modelWindow > 1024;
         const effectiveEffort = normalizePiEffort(input.effort, protocol);
-        const proxyInput =
-          input.effort === 'none'
-            ? input
-            : effectiveEffort !== input.effort
-              ? { ...input, effort: effectiveEffort }
-              : input;
+        const turnGuard = coordinator.createTurnCompactionGuard(input.signal, input.refreshCredentials);
+        const proxyInput: RuntimeInput = {
+          ...input,
+          contextWindow: modelWindow,
+          ...(effectiveCompactTarget !== undefined ? { autoCompactTargetTokens: effectiveCompactTarget } : {}),
+          ...(turnGuard.guardedRefreshCredentials ? { refreshCredentials: turnGuard.guardedRefreshCredentials } : {}),
+          ...(input.effort === 'none' ? {} : effectiveEffort !== input.effort ? { effort: effectiveEffort } : {}),
+        };
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
         const proxy = await piProxy(proxyInput, {
           onActivity: () => activeComplete?.touch(),
@@ -325,13 +291,14 @@ export function createPi(
           },
         });
         let rpc: ProtocolClient | undefined;
+        let handle: string | undefined;
         try {
           const config = join(dir, 'pi');
           const extension = join(dir, 'tidehand.ts');
           await mkdir(config, { mode: 0o700 });
           const persistPiSession = isOwnedPersistent && (directSdkMode || enableAutoCompaction);
           const targetTrigger = enableAutoCompaction
-            ? Math.min(modelWindow - 1, Math.max(1024, Math.floor(input.autoCompactTargetTokens!)))
+            ? Math.min(modelWindow - 1, Math.max(1024, Math.floor(effectiveCompactTarget!)))
             : undefined;
           const reserveTokens = targetTrigger !== undefined ? Math.max(1, modelWindow - targetTrigger) : undefined;
           const compat = resolveProviderCompat({
@@ -343,48 +310,18 @@ export function createPi(
           const effectiveMaxTokens = compat.maxOutputTokensCap
             ? Math.min(input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT, compat.maxOutputTokensCap)
             : (input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT);
-          await writeFile(
-            join(config, 'models.json'),
-            JSON.stringify({
-              providers: {
-                tidehand: {
-                  baseUrl: directSdkMode && effectiveBaseUrl ? effectiveBaseUrl : proxy.baseUrl,
-                  api: protocol === 'openai-chat' ? 'openai-completions' : protocol,
-                  apiKey: directSdkMode ? 'tidehand-cloud-sdk' : 'tidehand-local-gateway',
-                  models: [
-                    {
-                      id: input.modelId,
-                      name: input.modelId,
-                      type: 'chat',
-                      input: ['text', 'image'],
-                      reasoning: Boolean(effectiveEffort),
-                      contextWindow: modelWindow,
-                      maxTokens: effectiveMaxTokens,
-                      compat: {
-                        maxTokensField: compat.maxTokensField,
-                        supportsReasoningEffort: compat.supportsReasoningEffort,
-                        requiresReasoningContentOnAssistantMessages: compat.requiresReasoningContentOnAssistantMessages,
-                        ...(compat.forceAdaptiveThinking ? { forceAdaptiveThinking: true } : {}),
-                      },
-                      ...(effectiveEffort
-                        ? {
-                            thinkingLevelMap: {
-                              low: 'low',
-                              medium: 'medium',
-                              high: 'high',
-                              xhigh: 'xhigh',
-                              max: 'max',
-                            },
-                          }
-                        : {}),
-                      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                    },
-                  ],
-                },
-              },
-            }),
-            { mode: 0o600 },
-          );
+          await writePiModelsJson({
+            configDir: config,
+            baseUrl: directSdkMode && effectiveBaseUrl ? effectiveBaseUrl : proxy.baseUrl,
+            protocol,
+            directSdkMode,
+            modelId: input.modelId,
+            contextWindow: modelWindow,
+            maxTokens: effectiveMaxTokens,
+            compat,
+            effectiveEffort,
+            includeImageInput: true,
+          });
           const enablePiAutoRetry = !directSdkMode && !input.probe;
           const piSettings: Data = {};
           if (enableAutoCompaction && reserveTokens !== undefined) {
@@ -406,7 +343,6 @@ export function createPi(
             await writeFile(join(config, 'settings.json'), JSON.stringify(piSettings), { mode: 0o600 });
           }
           const args = [...piRpcArguments];
-          let handle: string | undefined;
           let workDir = join(dir, 'work');
           let resumedPersistedSession = false;
           if (!persistPiSession) {
@@ -433,6 +369,7 @@ export function createPi(
             resumedPersistedSession = input.sessionMode === 'resume_owned' && (await hasPiSessionJsonl(historyDir));
             args.push('--session-dir', historyDir, '--session-id', handle);
           }
+          coordinator.rememberWindow(handle, input.modelId, modelWindow);
           if (input.tools.length) {
             await writeFile(extension, bridgeSource(proxy.baseUrl, input.tools), { mode: 0o600 });
             args.push('--extension', extension);
@@ -765,6 +702,7 @@ export function createPi(
             }
             if (event.type === 'compaction_start') {
               input.onEvent?.({ kind: 'compaction', phase: 'start' });
+              turnGuard.setCompacting(true, handle);
               proxy.setMidTurnCompacting(true);
               return;
             }
@@ -799,6 +737,7 @@ export function createPi(
                   proxy.applyMidTurnCompaction(summary, { clearOverflowError: recoveringOverflow });
                 }
               }
+              turnGuard.setCompacting(false, handle);
               proxy.setMidTurnCompacting(false);
               return;
             }
@@ -960,7 +899,7 @@ export function createPi(
           try {
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
             input.onSteerReady?.(async (steered) => {
-              if (input.signal.aborted) return false;
+              if (input.signal.aborted || turnGuard.isCompacting()) return false;
               const revokeSteer = proxy.authorizeSteer(steered.content);
               if (!revokeSteer) return false;
               try {
@@ -996,6 +935,7 @@ export function createPi(
             complete.clear();
           }
         } finally {
+          turnGuard.setCompacting(false, handle);
           rpc?.close();
           proxy.close();
         }
@@ -1004,6 +944,9 @@ export function createPi(
     async compactSession(input): Promise<NativeCompactionResult> {
       if (!/^[0-9a-f-]{36}$/u.test(input.handle) || !/^[0-9a-f-]{36}$/u.test(input.connection.id)) {
         return { status: 'session_missing', reason: 'invalid_handle' };
+      }
+      if (coordinator.isCompacting(input.handle)) {
+        return { status: 'failed', reason: 'compaction_busy' };
       }
       const destination = input.endpoint ?? input.connection.baseUrl;
       if (!destination) {
@@ -1017,175 +960,171 @@ export function createPi(
       }
       const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
       const directSdkMode = DIRECT_SDK_PROTOCOLS.has(protocol);
-      return workspace(async (dir) => {
-        let compactProxy: Awaited<ReturnType<typeof createPiCompactProxy>> | undefined;
-        let rpc: ProtocolClient | undefined;
-        let onAbort: (() => void) | undefined;
-        try {
-          const executable = await resolveExecutable(input.connection.executable, 'pi', input.signal);
-          if (input.signal.aborted) return { status: 'failed', reason: 'aborted' };
-          let lastActivityAt = Date.now();
-          if (!directSdkMode) {
-            compactProxy = await createPiCompactProxy(input, {
-              onActivity: () => {
-                lastActivityAt = Date.now();
-              },
+      const lease = coordinator.beginStandaloneCompaction(input.handle, input.signal);
+      if (!lease) return { status: 'failed', reason: 'compaction_busy' };
+      const { combinedSignal, release } = lease;
+      try {
+        return await workspace(async (dir) => {
+          let compactProxy: Awaited<ReturnType<typeof createPiCompactProxy>> | undefined;
+          let rpc: ProtocolClient | undefined;
+          let onAbort: (() => void) | undefined;
+          try {
+            const executable = await resolveExecutable(input.connection.executable, 'pi', combinedSignal);
+            if (combinedSignal.aborted) return { status: 'failed', reason: 'aborted' };
+            const resolvedWindow = resolvePiSessionWindowAndTarget({
+              modelId: input.modelId,
+              explicitContextWindow: input.contextWindow,
+              presetId: input.connection.presetId,
+              baseUrl: destination,
+              previousState: coordinator.getPreviousWindow(input.handle),
             });
-          }
-          void lastActivityAt;
-          const config = join(dir, 'pi');
-          await mkdir(config, { mode: 0o700 });
-          await mkdir(workDir, { recursive: true, mode: 0o700 });
-          const compat = resolveProviderCompat({
-            presetId: input.connection.presetId,
-            baseUrl: destination,
-            modelId: input.modelId,
-            protocol,
-          });
-          const effectiveMaxTokens = compat.maxOutputTokensCap
-            ? Math.min(input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT, compat.maxOutputTokensCap)
-            : (input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT);
-          await writeFile(
-            join(config, 'models.json'),
-            JSON.stringify({
-              providers: {
-                tidehand: {
-                  baseUrl: directSdkMode ? destination : compactProxy!.baseUrl,
-                  api: protocol === 'openai-chat' ? 'openai-completions' : protocol,
-                  apiKey: directSdkMode ? 'tidehand-cloud-sdk' : 'tidehand-local-gateway',
-                  models: [
-                    {
-                      id: input.modelId,
-                      name: input.modelId,
-                      type: 'chat',
-                      input: ['text'],
-                      reasoning: false,
-                      contextWindow: input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW,
-                      maxTokens: effectiveMaxTokens,
-                      compat: {
-                        maxTokensField: compat.maxTokensField,
-                        supportsReasoningEffort: compat.supportsReasoningEffort,
-                        requiresReasoningContentOnAssistantMessages: compat.requiresReasoningContentOnAssistantMessages,
-                        ...(compat.forceAdaptiveThinking ? { forceAdaptiveThinking: true } : {}),
-                      },
-                      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                    },
-                  ],
+            coordinator.rememberWindow(input.handle, input.modelId, resolvedWindow.contextWindow);
+            const compactInput = { ...input, signal: combinedSignal, contextWindow: resolvedWindow.contextWindow };
+            let lastActivityAt = Date.now();
+            if (!directSdkMode) {
+              compactProxy = await createPiCompactProxy(compactInput, {
+                onActivity: () => {
+                  lastActivityAt = Date.now();
                 },
-              },
-            }),
-            { mode: 0o600 },
-          );
-          const args = [...piRpcArguments, '--session-dir', historyDir, '--session-id', input.handle];
-          const proxyEnv = await buildModelProxyEnv({
-            targetUrl: destination,
-          });
-          const cloudSdkEnv = buildCloudSdkEnv(protocol, destination, input.credentials);
-          const client = new ProtocolClient(
-            processes.start(
-              executable,
-              args,
-              workDir,
-              processEnv(dir, executable, {
-                ...proxyEnv,
-                ...cloudSdkEnv,
-                ...(input.credentials.envVars ?? {}),
-                PI_CODING_AGENT_DIR: config,
-              }),
-            ),
-            'pi',
-          );
-          rpc = client;
-
-          let eventSummary: string | undefined;
-          let eventAfterTokens: number | undefined;
-          client.notify = (event) => {
-            if (event.type !== 'compaction_end') return;
-            const res = record(event.result);
-            const sum = str(res.summary)?.trim();
-            if (sum) eventSummary = sum;
-            const est = positiveFiniteNumber(res.estimatedTokensAfter);
-            if (est !== undefined) eventAfterTokens = est;
-          };
-
-          let abortReject: ((err: Error) => void) | undefined;
-          const abortPromise = new Promise<never>((_resolve, reject) => {
-            abortReject = reject;
-          });
-          void abortPromise.catch(() => {});
-          onAbort = () => {
-            void client.call('abort').catch(() => {});
-            abortReject?.(new HostError('EXECUTION_CANCELLED'));
-          };
-          input.signal.addEventListener('abort', onAbort, { once: true });
-          if (input.signal.aborted) return { status: 'failed', reason: 'aborted' };
-
-          const selection = await Promise.race([
-            client.call('set_model', { provider: 'tidehand', modelId: input.modelId }),
-            abortPromise,
-          ]);
-          if (selection.id !== input.modelId || selection.provider !== 'tidehand') {
-            return { status: 'failed', reason: 'model_not_found' };
-          }
-          await Promise.race([client.call('set_auto_retry', { enabled: false }), abortPromise]);
-          await Promise.race([client.call('set_auto_compaction', { enabled: false }), abortPromise]);
-
-          const compactParams: Data = input.instructions?.trim()
-            ? { customInstructions: input.instructions.trim() }
-            : {};
-          const compactResult = await Promise.race([
-            client.call('compact', compactParams, PI_COMPACT_RPC_TIMEOUT_MS),
-            abortPromise,
-          ]);
-
-          const summary = str(compactResult.summary)?.trim() || eventSummary;
-          if (!summary) {
-            return { status: 'failed', reason: 'empty_summary' };
-          }
-          const resultAfterTokens = positiveFiniteNumber(compactResult.estimatedTokensAfter) ?? eventAfterTokens;
-          let statsAfterTokens: number | undefined;
-          if (!input.signal.aborted) {
-            try {
-              const stats = await Promise.race([
-                client.call('get_session_stats', {}, PI_SESSION_STATS_TIMEOUT_MS),
-                abortPromise,
-              ]);
-              const contextUsage = record(stats.contextUsage);
-              statsAfterTokens = positiveFiniteNumber(contextUsage.tokens);
-            } catch {
-              // Best-effort post-compaction stats probe; fall back to compactResult.estimatedTokensAfter.
+              });
             }
+            void lastActivityAt;
+            const config = join(dir, 'pi');
+            await mkdir(config, { mode: 0o700 });
+            await mkdir(workDir, { recursive: true, mode: 0o700 });
+            const compat = resolveProviderCompat({
+              presetId: input.connection.presetId,
+              baseUrl: destination,
+              modelId: input.modelId,
+              protocol,
+            });
+            const effectiveMaxTokens = compat.maxOutputTokensCap
+              ? Math.min(input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT, compat.maxOutputTokensCap)
+              : (input.maxOutput ?? DEFAULT_MODEL_MAX_OUTPUT);
+            await writePiModelsJson({
+              configDir: config,
+              baseUrl: directSdkMode ? destination : compactProxy!.baseUrl,
+              protocol,
+              directSdkMode,
+              modelId: input.modelId,
+              contextWindow: resolvedWindow.contextWindow,
+              maxTokens: effectiveMaxTokens,
+              compat,
+              includeImageInput: false,
+            });
+            const args = [...piRpcArguments, '--session-dir', historyDir, '--session-id', input.handle];
+            const proxyEnv = await buildModelProxyEnv({
+              targetUrl: destination,
+            });
+            const cloudSdkEnv = buildCloudSdkEnv(protocol, destination, input.credentials);
+            const client = new ProtocolClient(
+              processes.start(
+                executable,
+                args,
+                workDir,
+                processEnv(dir, executable, {
+                  ...proxyEnv,
+                  ...cloudSdkEnv,
+                  ...(input.credentials.envVars ?? {}),
+                  PI_CODING_AGENT_DIR: config,
+                }),
+              ),
+              'pi',
+            );
+            rpc = client;
+
+            let eventSummary: string | undefined;
+            let eventAfterTokens: number | undefined;
+            client.notify = (event) => {
+              if (event.type !== 'compaction_end') return;
+              const res = record(event.result);
+              const sum = str(res.summary)?.trim();
+              if (sum) eventSummary = sum;
+              const est = positiveFiniteNumber(res.estimatedTokensAfter);
+              if (est !== undefined) eventAfterTokens = est;
+            };
+
+            let abortReject: ((err: Error) => void) | undefined;
+            const abortPromise = new Promise<never>((_resolve, reject) => {
+              abortReject = reject;
+            });
+            void abortPromise.catch(() => {});
+            onAbort = () => {
+              void client.call('abort').catch(() => {});
+              abortReject?.(new HostError('EXECUTION_CANCELLED'));
+            };
+            combinedSignal.addEventListener('abort', onAbort, { once: true });
+            if (combinedSignal.aborted) return { status: 'failed', reason: 'aborted' };
+
+            const selection = await Promise.race([
+              client.call('set_model', { provider: 'tidehand', modelId: input.modelId }),
+              abortPromise,
+            ]);
+            if (selection.id !== input.modelId || selection.provider !== 'tidehand') {
+              return { status: 'failed', reason: 'model_not_found' };
+            }
+            await Promise.race([client.call('set_auto_retry', { enabled: false }), abortPromise]);
+            await Promise.race([client.call('set_auto_compaction', { enabled: false }), abortPromise]);
+
+            const compactParams: Data = input.instructions?.trim()
+              ? { customInstructions: input.instructions.trim() }
+              : {};
+            const compactResult = await Promise.race([
+              client.call('compact', compactParams, PI_COMPACT_RPC_TIMEOUT_MS),
+              abortPromise,
+            ]);
+
+            const summary = str(compactResult.summary)?.trim() || eventSummary;
+            if (!summary) {
+              return { status: 'failed', reason: 'empty_summary' };
+            }
+            const resultAfterTokens = positiveFiniteNumber(compactResult.estimatedTokensAfter) ?? eventAfterTokens;
+            let statsAfterTokens: number | undefined;
+            if (!combinedSignal.aborted) {
+              try {
+                const stats = await Promise.race([
+                  client.call('get_session_stats', {}, PI_SESSION_STATS_TIMEOUT_MS),
+                  abortPromise,
+                ]);
+                const contextUsage = record(stats.contextUsage);
+                statsAfterTokens = positiveFiniteNumber(contextUsage.tokens);
+              } catch {
+                // Best-effort post-compaction stats probe; fall back to compactResult.estimatedTokensAfter.
+              }
+            }
+            const postTokens = statsAfterTokens ?? resultAfterTokens;
+            return {
+              status: 'compacted',
+              summary,
+              updatedHandle: input.handle,
+              ...(postTokens !== undefined ? { usage: { contextTokens: postTokens } } : {}),
+            };
+          } catch (error) {
+            if (combinedSignal.aborted || (error instanceof HostError && error.code === 'EXECUTION_CANCELLED')) {
+              return { status: 'failed', reason: 'aborted' };
+            }
+            const message =
+              error instanceof ProtocolError
+                ? (error.protocolMessage ?? error.message)
+                : error instanceof Error
+                  ? error.message
+                  : String(error);
+            if (PI_COMPACT_NOOP_RE.test(message)) {
+              return { status: 'unsupported', reason: 'nothing_to_compact' };
+            }
+            return {
+              status: 'failed',
+              reason: redactText(compactProxy?.error() ?? message, { maxLength: 256 }),
+            };
+          } finally {
+            if (onAbort) combinedSignal.removeEventListener('abort', onAbort);
+            rpc?.close();
+            compactProxy?.close();
           }
-          const postTokens = statsAfterTokens ?? resultAfterTokens;
-          return {
-            status: 'compacted',
-            summary,
-            updatedHandle: input.handle,
-            ...(postTokens !== undefined ? { usage: { contextTokens: postTokens } } : {}),
-          };
-        } catch (error) {
-          if (input.signal.aborted || (error instanceof HostError && error.code === 'EXECUTION_CANCELLED')) {
-            return { status: 'failed', reason: 'aborted' };
-          }
-          const message =
-            error instanceof ProtocolError
-              ? (error.protocolMessage ?? error.message)
-              : error instanceof Error
-                ? error.message
-                : String(error);
-          if (PI_COMPACT_NOOP_RE.test(message)) {
-            return { status: 'unsupported', reason: 'nothing_to_compact' };
-          }
-          return {
-            status: 'failed',
-            reason: redactText(compactProxy?.error() ?? message, { maxLength: 256 }),
-          };
-        } finally {
-          if (onAbort) input.signal.removeEventListener('abort', onAbort);
-          rpc?.close();
-          compactProxy?.close();
-        }
-      });
+        });
+      } finally {
+        release();
+      }
     },
   };
 }

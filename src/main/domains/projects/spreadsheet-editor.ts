@@ -1,20 +1,16 @@
 /**
- * Main-process WASM `.xlsx` spreadsheet reader & in-place cell/formula editor (`projects-v9`).
+ * Main-process `.xlsx` spreadsheet reader & in-place cell/formula editor (`projects-v9`).
  *
- * Uses `@betteroffice/xlsx` (Apache-2.0, Rust/WASM) exclusively inside the Node main process
- * so Electron renderer CSP never requires `wasm-unsafe-eval` and mobile needs zero native deps.
- * Preserves untouched worksheets, styles, number formats, column widths, and charts on save,
- * recalculates transitive intra-sheet and cross-sheet dependent formulas, guards concurrent
- * mutations with a per-file serial write queue, records host-local binary `file-history`
- * snapshots before writing, and replaces workbooks atomically while preserving file mode.
+ * Keeps all project scope validation, symlink/path-traversal guards, `excludedSubdirs`,
+ * `immutableDirs`, bounded-ZIP bomb rejection, `expectedSha256` optimistic concurrency,
+ * binary `file-history` snapshots, and atomic mode-preserving disk writes in the main process,
+ * while routing 100% of `@betteroffice/xlsx` WASM execution through a 192 MiB heap-capped
+ * isolated child process (`spreadsheet-process-client.ts` -> `spreadsheet-worker.ts`).
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
 import { chmod, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { basename, dirname, extname, join } from 'node:path';
-import type { WorkbookHandle } from '@betteroffice/xlsx';
 import { HostError } from '../../../shared/host';
 import type {
   ProjectRecord,
@@ -22,7 +18,6 @@ import type {
   ProjectSpreadsheetCellView,
   ProjectSpreadsheetEditCellResult,
   ProjectSpreadsheetReadOnlyReason,
-  ProjectSpreadsheetRecalculatedCell,
   ProjectSpreadsheetSheetResult,
 } from '../../../shared/projects';
 import { BoundedZipError, extractBoundedZip } from '../../policy/bounded-zip';
@@ -35,6 +30,7 @@ import {
 import { previewSpreadsheetBuffer } from '../office-docs-tools';
 import { captureProjectBinaryFileSnapshot } from './file-history';
 import { resolveSafeProjectPath } from './files';
+import { getDefaultSpreadsheetProcessClient, type SpreadsheetProcessClient } from './spreadsheet-process-client';
 
 export const MAX_SPREADSHEET_EDIT_BYTES = 25 * 1024 * 1024;
 export const MAX_SPREADSHEET_CELL_INPUT_CHARS = 32_767;
@@ -51,9 +47,6 @@ const HARD_REMOTE_MAX_ROWS = 150;
 const HARD_REMOTE_MAX_COLS = 30;
 const MAX_REMOTE_WINDOW_CELLS = 2_400;
 const MAX_REMOTE_SHEET_UTF8_BYTES = 420_000;
-const MAX_RECALCULATED_RETURNED = 500;
-const MIN_DISPLAY_ROWS = 20;
-const MIN_DISPLAY_COLS = 8;
 const MAX_XLSX_ZIP_ENTRIES = 2_000;
 const MAX_XLSX_ZIP_CD_ENTRIES = 4_000;
 const MAX_XLSX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024;
@@ -61,9 +54,6 @@ const MAX_XLSX_ZIP_TOTAL_BYTES = 128 * 1024 * 1024;
 const MAX_XLSX_ZIP_COMPRESSION_RATIO = 120;
 const MIN_XLSX_ZIP_RATIO_CHECK_BYTES = 128 * 1024;
 
-type BetterOfficeModule = typeof import('@betteroffice/xlsx');
-
-let engineModulePromise: Promise<BetterOfficeModule> | null = null;
 const fileWriteQueues = new Map<string, Promise<unknown>>();
 
 function sha256Buffer(bytes: Uint8Array): string {
@@ -82,94 +72,6 @@ function isOle2Container(bytes: Uint8Array): boolean {
     bytes[6] === 0x1a &&
     bytes[7] === 0xe1
   );
-}
-
-export function columnIndexToLetters(col: number): string {
-  let n = col + 1;
-  let letters = '';
-  while (n > 0) {
-    const rem = (n - 1) % 26;
-    letters = String.fromCharCode(65 + rem) + letters;
-    n = Math.floor((n - 1) / 26);
-  }
-  return letters || 'A';
-}
-
-export function cellCoordsToA1(row: number, col: number): string {
-  return `${columnIndexToLetters(col)}${row + 1}`;
-}
-
-export function parseA1Coords(rawA1: string): { row: number; col: number; a1: string } | null {
-  const match = /^\$?([A-Za-z]{1,3})\$?(\d{1,7})$/.exec(rawA1.trim());
-  if (!match?.[1] || !match[2]) return null;
-  const colLetters = match[1].toUpperCase();
-  let colNum = 0;
-  for (let i = 0; i < colLetters.length; i++) {
-    colNum = colNum * 26 + (colLetters.charCodeAt(i) - 64);
-  }
-  const col = colNum - 1;
-  const row = Number(match[2]) - 1;
-  if (!Number.isInteger(row) || row < 0 || row > MAX_EXCEL_ROW_INDEX) return null;
-  if (!Number.isInteger(col) || col < 0 || col > MAX_EXCEL_COL_INDEX) return null;
-  return { row, col, a1: `${colLetters}${row + 1}` };
-}
-
-function parseQualifiedChangedRef(
-  rawRef: string,
-  defaultSheetIndex: number,
-  sheetNames: readonly string[],
-): { sheetIndex: number; sheetName: string; row: number; col: number; a1: string } | null {
-  const trimmed = rawRef.trim();
-  if (!trimmed) return null;
-  const bangIdx = trimmed.lastIndexOf('!');
-  let sheetIndex = defaultSheetIndex;
-  let cellPart = trimmed;
-  if (bangIdx >= 0) {
-    let rawSheet = trimmed.slice(0, bangIdx).trim();
-    cellPart = trimmed.slice(bangIdx + 1).trim();
-    if (rawSheet.startsWith("'") && rawSheet.endsWith("'") && rawSheet.length >= 2) {
-      rawSheet = rawSheet.slice(1, -1).replace(/''/g, "'");
-    }
-    const foundIdx = sheetNames.indexOf(rawSheet);
-    if (foundIdx < 0) return null;
-    sheetIndex = foundIdx;
-  }
-  const coords = parseA1Coords(cellPart);
-  if (!coords) return null;
-  const sheetName = sheetNames[sheetIndex];
-  if (!sheetName) return null;
-  return { sheetIndex, sheetName, ...coords };
-}
-
-async function loadSpreadsheetEngine(): Promise<BetterOfficeModule> {
-  if (!engineModulePromise) {
-    engineModulePromise = (async () => {
-      const mod = await import('@betteroffice/xlsx');
-      let wasmBytes: Uint8Array | undefined;
-      try {
-        const anchor = typeof __filename === 'string' && __filename ? __filename : join(process.cwd(), 'package.json');
-        const req = createRequire(anchor);
-        const entryPath = req.resolve('@betteroffice/xlsx');
-        const rawWasmPath = join(dirname(entryPath), 'generated', 'xlsx_wasm_lean_bg.wasm');
-        const unpackedWasmPath =
-          rawWasmPath.includes('app.asar') && !rawWasmPath.includes('app.asar.unpacked')
-            ? rawWasmPath.replace(/app\.asar(?=[/\\])/, 'app.asar.unpacked')
-            : rawWasmPath;
-        const wasmPath = existsSync(unpackedWasmPath) ? unpackedWasmPath : rawWasmPath;
-        if (existsSync(wasmPath)) {
-          wasmBytes = readFileSync(wasmPath);
-        }
-      } catch {
-        // Fall back to @betteroffice/xlsx default Node WASM loader.
-      }
-      await mod.initWasm(wasmBytes, { png: false });
-      return mod;
-    })().catch((err) => {
-      engineModulePromise = null;
-      throw err;
-    });
-  }
-  return engineModulePromise;
 }
 
 export function serializeForProjectFile<T>(absPath: string, task: () => Promise<T>): Promise<T> {
@@ -262,8 +164,8 @@ function isZipBombReason(reason: BoundedZipError['reason']): boolean {
 
 /**
  * Validates an `.xlsx` ZIP container via Central Directory & bounded inflation BEFORE passing
- * untrusted bytes to WASM, blocking ZIP bombs (entry floods, huge uncompressed sizes, extreme
- * compression ratios, spoofed header sizes, path traversal, and symlink entries).
+ * untrusted bytes to the isolated WASM worker, blocking ZIP bombs (entry floods, huge uncompressed
+ * sizes, extreme compression ratios, spoofed header sizes, path traversal, and symlink entries).
  */
 function assertSafeXlsxZipContainer(
   bytes: Uint8Array,
@@ -310,35 +212,32 @@ function validateCellCoords(row: number, col: number): { row: number; col: numbe
   return { row, col };
 }
 
-function readSingleCellFromWorkbook(
-  workbook: WorkbookHandle,
-  sheetIndex: number,
-  sheetId: string,
-  row: number,
-  col: number,
-): { a1: string; input: string; displayText: string; isFormula: boolean } {
-  const a1 = cellCoordsToA1(row, col);
-  const cellEdit = workbook.cell(sheetIndex, row, col);
-  let displayText = cellEdit.isFormula ? '' : cellEdit.input;
-  let isFormula = cellEdit.isFormula;
-  try {
-    const readRes = workbook.readCells({
-      ranges: [{ sheetId, range: { kind: 'a1', a1 } }],
-      include: ['input'],
-    });
-    const first = readRes.ok ? readRes.ranges[0]?.cells[0]?.[0] : undefined;
-    if (first) {
-      displayText = first.displayText ?? '';
-      isFormula = first.formula !== null;
-    }
-  } catch {
-    // Keep cellEdit fallback when range read is unavailable.
-  }
+function buildReadOnlyEmptySheet(params: {
+  target: { relPath: string; name: string; ext: string };
+  bytes: number;
+  sha256: string;
+  reason: ProjectSpreadsheetReadOnlyReason;
+  rowOffset?: number;
+  colOffset?: number;
+}): ProjectSpreadsheetSheetResult {
   return {
-    a1: cellEdit.a1 || a1,
-    input: cellEdit.input ?? '',
-    displayText,
-    isFormula,
+    relPath: params.target.relPath,
+    name: params.target.name,
+    ext: params.target.ext,
+    bytes: params.bytes,
+    sha256: params.sha256,
+    sheetNames: [],
+    activeSheetIndex: 0,
+    activeSheetName: '',
+    rowCount: 0,
+    colCount: 0,
+    ...(params.rowOffset !== undefined ? { rowOffset: params.rowOffset } : {}),
+    ...(params.colOffset !== undefined ? { colOffset: params.colOffset } : {}),
+    truncatedRows: false,
+    truncatedCols: false,
+    rows: [],
+    editable: false,
+    readOnlyReason: params.reason,
   };
 }
 
@@ -377,6 +276,7 @@ export async function readProjectSpreadsheetSheet(
     isOwner?: boolean;
     canWrite?: boolean;
     excludedSubdirs?: readonly string[];
+    workerClient?: SpreadsheetProcessClient;
   },
 ): Promise<ProjectSpreadsheetSheetResult> {
   const target = resolveSpreadsheetTarget(project, params.relPath, params.excludedSubdirs);
@@ -394,23 +294,7 @@ export async function readProjectSpreadsheetSheet(
   });
 
   if (st.size > MAX_SPREADSHEET_EDIT_BYTES) {
-    return {
-      relPath: target.relPath,
-      name: target.name,
-      ext: target.ext,
-      bytes: st.size,
-      sha256: '',
-      sheetNames: [],
-      activeSheetIndex: 0,
-      activeSheetName: '',
-      rowCount: 0,
-      colCount: 0,
-      truncatedRows: false,
-      truncatedCols: false,
-      rows: [],
-      editable: false,
-      readOnlyReason: 'too_large',
-    };
+    return buildReadOnlyEmptySheet({ target, bytes: st.size, sha256: '', reason: 'too_large' });
   }
 
   const rawBytes = new Uint8Array(await readFile(target.absPath));
@@ -476,167 +360,67 @@ export async function readProjectSpreadsheetSheet(
 
   const zipCheck = assertSafeXlsxZipContainer(rawBytes);
   if (!zipCheck.ok) {
-    return {
-      relPath: target.relPath,
-      name: target.name,
-      ext: target.ext,
+    return buildReadOnlyEmptySheet({
+      target,
       bytes: st.size,
       sha256,
-      sheetNames: [],
-      activeSheetIndex: 0,
-      activeSheetName: '',
-      rowCount: 0,
-      colCount: 0,
+      reason: zipCheck.reason,
       rowOffset,
       colOffset,
-      truncatedRows: false,
-      truncatedCols: false,
-      rows: [],
-      editable: false,
-      readOnlyReason: zipCheck.reason,
-    };
+    });
   }
 
-  let mod: BetterOfficeModule;
-  try {
-    mod = await loadSpreadsheetEngine();
-  } catch {
-    return {
+  const editable = policyReason === undefined;
+  const client = params.workerClient ?? getDefaultSpreadsheetProcessClient();
+  const workerRes = await client.request({
+    op: 'readSheet',
+    bytes: rawBytes,
+    params: {
+      sheetIndex: params.sheetIndex,
+      requestedMaxRows,
+      requestedMaxCols,
+      maxWindowCells,
+      rowOffset,
+      colOffset,
+      editable,
+    },
+  });
+
+  if (workerRes.result.status !== 'ok') {
+    const reason =
+      workerRes.result.status === 'engine_load_failed'
+        ? 'encrypted_or_unsupported'
+        : workerRes.result.status === 'open_failed'
+          ? classifyOpenError(rawBytes)
+          : 'corrupt_workbook';
+    return buildReadOnlyEmptySheet({ target, bytes: st.size, sha256, reason });
+  }
+
+  const { sheetNames, activeSheetIndex, activeSheetName, rowCount, colCount, truncatedRows, truncatedCols, rows } =
+    workerRes.result;
+
+  return trimRowsForRemoteBudget(
+    {
       relPath: target.relPath,
       name: target.name,
       ext: target.ext,
       bytes: st.size,
       sha256,
-      sheetNames: [],
-      activeSheetIndex: 0,
-      activeSheetName: '',
-      rowCount: 0,
-      colCount: 0,
-      truncatedRows: false,
-      truncatedCols: false,
-      rows: [],
-      editable: false,
-      readOnlyReason: 'encrypted_or_unsupported',
-    };
-  }
-
-  let workbook: WorkbookHandle;
-  try {
-    workbook = mod.openWorkbook(rawBytes);
-  } catch {
-    return {
-      relPath: target.relPath,
-      name: target.name,
-      ext: target.ext,
-      bytes: st.size,
-      sha256,
-      sheetNames: [],
-      activeSheetIndex: 0,
-      activeSheetName: '',
-      rowCount: 0,
-      colCount: 0,
-      truncatedRows: false,
-      truncatedCols: false,
-      rows: [],
-      editable: false,
-      readOnlyReason: classifyOpenError(rawBytes),
-    };
-  }
-
-  try {
-    const info = workbook.sheetInfo();
-    const sheetNames = info.sheetNames;
-    const sheetIds = info.sheetIds;
-    if (sheetNames.length === 0) {
-      return {
-        relPath: target.relPath,
-        name: target.name,
-        ext: target.ext,
-        bytes: st.size,
-        sha256,
-        sheetNames: [],
-        activeSheetIndex: 0,
-        activeSheetName: '',
-        rowCount: 0,
-        colCount: 0,
-        truncatedRows: false,
-        truncatedCols: false,
-        rows: [],
-        editable: false,
-        readOnlyReason: 'corrupt_workbook',
-      };
-    }
-
-    const rawIndex =
-      typeof params.sheetIndex === 'number' && Number.isInteger(params.sheetIndex) ? params.sheetIndex : 0;
-    const activeSheetIndex = Math.max(0, Math.min(sheetNames.length - 1, rawIndex));
-    const activeSheetName = sheetNames[activeSheetIndex]!;
-    const activeSheetId = sheetIds[activeSheetIndex]!;
-
-    const usedRange = workbook.selectionData(activeSheetIndex, 0, 0, 'usedRange').usedRange;
-    const usedRows = usedRange ? usedRange.bottom + 1 : 0;
-    const usedCols = usedRange ? usedRange.right + 1 : 0;
-
-    const editable = policyReason === undefined;
-    const remainingRowsFromOffset = Math.max(0, usedRows - rowOffset);
-    const remainingColsFromOffset = Math.max(0, usedCols - colOffset);
-    const desiredRows =
-      rowOffset === 0
-        ? Math.max(remainingRowsFromOffset, editable ? MIN_DISPLAY_ROWS : Math.max(remainingRowsFromOffset, 1))
-        : remainingRowsFromOffset;
-    const desiredCols =
-      colOffset === 0
-        ? Math.max(remainingColsFromOffset, editable ? MIN_DISPLAY_COLS : Math.max(remainingColsFromOffset, 1))
-        : remainingColsFromOffset;
-    const targetCols = Math.min(requestedMaxCols, MAX_EXCEL_COL_INDEX + 1 - colOffset, desiredCols);
-    const cellBudgetRows = targetCols > 0 ? Math.max(1, Math.floor(maxWindowCells / targetCols)) : requestedMaxRows;
-    const targetRows = Math.min(requestedMaxRows, cellBudgetRows, MAX_EXCEL_ROW_INDEX + 1 - rowOffset, desiredRows);
-
-    let rows: ProjectSpreadsheetCellView[][] = [];
-    if (targetRows > 0 && targetCols > 0) {
-      const startA1 = cellCoordsToA1(rowOffset, colOffset);
-      const endA1 = cellCoordsToA1(rowOffset + targetRows - 1, colOffset + targetCols - 1);
-      const readRes = workbook.readCells({
-        ranges: [{ sheetId: activeSheetId, range: { kind: 'a1', a1: `${startA1}:${endA1}` } }],
-      });
-      const matrix = readRes.ok ? (readRes.ranges[0]?.cells ?? []) : [];
-      rows = matrix.map((rowCells) =>
-        rowCells.map((cell) => {
-          const view: ProjectSpreadsheetCellView = { v: cell.displayText ?? '' };
-          if (cell.formula !== null) view.f = true;
-          return view;
-        }),
-      );
-    }
-
-    const truncatedRows = usedRows > rowOffset + rows.length;
-    const truncatedCols = usedCols > colOffset + (rows[0]?.length ?? 0);
-
-    return trimRowsForRemoteBudget(
-      {
-        relPath: target.relPath,
-        name: target.name,
-        ext: target.ext,
-        bytes: st.size,
-        sha256,
-        sheetNames,
-        activeSheetIndex,
-        activeSheetName,
-        rowCount: Math.max(usedRows, rowOffset + rows.length),
-        colCount: Math.max(usedCols, colOffset + (rows[0]?.length ?? 0)),
-        rowOffset,
-        colOffset,
-        truncatedRows,
-        truncatedCols,
-        rows,
-        editable,
-        ...(policyReason ? { readOnlyReason: policyReason } : {}),
-      },
-      isRemote,
-    );
-  } finally {
-    workbook.dispose();
-  }
+      sheetNames,
+      activeSheetIndex,
+      activeSheetName,
+      rowCount,
+      colCount,
+      rowOffset,
+      colOffset,
+      truncatedRows,
+      truncatedCols,
+      rows,
+      editable,
+      ...(policyReason ? { readOnlyReason: policyReason } : {}),
+    },
+    isRemote,
+  );
 }
 
 export async function readProjectSpreadsheetCell(
@@ -649,6 +433,7 @@ export async function readProjectSpreadsheetCell(
     isOwner?: boolean;
     canWrite?: boolean;
     excludedSubdirs?: readonly string[];
+    workerClient?: SpreadsheetProcessClient;
   },
 ): Promise<ProjectSpreadsheetCellReadResult> {
   const target = resolveSpreadsheetTarget(project, params.relPath, params.excludedSubdirs);
@@ -694,45 +479,39 @@ export async function readProjectSpreadsheetCell(
         reason: zipCheck.message,
       });
     }
-    const mod = await loadSpreadsheetEngine();
-    let workbook: WorkbookHandle;
-    try {
-      workbook = mod.openWorkbook(rawBytes);
-    } catch {
+
+    const client = params.workerClient ?? getDefaultSpreadsheetProcessClient();
+    const workerRes = await client.request({
+      op: 'readCell',
+      bytes: rawBytes,
+      params: { sheetIndex: params.sheetIndex, row, col },
+    });
+
+    if (workerRes.result.status !== 'ok') {
+      if (workerRes.result.status === 'invalid_sheet_index') {
+        throw new HostError('INVALID_FIELD', { field: 'sheetIndex', reason: 'Sheet index out of bounds.' });
+      }
       throw new HostError('FILE_NOT_EDITABLE', {
         relPath: target.relPath,
         reason: 'Workbook is encrypted, corrupt, or unsupported.',
       });
     }
-    try {
-      const info = workbook.sheetInfo();
-      if (
-        !Number.isInteger(params.sheetIndex) ||
-        params.sheetIndex < 0 ||
-        params.sheetIndex >= info.sheetNames.length
-      ) {
-        throw new HostError('INVALID_FIELD', { field: 'sheetIndex', reason: 'Sheet index out of bounds.' });
-      }
-      const sheetName = info.sheetNames[params.sheetIndex]!;
-      const sheetId = info.sheetIds[params.sheetIndex]!;
-      const cell = readSingleCellFromWorkbook(workbook, params.sheetIndex, sheetId, row, col);
-      return {
-        relPath: target.relPath,
-        sheetIndex: params.sheetIndex,
-        sheetName,
-        row,
-        col,
-        a1: cell.a1,
-        input: cell.input,
-        displayText: cell.displayText,
-        isFormula: cell.isFormula,
-        sha256,
-        editable: policyReason === undefined,
-        ...(policyReason ? { readOnlyReason: policyReason } : {}),
-      };
-    } finally {
-      workbook.dispose();
-    }
+
+    const { sheetName, cell } = workerRes.result;
+    return {
+      relPath: target.relPath,
+      sheetIndex: params.sheetIndex,
+      sheetName,
+      row,
+      col,
+      a1: cell.a1,
+      input: cell.input,
+      displayText: cell.displayText,
+      isFormula: cell.isFormula,
+      sha256,
+      editable: policyReason === undefined,
+      ...(policyReason ? { readOnlyReason: policyReason } : {}),
+    };
   });
 }
 
@@ -752,6 +531,7 @@ export async function editProjectSpreadsheetCell(
     dataRoot?: string;
     nowMs?: number;
     onBeforeDiskWrite?: (relPath: string) => void;
+    workerClient?: SpreadsheetProcessClient;
   },
 ): Promise<ProjectSpreadsheetEditCellResult> {
   const target = resolveSpreadsheetTarget(project, params.relPath, params.excludedSubdirs);
@@ -774,7 +554,7 @@ export async function editProjectSpreadsheetCell(
       reason: `Cell input must be a string up to ${MAX_SPREADSHEET_CELL_INPUT_CHARS} characters.`,
     });
   }
-  if (params.isRemote && (!params.expectedSha256 || !params.expectedSha256.trim())) {
+  if (params.isRemote && !params.expectedSha256?.trim()) {
     throw new HostError('INVALID_FIELD', {
       field: 'expectedSha256',
       reason: 'Remote spreadsheet edits require a non-empty expectedSha256.',
@@ -825,106 +605,36 @@ export async function editProjectSpreadsheetCell(
       });
     }
 
-    const mod = await loadSpreadsheetEngine();
-    let workbook: WorkbookHandle;
-    try {
-      workbook = mod.openWorkbook(beforeBytes);
-    } catch {
+    const client = params.workerClient ?? getDefaultSpreadsheetProcessClient();
+    const workerRes = await client.request({
+      op: 'editCell',
+      bytes: beforeBytes,
+      params: {
+        sheetIndex: params.sheetIndex,
+        row,
+        col,
+        input: params.input,
+      },
+    });
+
+    if (workerRes.result.status !== 'ok') {
+      if (workerRes.result.status === 'invalid_sheet_index') {
+        throw new HostError('INVALID_FIELD', { field: 'sheetIndex', reason: 'Sheet index out of bounds.' });
+      }
+      if (workerRes.result.status === 'edit_failed' || workerRes.result.status === 'save_failed') {
+        throw new HostError('FILE_NOT_EDITABLE', {
+          relPath: target.relPath,
+          reason: workerRes.result.reason,
+        });
+      }
       throw new HostError('FILE_NOT_EDITABLE', {
         relPath: target.relPath,
         reason: 'Workbook is encrypted, corrupt, or unsupported.',
       });
     }
 
-    try {
-      const info = workbook.sheetInfo();
-      if (
-        !Number.isInteger(params.sheetIndex) ||
-        params.sheetIndex < 0 ||
-        params.sheetIndex >= info.sheetNames.length
-      ) {
-        throw new HostError('INVALID_FIELD', { field: 'sheetIndex', reason: 'Sheet index out of bounds.' });
-      }
-      const sheetName = info.sheetNames[params.sheetIndex]!;
-      const sheetId = info.sheetIds[params.sheetIndex]!;
-
-      let editResult: ReturnType<WorkbookHandle['editCell']>;
-      try {
-        editResult = workbook.editCell(params.sheetIndex, row, col, params.input);
-      } catch (err) {
-        throw new HostError('FILE_NOT_EDITABLE', {
-          relPath: target.relPath,
-          reason: err instanceof Error ? err.message : 'Unable to apply cell edit.',
-        });
-      }
-
-      const updatedCell = readSingleCellFromWorkbook(workbook, params.sheetIndex, sheetId, row, col);
-      const recalculated: ProjectSpreadsheetRecalculatedCell[] = [];
-      const seen = new Set<string>();
-      for (const rawRef of editResult.changed ?? []) {
-        if (recalculated.length >= MAX_RECALCULATED_RETURNED) break;
-        const parsed = parseQualifiedChangedRef(rawRef, params.sheetIndex, info.sheetNames);
-        if (!parsed) continue;
-        const key = `${parsed.sheetIndex}:${parsed.row}:${parsed.col}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const depSheetId = info.sheetIds[parsed.sheetIndex];
-        if (!depSheetId) continue;
-        const depCell = readSingleCellFromWorkbook(workbook, parsed.sheetIndex, depSheetId, parsed.row, parsed.col);
-        recalculated.push({
-          sheetIndex: parsed.sheetIndex,
-          sheetName: parsed.sheetName,
-          row: parsed.row,
-          col: parsed.col,
-          a1: depCell.a1,
-          displayText: depCell.displayText,
-          isFormula: depCell.isFormula,
-        });
-      }
-
-      if (!editResult.applied) {
-        return {
-          relPath: target.relPath,
-          sheetIndex: params.sheetIndex,
-          sheetName,
-          row,
-          col,
-          a1: updatedCell.a1,
-          applied: false,
-          input: updatedCell.input,
-          displayText: updatedCell.displayText,
-          isFormula: updatedCell.isFormula,
-          recalculated: [],
-          sha256: currentSha256,
-          bytes: beforeBytes.byteLength,
-        };
-      }
-
-      let afterBytes: Uint8Array;
-      try {
-        afterBytes = workbook.saveWithWarnings().bytes;
-      } catch (err) {
-        throw new HostError('FILE_NOT_EDITABLE', {
-          relPath: target.relPath,
-          reason: err instanceof Error ? err.message : 'Unable to serialize workbook.',
-        });
-      }
-
-      const snapshot = captureProjectBinaryFileSnapshot({
-        dataRoot: params.dataRoot,
-        project,
-        relPath: target.relPath,
-        beforeBytes,
-        afterBytes,
-        source: params.isRemote ? 'mobile' : 'desktop',
-        summary: `${sheetName}!${updatedCell.a1}`,
-        nowMs: params.nowMs,
-      });
-
-      params.onBeforeDiskWrite?.(target.relPath);
-      await replaceFileAtomicallyPreservingMode(target.absPath, afterBytes, st.mode);
-      const nextSha256 = sha256Buffer(afterBytes);
-
+    const { sheetName, updatedCell } = workerRes.result;
+    if (!workerRes.result.applied) {
       return {
         relPath: target.relPath,
         sheetIndex: params.sheetIndex,
@@ -932,17 +642,47 @@ export async function editProjectSpreadsheetCell(
         row,
         col,
         a1: updatedCell.a1,
-        applied: true,
+        applied: false,
         input: updatedCell.input,
         displayText: updatedCell.displayText,
         isFormula: updatedCell.isFormula,
-        recalculated,
-        sha256: nextSha256,
-        bytes: afterBytes.byteLength,
-        ...(snapshot ? { snapshotId: snapshot.id } : {}),
+        recalculated: [],
+        sha256: currentSha256,
+        bytes: beforeBytes.byteLength,
       };
-    } finally {
-      workbook.dispose();
     }
+
+    const { afterBytes, recalculated } = workerRes.result;
+    const snapshot = captureProjectBinaryFileSnapshot({
+      dataRoot: params.dataRoot,
+      project,
+      relPath: target.relPath,
+      beforeBytes,
+      afterBytes,
+      source: params.isRemote ? 'mobile' : 'desktop',
+      summary: `${sheetName}!${updatedCell.a1}`,
+      nowMs: params.nowMs,
+    });
+
+    params.onBeforeDiskWrite?.(target.relPath);
+    await replaceFileAtomicallyPreservingMode(target.absPath, afterBytes, st.mode);
+    const nextSha256 = sha256Buffer(afterBytes);
+
+    return {
+      relPath: target.relPath,
+      sheetIndex: params.sheetIndex,
+      sheetName,
+      row,
+      col,
+      a1: updatedCell.a1,
+      applied: true,
+      input: updatedCell.input,
+      displayText: updatedCell.displayText,
+      isFormula: updatedCell.isFormula,
+      recalculated,
+      sha256: nextSha256,
+      bytes: afterBytes.byteLength,
+      ...(snapshot ? { snapshotId: snapshot.id } : {}),
+    };
   });
 }

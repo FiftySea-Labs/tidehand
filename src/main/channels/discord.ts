@@ -3,6 +3,7 @@ import WebSocket from 'ws';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
 import { fetchJsonWithRateLimitRetry } from './http-retry';
+import { normalizeImApprovalCardSpec } from './im-approval-guard';
 import { ConnectionRetry } from './retry';
 import { chunkChannelText } from './text-chunker';
 import type {
@@ -963,6 +964,7 @@ export class DiscordChannelDriver implements ChannelDriver {
     spec: ApprovalCardSpec,
     options?: { threadId?: string },
   ): Promise<{ messageId?: string }> {
+    const safe = normalizeImApprovalCardSpec('discord', spec);
     const targetChannelId = options?.threadId || chatId;
     const { res, data } = await this.restRequest<{ id?: string }>(
       `/channels/${encodeURIComponent(targetChannelId)}/messages`,
@@ -973,23 +975,32 @@ export class DiscordChannelDriver implements ChannelDriver {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          content: `**${spec.title}** (${spec.executorName}${spec.sourceLabel ? ` · ${spec.sourceLabel}` : ''})\n${spec.summary}`,
+          content: `**${safe.title}** (${safe.executorName}${safe.sourceLabel ? ` · ${safe.sourceLabel}` : ''})\n${safe.summary}`,
           components: [
             {
               type: 1,
               components: [
-                { type: 2, style: 3, label: 'Allow', custom_id: `tidehand:allow:${spec.attentionId}` },
-                ...(spec.sessionApprovalEligible
-                  ? [
-                      {
-                        type: 2,
-                        style: 1,
-                        label: 'Allow for session',
-                        custom_id: `tidehand:allow_session:${spec.attentionId}`,
-                      },
-                    ]
-                  : []),
-                { type: 2, style: 4, label: 'Deny', custom_id: `tidehand:deny:${spec.attentionId}` },
+                ...(safe.allowDisabled
+                  ? []
+                  : [
+                      { type: 2, style: 3, label: 'Allow', custom_id: `tidehand:allow:${safe.attentionId}` },
+                      ...(safe.sessionApprovalEligible
+                        ? [
+                            {
+                              type: 2,
+                              style: 1,
+                              label: 'Allow for session',
+                              custom_id: `tidehand:allow_session:${safe.attentionId}`,
+                            },
+                          ]
+                        : []),
+                    ]),
+                {
+                  type: 2,
+                  style: 4,
+                  label: safe.allowDisabled ? 'Decline' : 'Deny',
+                  custom_id: `tidehand:deny:${safe.attentionId}`,
+                },
               ],
             },
           ],

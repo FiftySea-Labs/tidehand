@@ -10,7 +10,7 @@ export const EXPLICIT_CACHE_REJECTION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const OPAQUE_CACHE_REJECTION_TTL_MS = 24 * 60 * 60 * 1000;
 
 export type CacheRejectionEvidence = 'explicit' | 'opaque';
-export type CacheRejectionScope = 'prompt_cache' | 'extended_ttl';
+export type CacheRejectionScope = 'prompt_cache' | 'extended_ttl' | 'thinking_param';
 
 export interface RouteCacheCompatRecord extends Item {
   supportsPromptCache?: false;
@@ -21,11 +21,16 @@ export interface RouteCacheCompatRecord extends Item {
   extendedTtlEvidence?: CacheRejectionEvidence;
   extendedTtlLearnedAt?: number;
   extendedTtlExpiresAt?: number;
+  supportsThinkingParam?: false;
+  thinkingParamEvidence?: CacheRejectionEvidence;
+  thinkingParamLearnedAt?: number;
+  thinkingParamExpiresAt?: number;
 }
 
 export interface RouteCachePolicy {
   allowPromptCache: boolean;
   allowExtendedTtl: boolean;
+  allowThinkingParam?: boolean;
 }
 
 export interface CacheCompatPort {
@@ -175,7 +180,7 @@ export function createCacheCompatPort(store: Store): CacheCompatPort {
   return {
     readPolicy(routeKey: string, nowMs = Date.now()): RouteCachePolicy {
       const record = store.get<RouteCacheCompatRecord>(MODEL_CACHE_COMPAT_TABLE, routeKey);
-      if (!record) return { allowPromptCache: true, allowExtendedTtl: true };
+      if (!record) return { allowPromptCache: true, allowExtendedTtl: true, allowThinkingParam: true };
       const cacheBlocked = isActiveNegative(
         record.supportsPromptCache,
         record.promptCacheLearnedAt,
@@ -190,9 +195,17 @@ export function createCacheCompatPort(store: Store): CacheCompatPort {
         record.extendedTtlEvidence,
         nowMs,
       );
+      const thinkingBlocked = isActiveNegative(
+        record.supportsThinkingParam,
+        record.thinkingParamLearnedAt,
+        record.thinkingParamExpiresAt,
+        record.thinkingParamEvidence,
+        nowMs,
+      );
       return {
         allowPromptCache: !cacheBlocked,
         allowExtendedTtl: !cacheBlocked && !ttlBlocked,
+        allowThinkingParam: !thinkingBlocked,
       };
     },
     recordRejection(
@@ -212,6 +225,11 @@ export function createCacheCompatPort(store: Store): CacheCompatPort {
         next.promptCacheEvidence = evidence;
         next.promptCacheLearnedAt = nowMs;
         next.promptCacheExpiresAt = nowMs + ttlMs;
+      } else if (scope === 'thinking_param') {
+        next.supportsThinkingParam = false;
+        next.thinkingParamEvidence = evidence;
+        next.thinkingParamLearnedAt = nowMs;
+        next.thinkingParamExpiresAt = nowMs + ttlMs;
       } else {
         next.supportsExtendedTtl = false;
         next.extendedTtlEvidence = evidence;

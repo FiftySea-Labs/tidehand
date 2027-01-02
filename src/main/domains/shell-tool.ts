@@ -276,7 +276,11 @@ export function redactShellOutput(text: string, secrets?: readonly RedactableVau
   return redactVaultSecrets(text, secrets);
 }
 
-export function buildSanitizedEnv(workspacePath: string, options?: { preserveSshAgent?: boolean }): NodeJS.ProcessEnv {
+export function buildSanitizedEnv(
+  workspacePath: string,
+  options?: { preserveSshAgent?: boolean; platform?: NodeJS.Platform },
+): NodeJS.ProcessEnv {
+  const targetPlatform = options?.platform ?? process.platform;
   const basePath = process.env.PATH?.trim()
     ? process.env.PATH
     : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
@@ -293,6 +297,7 @@ export function buildSanitizedEnv(workspacePath: string, options?: { preserveSsh
     PWD: workspacePath,
     CI: '1',
     NO_COLOR: '1',
+    ...(targetPlatform === 'win32' ? { WSL_UTF8: '1' } : {}),
     ...(sshAuthSock ? { SSH_AUTH_SOCK: sshAuthSock } : {}),
   };
 }

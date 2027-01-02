@@ -30,7 +30,7 @@ export function isNativeOwnedCompactionSession(
   if (!isOwnerPrivateBotSession(session)) return false;
   const resolved = resolveSessionCompactionOwnership(store, botId, session.id, selection);
   if (resolved.ownership === 'native_cli') return true;
-  if (resolved.kind === 'pi' && Boolean(resolved.ownedFingerprint)) return true;
+  if (resolved.kind === 'pi' && resolved.ownedFingerprint) return true;
   return false;
 }
 

@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError } from '../../shared/host';
 import { fetchJsonWithRateLimitRetry, readJsonBodySafe } from './http-retry';
+import { normalizeImApprovalCardSpec } from './im-approval-guard';
 import { ConnectionRetry } from './retry';
 import { chunkChannelText } from './text-chunker';
 import type {
@@ -774,43 +775,48 @@ export class SlackChannelDriver implements ChannelDriver {
     spec: ApprovalCardSpec,
     options?: { threadId?: string },
   ): Promise<{ messageId?: string }> {
+    const safe = normalizeImApprovalCardSpec('slack', spec);
     const data = await this.apiPost<{ ok?: boolean; ts?: string; error?: string }>('chat.postMessage', {
       channel: chatId,
-      text: `[Approval] ${spec.title}: ${spec.summary}`,
+      text: `[Approval] ${safe.title} (${safe.executorName}): ${safe.summary}`,
       ...(options?.threadId ? { thread_ts: options.threadId } : {}),
       blocks: [
         {
           type: 'section',
           text: {
             type: 'mrkdwn',
-            text: `*${spec.title}*\n${spec.summary}\n_${spec.executorName}${spec.sourceLabel ? ` · ${spec.sourceLabel}` : ''}_`,
+            text: `*${safe.title}*\n_BOT: ${safe.executorName}${safe.sourceLabel ? ` · ${safe.sourceLabel}` : ''}_\n${safe.summary}`,
           },
         },
         {
           type: 'actions',
           elements: [
-            {
-              type: 'button',
-              text: { type: 'plain_text', text: 'Allow' },
-              style: 'primary',
-              value: `allow:${spec.attentionId}`,
-              action_id: 'tidehand_allow',
-            },
-            ...(spec.sessionApprovalEligible
-              ? [
+            ...(safe.allowDisabled
+              ? []
+              : [
                   {
                     type: 'button',
-                    text: { type: 'plain_text', text: 'Allow for session' },
-                    value: `allow_session:${spec.attentionId}`,
-                    action_id: 'tidehand_allow_session',
+                    text: { type: 'plain_text', text: 'Allow' },
+                    style: 'primary',
+                    value: `allow:${safe.attentionId}`,
+                    action_id: 'tidehand_allow',
                   },
-                ]
-              : []),
+                  ...(safe.sessionApprovalEligible
+                    ? [
+                        {
+                          type: 'button',
+                          text: { type: 'plain_text', text: 'Allow for session' },
+                          value: `allow_session:${safe.attentionId}`,
+                          action_id: 'tidehand_allow_session',
+                        },
+                      ]
+                    : []),
+                ]),
             {
               type: 'button',
-              text: { type: 'plain_text', text: 'Deny' },
+              text: { type: 'plain_text', text: safe.allowDisabled ? 'Decline' : 'Deny' },
               style: 'danger',
-              value: `deny:${spec.attentionId}`,
+              value: `deny:${safe.attentionId}`,
               action_id: 'tidehand_deny',
             },
           ],

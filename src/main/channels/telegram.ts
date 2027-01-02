@@ -1,6 +1,7 @@
 import { extname } from 'node:path';
 import { MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
 import { HostError, type Data } from '../../shared/host';
+import { normalizeImApprovalCardSpec } from './im-approval-guard';
 import { ConnectionRetry } from './retry';
 import { chunkChannelText } from './text-chunker';
 import type {
@@ -837,27 +838,31 @@ export class TelegramChannelDriver implements ChannelDriver {
     spec: ApprovalCardSpec,
     options?: { threadId?: string },
   ): Promise<{ messageId?: string }> {
+    const safe = normalizeImApprovalCardSpec('telegram', spec);
     const numericThreadId = parseNumericId(options?.threadId);
     const lines = [
-      `[Approval Required] ${spec.title}`,
-      `BOT: ${spec.executorName}`,
-      ...(spec.sourceLabel ? [`Source: ${spec.sourceLabel}`] : []),
-      spec.summary,
+      `[Approval Required] ${safe.title}`,
+      `BOT: ${safe.executorName}`,
+      ...(safe.sourceLabel ? [`Source: ${safe.sourceLabel}`] : []),
+      safe.summary,
     ];
+    const inlineKeyboard = safe.allowDisabled
+      ? [[{ text: 'Decline', callback_data: `deny:${safe.attentionId}` }]]
+      : [
+          [
+            { text: 'Allow once', callback_data: `allow:${safe.attentionId}` },
+            { text: 'Decline', callback_data: `deny:${safe.attentionId}` },
+          ],
+          ...(safe.sessionApprovalEligible
+            ? [[{ text: 'Allow for session', callback_data: `allow_session:${safe.attentionId}` }]]
+            : []),
+        ];
     const res = await this.apiCall<{ message_id: number }>('sendMessage', {
       chat_id: chatId,
       text: lines.join('\n'),
       ...(numericThreadId !== undefined ? { message_thread_id: numericThreadId } : {}),
       reply_markup: {
-        inline_keyboard: [
-          [
-            { text: 'Allow once', callback_data: `allow:${spec.attentionId}` },
-            { text: 'Decline', callback_data: `deny:${spec.attentionId}` },
-          ],
-          ...(spec.sessionApprovalEligible
-            ? [[{ text: 'Allow for session', callback_data: `allow_session:${spec.attentionId}` }]]
-            : []),
-        ],
+        inline_keyboard: inlineKeyboard,
       },
     });
     return { messageId: String(res.message_id) };

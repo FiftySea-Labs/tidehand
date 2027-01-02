@@ -348,6 +348,7 @@ export function buildGroupHistoryTurns(params: {
   const rawTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   const isVisibleHistoryMsg = (msg: GroupMessage): boolean => {
     if (msg.hiddenNoReply) return false;
+    if (msg.systemEvent === 'handoff') return false;
     if (callerPolicy && !isOwnerPolicy(callerPolicy) && msg.sender.kind === 'bot' && msg.sender.botId) {
       if (!visibleBotIds.has(msg.sender.botId)) return false;
     }
@@ -913,10 +914,32 @@ export function bindGroupUserAttachments(
 
 const VALID_GROUP_RESPONDERS = new Set<GroupDefaultResponder>(['lead', 'mentions_only', 'auto']);
 const GENERIC_OWNER_DISPLAY_NAMES = new Set(['owner', 'you']);
+const MULTI_NO_REPLY_SENTINEL_RE = /^(?:\[NO_REPLY\]|NO_REPLY)(?:\s*(?:\[NO_REPLY\]|NO_REPLY))*$/u;
+const PURE_COMPACTION_INDICATOR_LINE_RE =
+  /^(?:>\s*)?(?:\*+|_+)?\[?(?:Context\s+compacted|Conversation\s+compacted|Compacted\s+conversation\s+summary\s*:?|\u4e0a\u4e0b\u6587\u5df2\u538b\u7f29|\u5bf9\u8bdd\u5df2\u538b\u7f29)(?:\s*\([^)\r\n]{1,80}\))?\]?(?:\*+|_+)?\s*$/iu;
 
+/**
+ * Returns true when `raw` consists exclusively of one or more `NO_REPLY` or `[NO_REPLY]`
+ * sentinel tokens separated by optional whitespace/newlines or directly concatenated.
+ */
 export function isNoReplyText(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
   const normalized = raw.trim();
-  return normalized === 'NO_REPLY' || normalized === '[NO_REPLY]';
+  if (!normalized) return false;
+  return MULTI_NO_REPLY_SENTINEL_RE.test(normalized);
+}
+
+/**
+ * Filters out pure compaction indicator lines when extracting session, inbox, or reply
+ * preview snippets so compaction markers never appear as the latest assistant message.
+ */
+export function filterCompactionIndicatorSnippet(raw: string | undefined | null): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  const kept = raw.split(/\r?\n/u).filter((line) => {
+    const trimmed = line.trim();
+    return trimmed.length > 0 && !PURE_COMPACTION_INDICATOR_LINE_RE.test(trimmed);
+  });
+  return kept.join('\n').trim();
 }
 
 export function normalizeDefaultResponder(raw: unknown, fallback: GroupDefaultResponder): GroupDefaultResponder {
@@ -1039,8 +1062,9 @@ export function resolveGroupReplyTarget(
 
 export function buildGroupMessageReplyPreview(found: Pick<GroupMessage, 'text' | 'cardAction'>): string {
   const foundCard = resolveUserMessageCardActionView(found);
+  const cleanedText = foundCard ? '' : filterCompactionIndicatorSnippet(renderMentionDisplayText(found.text));
   const snippet = foundCard
     ? formatCardActionSingleLineSummary(foundCard, { includeCardTitle: true }).replace(/\s+/g, ' ').trim()
-    : renderMentionDisplayText(found.text).replace(/\s+/g, ' ').trim();
+    : cleanedText.replace(/\s+/g, ' ').trim();
   return snippet.slice(0, 120) + (snippet.length > 120 ? '…' : '');
 }
