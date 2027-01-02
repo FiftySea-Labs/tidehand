@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { ControlActionRecord, Item, Run, Store, TurnChangeSetSummary } from '../../shared/host';
 import { STORE_TABLES, type StoreTableName } from '../../shared/store-tables';
+import { queryAllRunMeta, queryScheduleTrialRunMeta } from './run-meta';
 import { prepareCached } from './statement-cache';
 
 export {
@@ -718,6 +719,8 @@ export function queryRecentToolReceiptsByRunIds<
  * and avoids deserializing large `reasoning`, `text`, `steps`, and `request.input` payloads.
  */
 export function queryInboxRunProjections(store: Store): Run[] {
+  const fastMeta = queryAllRunMeta(store);
+  if (fastMeta !== undefined) return fastMeta;
   const db = (store as { db?: DatabaseSync }).db;
   if (!db) return store.list<Run>(STORE_TABLES.runs);
   const rows = prepareCached(
@@ -832,6 +835,8 @@ export function queryInboxRunProjections(store: Store): Run[] {
  * backfills avoid scanning and deserializing unrelated chat/flow runs.
  */
 export function listScheduleTrialRuns(store: Store, scheduleId?: string): Run[] {
+  const fastTrials = queryScheduleTrialRunMeta(store, scheduleId);
+  if (fastTrials !== undefined) return fastTrials;
   const where: QueryPredicate[] = [{ op: 'eq', path: 'request.trigger', value: 'schedule_trial', sqlLiteral: true }];
   if (scheduleId) {
     where.push({ op: 'eq', path: 'request.origin.scheduleId', value: scheduleId });

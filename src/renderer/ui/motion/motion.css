@@ -390,8 +390,14 @@
 :root[data-ambient-paused="true"] .project-dirty-dot,
 :root[data-ambient-paused="true"] .project-identity-status-dot.is-running,
 :root[data-ambient-paused="true"] .session-state-dot.is-running,
+:root[data-ambient-paused="true"] .session-hub-dot.is-running,
+:root[data-ambient-paused="true"] .session-hub-row-title.is-naming,
 :root[data-ambient-paused="true"] .island-avatar-dot--running {
   animation-play-state: paused;
+}
+
+:root[data-ambient-paused="true"] .entity-avatar-ambient-breath > .entity-avatar-core {
+  will-change: auto;
 }
 
 :root[data-gpu-fallback="true"] .dialog::backdrop,

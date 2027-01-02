@@ -737,10 +737,12 @@ export interface CoreHostActionSchemaMap {
       botId?: string;
       flowId?: string;
       sessionId?: string;
+      activeSessionId?: string;
       groupChatId?: string;
       groupSessionId?: string;
       status?: string;
       limit?: number;
+      projection?: 'summary' | 'chat';
     };
     output: RunSummaryDto[];
   };

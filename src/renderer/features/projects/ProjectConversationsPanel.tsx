@@ -281,6 +281,7 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
           ? { botId: conv.entityId, sessionId: conv.sessionId }
           : { groupChatId: conv.entityId, groupSessionId: conv.sessionId }),
         limit: 20,
+        projection: 'summary',
       });
       const runs = Array.isArray(raw) ? raw : (raw?.runs ?? []);
       const stoppable = runs.filter(
@@ -324,42 +325,48 @@ export function ProjectConversationsPanel(props: ProjectConversationsPanelProps)
         conv.runtimeSummary?.hasUnreadMessage ||
         conv.runtimeSummary?.state === 'error',
     );
-    await rowAction.execute(async () => {
-      if (isUnread) {
-        if (conv.kind === 'bot') {
-          await invoke('conversations.markRead', {
-            botId: conv.entityId,
-            sessionId: conv.sessionId,
-          });
-        } else {
-          await invoke('groupChats.sessions.markRead', {
-            groupChatId: conv.entityId,
-            groupSessionId: conv.sessionId,
-          });
+    await rowAction.execute(
+      async () => {
+        if (isUnread) {
+          if (conv.kind === 'bot') {
+            await invoke('conversations.markRead', {
+              botId: conv.entityId,
+              sessionId: conv.sessionId,
+            });
+          } else {
+            await invoke('groupChats.sessions.markRead', {
+              groupChatId: conv.entityId,
+              groupSessionId: conv.sessionId,
+            });
+          }
+          return;
         }
-        return;
-      }
-      const latch = beginManualMarkUnreadSuppression(conv.kind, conv.entityId, conv.sessionId);
-      try {
-        const res = await invoke<{
-          id?: string;
-          lastAssistantMessageAt?: number;
-          lastBotMessageAt?: number;
-          latestActivityAt?: number;
-        } | null>(
-          conv.kind === 'bot' ? 'conversations.markUnread' : 'groupChats.sessions.markUnread',
-          conv.kind === 'bot'
-            ? { botId: conv.entityId, sessionId: conv.sessionId }
-            : { groupChatId: conv.entityId, groupSessionId: conv.sessionId },
-        );
-        const replyAt = conv.kind === 'bot' ? res?.lastAssistantMessageAt : res?.lastBotMessageAt;
-        const activityAt = Math.max(replyAt ?? 0, res?.latestActivityAt ?? 0) || undefined;
-        latch.confirm(res?.id ?? conv.sessionId, activityAt);
-      } catch (err) {
-        latch.rollback();
-        throw err;
-      }
-    }, refreshAll);
+        const latch = beginManualMarkUnreadSuppression(conv.kind, conv.entityId, conv.sessionId);
+        try {
+          const res = await invoke<{
+            id?: string;
+            lastAssistantMessageAt?: number;
+            lastBotMessageAt?: number;
+            latestActivityAt?: number;
+          } | null>(
+            conv.kind === 'bot' ? 'conversations.markUnread' : 'groupChats.sessions.markUnread',
+            conv.kind === 'bot'
+              ? { botId: conv.entityId, sessionId: conv.sessionId }
+              : { groupChatId: conv.entityId, groupSessionId: conv.sessionId },
+          );
+          const replyAt = conv.kind === 'bot' ? res?.lastAssistantMessageAt : res?.lastBotMessageAt;
+          const activityAt = Math.max(replyAt ?? 0, res?.latestActivityAt ?? 0) || undefined;
+          latch.confirm(res?.id ?? conv.sessionId, activityAt);
+        } catch (err) {
+          latch.rollback();
+          throw err;
+        }
+      },
+      refreshAll,
+      {
+        refreshScopes: conv.kind === 'bot' ? ['bot_sessions', 'inbox_triage'] : ['group_sessions', 'inbox_triage'],
+      },
+    );
   }
 
   async function handleCompact(conv: ProjectConversationSummary) {

@@ -16,8 +16,10 @@ import { STORE_TABLES } from '../../shared/store-tables';
 import { createLogger, withLogContext } from '../diagnostics/logger';
 import type { ReplyMaskProvider } from '../policy/reply-mask';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
-import { queryQueuedRuns, queryRunAttemptsByRunId } from '../storage/indexed-queries';
+import { queryQueuedRuns, queryRecordsByIds, queryRunAttemptsByRunId } from '../storage/indexed-queries';
 import { queryActiveChildRuns, queryRecentRunsBounded } from '../storage/domain-indexed-queries';
+import { queryRunMetaFiltered, queryRunMetaForSession } from '../storage/run-meta';
+import { prepareCached } from '../storage/statement-cache';
 import type { WorkspaceStore } from '../storage/sqlite';
 import { aggregateRunUsageReceipts } from '../usage/receipts';
 import { createAttention } from './attention';
@@ -500,10 +502,11 @@ export function createRuntime(
     ...attention.handlers,
     'runs.list': (input) => {
       const optStr = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-      const [botId, flowId, sessionId, groupChatId, groupSessionId, status] = [
+      const [botId, flowId, sessionId, activeSessionId, groupChatId, groupSessionId, status] = [
         optStr(input?.botId),
         optStr(input?.flowId),
         optStr(input?.sessionId),
+        optStr(input?.activeSessionId),
         optStr(input?.groupChatId),
         optStr(input?.groupSessionId),
         optStr(input?.status),
@@ -524,6 +527,70 @@ export function createRuntime(
         const clean = projectRunForList(publicRun(run), requestedProjection, terminal);
         return isFailedRunDismissed(store, principalId, clean, nowMs) ? { ...clean, errorDismissed: true } : clean;
       };
+      const metaRows = queryRunMetaFiltered(store, {
+        botId,
+        flowId,
+        sessionId,
+        groupChatId,
+        groupSessionId,
+        status,
+        limit: requestedLimit,
+      });
+      if (metaRows !== undefined) {
+        let candidates = metaRows;
+        if (requestedProjection === 'chat' && activeSessionId && !sessionId && botId) {
+          const activeSessionMeta =
+            queryRunMetaForSession(store, activeSessionId, { botId, status, limit: requestedLimit }) ?? [];
+          if (activeSessionMeta.length > 0) {
+            const seen = new Set(candidates.map((r) => r.id));
+            const merged = [...candidates];
+            for (const row of activeSessionMeta) {
+              if (!seen.has(row.id)) {
+                seen.add(row.id);
+                merged.push(row);
+              }
+            }
+            if (merged.length > candidates.length) {
+              merged.sort((a, b) => b.createdAt - a.createdAt || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0));
+              // Guarantee non-terminal runs and activeSessionId runs stay inside the window.
+              const priority = merged.filter(
+                (r) => !terminal(r.status) || r.request.target.sessionId === activeSessionId,
+              );
+              if (priority.length >= requestedLimit) {
+                candidates = priority.slice(0, requestedLimit);
+              } else {
+                const keepIds = new Set(priority.map((r) => r.id));
+                const rest = merged.filter((r) => !keepIds.has(r.id)).slice(0, requestedLimit - priority.length);
+                candidates = [...priority, ...rest].sort(
+                  (a, b) => b.createdAt - a.createdAt || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0),
+                );
+              }
+            }
+          }
+        }
+
+        const fullBodyIds: string[] = [];
+        for (const metaRun of candidates) {
+          if (checkpoints.getLiveRun(metaRun.id)) continue;
+          const isTerm = terminal(metaRun.status);
+          if (requestedProjection === 'summary') {
+            if (!isTerm) fullBodyIds.push(metaRun.id);
+          } else if (requestedProjection === 'chat' && activeSessionId && !sessionId) {
+            if (!isTerm || metaRun.request.target.sessionId === activeSessionId) {
+              fullBodyIds.push(metaRun.id);
+            }
+          } else {
+            fullBodyIds.push(metaRun.id);
+          }
+        }
+        const fullById =
+          fullBodyIds.length > 0 ? queryRecordsByIds<Run>(store, STORE_TABLES.runs, fullBodyIds) : undefined;
+        return candidates.map((metaRun) => {
+          const live = checkpoints.getLiveRun(metaRun.id);
+          const resolved = live ?? fullById?.get(metaRun.id) ?? metaRun;
+          return decorateRun(resolved);
+        });
+      }
       const db = (store as WorkspaceStore & { db?: import('node:sqlite').DatabaseSync }).db;
       if (db) {
         const conds = ["scope = 'runs'"];
@@ -553,11 +620,10 @@ export function createRuntime(
           conds.push("json_extract(body, '$.createdAt') IS NOT NULL");
         }
         params.push(requestedLimit);
-        const rows = db
-          .prepare(
-            `SELECT body FROM records WHERE ${conds.join(' AND ')} ORDER BY json_extract(body, '$.createdAt') DESC LIMIT ?`,
-          )
-          .all(...params) as Array<{ body: string }>;
+        const rows = prepareCached(
+          db,
+          `SELECT body FROM records WHERE ${conds.join(' AND ')} ORDER BY json_extract(body, '$.createdAt') DESC LIMIT ?`,
+        ).all(...params) as Array<{ body: string }>;
         return rows.map((row) => {
           const parsed = JSON.parse(row.body) as Run;
           return decorateRun(checkpoints.getLiveRun(parsed.id) ?? parsed);

@@ -3,6 +3,7 @@ import { isSupersededSteerRun, type Data, type Item, type Run, type Store } from
 import { isSessionVisibleForActiveProject } from '../../policy/project-privacy';
 import { OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { queryBotSessions, queryPendingAttentionRecords, queryRunsForBot } from '../../storage/indexed-queries';
+import { queryRunMetaForBot } from '../../storage/run-meta';
 import { optionalText, terminal, text } from '../common';
 import { resolveSessionReadCursor, sanitizeSessionReadFieldsForPrincipal } from '../entity-list-enrichment';
 import type { SessionTitleService } from '../session-title';
@@ -34,7 +35,7 @@ export function listBotConversations(
   const rows = includePrivacyIsolated
     ? rawRows
     : rawRows.filter((row) => isSessionVisibleForActiveProject(store, row, activeProjectId));
-  const botRuns = queryRunsForBot(store, botId);
+  const botRuns = queryRunMetaForBot(store, botId) ?? queryRunsForBot(store, botId);
   const runsBySession = new Map<string, Run[]>();
   for (const run of botRuns) {
     if (isInternalProactiveReflectionRun(run)) continue;

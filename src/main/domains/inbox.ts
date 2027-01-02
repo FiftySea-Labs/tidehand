@@ -26,6 +26,7 @@ import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { queryInboxTriageRecords } from '../storage/indexed-queries';
 import { resolveFallbackDismissedFailedBotTurn } from './inbox-group-and-flow-failures';
 import { dispatchInboxMemoryBatchItem, restoreRejectedMemoryInboxUndo } from './inbox-memory-actions';
+import { createInboxSnapshotCache } from './inbox-snapshot-cache';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
 import {
   collectResolvedProjectMemoryProposals,
@@ -107,6 +108,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
   let lastNotifiedRevision = 1;
   let lastOwnerIds: Set<string> | null = null;
   let lastOwnerHash: string | null = null;
+  const snapshotCache = createInboxSnapshotCache(store, adapters);
 
   function pruneExpiredUndo(nowMs: number): void {
     for (const [token, entry] of undoEntries) {
@@ -217,8 +219,12 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     limit?: number;
   }): UnifiedInboxSnapshot {
     const principalId = opts?.principalId || OWNER_PRINCIPAL_ID;
+    const includeResolved = opts?.includeResolved !== false;
     const nowMs = now();
     const limit = Math.max(1, Math.min(500, opts?.limit ?? DEFAULT_INBOX_SNAPSHOT_LIMIT));
+    const lookup = { nowMs, revision, principalId, includeResolved, limit };
+    const cached = snapshotCache.get(lookup);
+    if (cached.hit) return cached.hit;
     const ctx = buildContext(principalId, nowMs);
 
     const { items: rawItems, degradedSources, degradedKinds, hasUnknownDegradedKinds } = collectRawItems(ctx);
@@ -299,7 +305,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
             .sort((a, b) => b.resolvedAt - a.resolvedAt || a.id.localeCompare(b.id))
             .slice(0, 100);
 
-    return {
+    const snapshot: UnifiedInboxSnapshot = {
       schemaVersion: UNIFIED_INBOX_SCHEMA_VERSION,
       revision,
       generatedAt: nowMs,
@@ -310,6 +316,8 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       ...(degradedSources.length > 0 ? { degradedSources } : {}),
       ...(truncated ? { truncated: true } : {}),
     };
+    snapshotCache.set({ ...lookup, adapterSig: cached.adapterSig }, snapshot);
+    return snapshot;
   }
 
   function getCounts(principalId = OWNER_PRINCIPAL_ID): UnifiedInboxCounts {
@@ -1131,8 +1139,10 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     handlers,
     registerSource(provider) {
       sources.add(provider);
+      snapshotCache.clear();
       return () => {
         sources.delete(provider);
+        snapshotCache.clear();
       };
     },
     subscribe(listener) {

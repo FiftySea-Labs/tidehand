@@ -728,7 +728,7 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
     const task = (async () => {
       try {
         const [runsRes, attRes, meta] = await Promise.all([
-          router.invoke('runs.list', { limit: 30 }),
+          router.invoke('runs.list', { limit: 30, projection: 'summary' }),
           router.invoke('attention.list', {}),
           fetchRemoteMetaIfStale(hostId, router),
         ]);
@@ -844,7 +844,9 @@ export function createOverlayHostBridge(deps: OverlayHostBridgeDeps) {
 
     const [attRes, runsRes] = await Promise.all([
       router.invoke('attention.list', {}),
-      router.invoke('runs.list', { limit: 30 }).catch(() => ({ ok: false as const, error: { code: 'RPC_FAILED' } })),
+      router
+        .invoke('runs.list', { limit: 30, projection: 'summary' })
+        .catch(() => ({ ok: false as const, error: { code: 'RPC_FAILED' } })),
     ]);
     if ((deps.getRemoteClients()?.activeHostId ?? 'local') !== targetHostId) return null;
     if (!attRes.ok || !Array.isArray(attRes.value)) return null;

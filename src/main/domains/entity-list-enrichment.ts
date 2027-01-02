@@ -41,6 +41,7 @@ import {
   queryLatestRunForExecutor,
   queryRunsForGroupChat,
 } from '../storage/indexed-queries';
+import { queryRunMetaForGroupChat } from '../storage/run-meta';
 import { selectLatestGroupRoundFailedRun } from './inbox-group-and-flow-failures';
 
 export interface EnrichedBotFields {
@@ -247,9 +248,11 @@ export function applyGroupSessionReadState<T extends GroupSessionLike>(
   if (policy && groupMode !== null && !canAccessGroupSession(policy, groupMode, session, { store, groupChatId })) {
     return undefined;
   }
-  const groupSessionRuns = queryRunsForGroupChat(store, groupChatId).filter(
-    (r) => (r.request.target.groupSessionId ?? r.request.target.sessionId) === session.id,
-  );
+  const groupSessionRuns =
+    queryRunMetaForGroupChat(store, groupChatId, session.id) ??
+    queryRunsForGroupChat(store, groupChatId).filter(
+      (r) => (r.request.target.groupSessionId ?? r.request.target.sessionId) === session.id,
+    );
   const latestErrorAt = selectLatestGroupRoundFailedRun(groupSessionRuns)?.errorAt ?? 0;
   const watermarkFloor = Math.max(session.lastBotMessageAt ?? 0, latestErrorAt) || undefined;
   const next =

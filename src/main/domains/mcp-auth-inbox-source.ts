@@ -1,7 +1,7 @@
 import { makeInboxItemId, type InboxEntityRef, type UnifiedInboxItem } from '@tidehand/remote-protocol';
 import type { Item, Run } from '../../shared/host';
-import { STORE_TABLES } from '../../shared/store-tables';
 import { queryLatestRunsForMcpAuthServers } from '../storage/indexed-queries';
+import { queryMcpServersAuthMeta, queryRunMetaByIds } from '../storage/run-meta';
 import { clipInboxText as clip, type InboxSourceContext, type InboxSourceProvider } from './inbox-types';
 
 type McpAuthRequiredInfo = {
@@ -91,7 +91,7 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
     // the sole authoritative source so historical runs can never resurrect alerts for
     // removed, signed-out, or reconfigured servers.
     const candidates = new Map<string, AuthCandidate>();
-    const servers = ctx.store.list<McpServerAuthRow>(STORE_TABLES.mcp_servers);
+    const servers = queryMcpServersAuthMeta<McpServerAuthRow>(ctx.store);
     for (const srv of servers) {
       if (srv.status === 'removed' || srv.enabled === false) continue;
       if (srv.transport !== 'http') continue;
@@ -125,8 +125,12 @@ export const mcpAuthRequiredSourceProvider: InboxSourceProvider = {
     // Correlate historical runs ONLY for active candidates lacking a resolvable direct runId.
     const directRuns = new Map<string, Run>();
     const unresolvedServerIds: string[] = [];
+    const directRunMeta = queryRunMetaByIds(
+      ctx.store,
+      [...candidates.values()].map((c) => c.runId ?? ''),
+    );
     for (const cand of candidates.values()) {
-      const directRun = cand.runId ? ctx.store.get<Run>(STORE_TABLES.runs, cand.runId) : undefined;
+      const directRun = cand.runId ? directRunMeta.get(cand.runId) : undefined;
       if (directRun) {
         directRuns.set(cand.serverId, directRun);
       } else {

@@ -113,17 +113,20 @@ export function alignVirtualizedMessageToTop(params: {
     scroller.querySelector(`[data-message-id="${escaped}"]`);
 
   if (anchorNode) {
-    const applyTop = (target: HTMLElement) => {
-      const targetRect = target.getBoundingClientRect();
-      const nodeRect = anchorNode.getBoundingClientRect();
-      const maxTop = Math.max(0, target.scrollHeight - target.clientHeight);
-      const rawTop = target.scrollTop + (nodeRect.top - targetRect.top) - topOffsetPx;
-      return Math.min(maxTop, Math.max(0, Math.round(rawTop)));
-    };
+    const targetRect = scroller.getBoundingClientRect();
+    const nodeRect = anchorNode.getBoundingClientRect();
+    const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const rawTop = scroller.scrollTop + (nodeRect.top - targetRect.top) - topOffsetPx;
+    const nextTop = Math.min(maxTop, Math.max(0, Math.round(rawTop)));
+    // Deadzone guard: avoid redundant scrollTop writes when already aligned within 1.5px,
+    // breaking synchronous ResizeObserver -> virtualizer scroll feedback loops.
+    if (Math.abs(nextTop - scroller.scrollTop) <= 1.5) {
+      return true;
+    }
     if (adjustScrollTop) {
-      adjustScrollTop(applyTop);
+      adjustScrollTop(() => nextTop);
     } else {
-      scroller.scrollTop = applyTop(scroller);
+      scroller.scrollTop = nextTop;
     }
     return true;
   }

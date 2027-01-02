@@ -1,6 +1,8 @@
 import type { Data, PreparedRun, Run, Runs, Store } from '../../../shared/host';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { queryRunsBySession } from '../../storage/domain-indexed-queries';
+import { queryRunMetaForSession } from '../../storage/run-meta';
+import { prepareCached } from '../../storage/statement-cache';
 import { defaultSelection } from '../../models/settings';
 import { extractReportedContextTokens, latestCompaction } from '../context';
 import type { createBotAutoCompactor } from './auto-compaction';
@@ -48,11 +50,17 @@ export function resolveLatestSettledSessionTokens(
   callerScope?: ContextUsageCallerScope,
 ): number | undefined {
   const compaction = latestCompaction(store, botId, sessionId);
-  const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
+  const fastMeta = queryRunMetaForSession(store, sessionId, { botId, status: 'succeeded' });
   let recent: Run | undefined;
-  if (db) {
-    const rows = db
-      .prepare(
+  if (fastMeta !== undefined) {
+    recent = fastMeta
+      .filter((r) => isConversationContextRun(r))
+      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))[0];
+  } else {
+    const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
+    if (db) {
+      const rows = prepareCached(
+        db,
         `SELECT body FROM records
          WHERE scope = 'runs'
            AND json_extract(body, '$.request.executor.kind') = 'bot'
@@ -61,20 +69,20 @@ export function resolveLatestSettledSessionTokens(
            AND json_extract(body, '$.status') = 'succeeded'
          ORDER BY COALESCE(json_extract(body, '$.endedAt'), json_extract(body, '$.createdAt')) DESC
          LIMIT 8`,
-      )
-      .all(botId, sessionId) as Array<{ body?: string }>;
-    for (const row of rows) {
-      if (!row.body) continue;
-      const candidate = JSON.parse(row.body) as Run;
-      if (isConversationContextRun(candidate)) {
-        recent = candidate;
-        break;
+      ).all(botId, sessionId) as Array<{ body?: string }>;
+      for (const row of rows) {
+        if (!row.body) continue;
+        const candidate = JSON.parse(row.body) as Run;
+        if (isConversationContextRun(candidate)) {
+          recent = candidate;
+          break;
+        }
       }
+    } else {
+      recent = queryRunsBySession(store, sessionId, botId)
+        .filter((r) => r.status === 'succeeded' && isConversationContextRun(r))
+        .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))[0];
     }
-  } else {
-    recent = queryRunsBySession(store, sessionId, botId)
-      .filter((r) => r.status === 'succeeded' && isConversationContextRun(r))
-      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))[0];
   }
   if (!recent) return undefined;
   const session = store.get<Session>(STORE_TABLES.bot_sessions, sessionId);

@@ -244,7 +244,7 @@ export function OverlayMiniDock(props: OverlayMiniDockProps) {
           sessionId: activeSession.id,
           limit: MAX_VISIBLE_MESSAGES,
         }),
-        invoke<Run[]>('runs.list', { botId, limit: 20 }).catch(() => [] as Run[]),
+        invoke<Run[]>('runs.list', { botId, limit: 20, projection: 'summary' }).catch(() => [] as Run[]),
       ]);
       if (seq !== conversationLoadSeq || disposed) return;
       const baseItems = Array.isArray(page?.items) ? page.items : [];
