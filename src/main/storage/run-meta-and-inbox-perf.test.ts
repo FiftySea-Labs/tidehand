@@ -428,11 +428,33 @@ describe('run_meta materialized summary table & Unified Inbox writeEpoch cache',
         lastAssistantMessageAt: 5_000,
         updatedAt: 5_000,
       });
+      store.put(STORE_TABLES.messages, {
+        id: 'm-unread-md',
+        botId: 'b-new',
+        sessionId: 's-unread',
+        seq: 1,
+        role: 'assistant',
+        text: '### Release Check\n\nVerified **all** `run_meta` queries under `15 ms` with key sk-secret1234567890abcdefghijklmnop!',
+        createdAt: 5_000,
+      });
       inbox.notifyChanged();
       assert.equal(sourceEvalCount, 3);
       for (let i = 0; i < 5; i += 1) {
-        const clientSnap = inbox.handlers['inbox.snapshot']!({ includeResolved: false }) as { revision: number };
+        const clientSnap = inbox.handlers['inbox.snapshot']!({ includeResolved: false }) as {
+          revision: number;
+          unreadConversations: Array<{ sessionId: string; preview?: string }>;
+        };
         assert.equal(clientSnap.revision, 2);
+        const unreadPreview = clientSnap.unreadConversations.find((u) => u.sessionId === 's-unread')?.preview ?? '';
+        assert.equal(unreadPreview.includes('###'), false, 'unread preview must strip raw Markdown heading markers');
+        assert.equal(unreadPreview.includes('**'), false, 'unread preview must strip raw Markdown bold markers');
+        assert.equal(
+          unreadPreview.includes('`'),
+          false,
+          'unread preview must strip raw Markdown inline code backticks',
+        );
+        assert.equal(unreadPreview.includes('sk-secret1234567890'), false, 'unread preview must redact inline secrets');
+        assert.equal(unreadPreview.includes('Release Check'), true);
       }
       assert.equal(sourceEvalCount, 3, 'client snapshots right after notifyChanged revision bump must hit cache');
     } finally {

@@ -11,6 +11,7 @@ import {
   deriveShortPairProofKey,
   deriveShortPairShardKey,
   deriveShortPairVerifyCode,
+  formatPairCodeOrLinkInput,
   formatShortPairCode,
   formatShortPairInputProgress,
   generateShortPairCode,
@@ -34,6 +35,15 @@ describe('short-pair cryptography & Commit-Reveal SAS', () => {
     assert.equal(normalizeShortPairCode('SHORT'), null);
     assert.equal(normalizeShortPairCode('ABCD-EFGU'), null);
     assert.equal(formatShortPairInputProgress('k7m9p4x2'), 'K7M9-P4X2');
+
+    // Simulate character-by-character typing of a full `tidehand://pair?v=1&h=abc` URI
+    const typedUri = 'tidehand://pair?v=1&h=abc';
+    let fieldValue = '';
+    for (const ch of typedUri) {
+      fieldValue = formatPairCodeOrLinkInput(fieldValue + ch);
+    }
+    assert.equal(fieldValue, typedUri);
+    assert.equal(formatPairCodeOrLinkInput('k7m9p4x2'), 'K7M9-P4X2');
   });
 
   it('seals/opens offers and computes identical Commit-Reveal SAS across Node and Noble providers', () => {

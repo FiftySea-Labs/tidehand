@@ -1,3 +1,4 @@
+import { sanitizeSessionPreviewText } from '@tidehand/composer-kit';
 import {
   makeInboxItemId,
   type ResolvedInboxItem,
@@ -6,6 +7,7 @@ import {
 } from '@tidehand/remote-protocol';
 import type { Data, Item } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
+import { redactInlineSecrets } from '../policy/redact';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import {
   queryActiveChatBotSessions,
@@ -69,6 +71,11 @@ type MessageRow = Item & {
   createdAt?: number;
 };
 
+function cleanUnreadPreview(raw: string | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  return sanitizeSessionPreviewText(redactInlineSecrets(raw), 180);
+}
+
 /** Collects unread BOT chat sessions and Group Chat sessions for the requesting principal. */
 export function collectUnreadConversations(ctx: InboxSourceContext): UnreadConversationItem[] {
   const unread: UnreadConversationItem[] = [];
@@ -110,7 +117,7 @@ export function collectUnreadConversations(ctx: InboxSourceContext): UnreadConve
       sessionId: sess.id,
       sessionTitle: clip(sess.title || ctx.botNames.get(sess.botId) || 'Chat', 120),
       lastMessageAt: sess.lastAssistantMessageAt ?? sess.updatedAt,
-      preview: clip(latestBotMsgBySession.get(sess.id)?.text, 180),
+      preview: cleanUnreadPreview(latestBotMsgBySession.get(sess.id)?.text),
       unreadCount: 1,
     });
   }
@@ -138,7 +145,7 @@ export function collectUnreadConversations(ctx: InboxSourceContext): UnreadConve
       sessionId: sess.id,
       sessionTitle: clip(sess.title || ctx.groupNames.get(sess.groupChatId) || 'Group chat', 120),
       lastMessageAt: sess.lastBotMessageAt ?? sess.updatedAt,
-      preview: clip(latestGroupMsgBySession.get(sess.id)?.text, 180),
+      preview: cleanUnreadPreview(latestGroupMsgBySession.get(sess.id)?.text),
       unreadCount: 1,
     });
   }
