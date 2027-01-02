@@ -112,8 +112,15 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const connectionState = useHostSessionStore((s) => s.connectionState);
-  const { getHostUpdateState, checkHostUpdates, downloadHostUpdate, installHostUpdate, cancelPendingHostRestart } =
-    useRemoteActions();
+  const {
+    getHostUpdateState,
+    checkHostUpdates,
+    downloadHostUpdate,
+    pauseHostUpdateDownload,
+    resumeHostUpdateDownload,
+    installHostUpdate,
+    cancelPendingHostRestart,
+  } = useRemoteActions();
 
   const hostId = activeHost?.hostId ?? '';
   const entry = useHostUpdateStore((s) => (hostId ? s.byHost[hostId] : undefined));
@@ -256,6 +263,7 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
   const state = entry?.state ?? null;
   const checking = entry?.checking === true || state?.status === 'checking';
   const downloading = state?.status === 'downloading' || state?.status === 'superseding';
+  const paused = state?.status === 'paused';
   const pendingRestart = state?.pendingRestart ?? null;
   const release = state?.downloadedRelease ?? state?.availableRelease ?? null;
   const targetVersion = release?.version ?? null;
@@ -328,6 +336,30 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
       .finally(() => setSubmitting(false));
   };
 
+  const handlePauseDownload = () => {
+    setSubmitting(true);
+    void pauseHostUpdateDownload()
+      .catch((error) => {
+        const code = error instanceof RemoteProtocolError ? error.code : 'UPDATE_DOWNLOAD_FAILED';
+        mobileToast.error(tMobile(language, 'mobile.settings.hostUpdateErrorToast', { code }), {
+          id: 'host-update-pause',
+        });
+      })
+      .finally(() => setSubmitting(false));
+  };
+
+  const handleResumeDownload = () => {
+    setSubmitting(true);
+    void resumeHostUpdateDownload()
+      .catch((error) => {
+        const code = error instanceof RemoteProtocolError ? error.code : 'UPDATE_DOWNLOAD_FAILED';
+        mobileToast.error(tMobile(language, 'mobile.settings.hostUpdateErrorToast', { code }), {
+          id: 'host-update-resume',
+        });
+      })
+      .finally(() => setSubmitting(false));
+  };
+
   const handleCancelPending = () => {
     setSubmitting(true);
     void cancelPendingHostRestart()
@@ -374,36 +406,78 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
       ) : null}
 
       {!isRestarting && downloading ? (
-        <View style={styles.statusBlock} testID="settings.hostUpdate.downloadingRow">
-          <View style={styles.progressHeader}>
-            <Text style={[styles.statusTitle, { color: theme.colors.text }]} numberOfLines={1}>
-              {targetVersion
-                ? tMobile(language, 'mobile.settings.hostUpdateStatusDownloading', {
-                    version: targetVersion,
-                    percent: Math.round(state?.downloadProgress?.percent ?? 0),
-                  })
-                : tMobile(language, 'mobile.settings.hostUpdateStatusDownloadingSimple', {
-                    percent: Math.round(state?.downloadProgress?.percent ?? 0),
-                  })}
-            </Text>
-            {state?.downloadProgress?.bytesPerSecond ? (
-              <Text style={[styles.speedText, { color: theme.colors.muted }]}>
-                {formatSpeed(state.downloadProgress.bytesPerSecond)}
+        <>
+          <View style={styles.statusBlock} testID="settings.hostUpdate.downloadingRow">
+            <View style={styles.progressHeader}>
+              <Text style={[styles.statusTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                {targetVersion
+                  ? tMobile(language, 'mobile.settings.hostUpdateStatusDownloading', {
+                      version: targetVersion,
+                      percent: Math.round(state?.downloadProgress?.percent ?? 0),
+                    })
+                  : tMobile(language, 'mobile.settings.hostUpdateStatusDownloadingSimple', {
+                      percent: Math.round(state?.downloadProgress?.percent ?? 0),
+                    })}
               </Text>
-            ) : null}
+              {state?.downloadProgress?.bytesPerSecond ? (
+                <Text style={[styles.speedText, { color: theme.colors.muted }]}>
+                  {formatSpeed(state.downloadProgress.bytesPerSecond)}
+                </Text>
+              ) : null}
+            </View>
+            <View style={[styles.progressTrack, { backgroundColor: theme.colors.quiet }]}>
+              <View
+                style={[
+                  styles.progressFill,
+                  {
+                    backgroundColor: theme.colors.accent,
+                    width: `${Math.max(2, Math.min(100, state?.downloadProgress?.percent ?? 0))}%`,
+                  },
+                ]}
+              />
+            </View>
           </View>
-          <View style={[styles.progressTrack, { backgroundColor: theme.colors.quiet }]}>
-            <View
-              style={[
-                styles.progressFill,
-                {
-                  backgroundColor: theme.colors.accent,
-                  width: `${Math.max(2, Math.min(100, state?.downloadProgress?.percent ?? 0))}%`,
-                },
-              ]}
+          {!pendingRestart ? (
+            <SettingsActionRow
+              icon="pause"
+              title={tMobile(language, 'mobile.settings.hostUpdatePauseDownload')}
+              disabled={!isOnline || submitting}
+              onPress={handlePauseDownload}
+              testID="settings.hostUpdate.pauseDownload"
             />
+          ) : null}
+        </>
+      ) : null}
+
+      {!isRestarting && paused ? (
+        <>
+          <View style={styles.statusBlock} testID="settings.hostUpdate.pausedRow">
+            <Text style={[styles.statusTitle, { color: theme.colors.warningFg }]} numberOfLines={1}>
+              {tMobile(language, 'mobile.settings.hostUpdateStatusPaused', {
+                percent: Math.round(state?.downloadProgress?.percent ?? 0),
+              })}
+            </Text>
+            <View style={[styles.progressTrack, { backgroundColor: theme.colors.quiet }]}>
+              <View
+                style={[
+                  styles.progressFill,
+                  {
+                    backgroundColor: theme.colors.warningFg,
+                    width: `${Math.max(2, Math.min(100, state?.downloadProgress?.percent ?? 0))}%`,
+                  },
+                ]}
+              />
+            </View>
           </View>
-        </View>
+          <SettingsActionRow
+            icon="download"
+            title={tMobile(language, 'mobile.settings.hostUpdateResumeDownload')}
+            tone="accent"
+            disabled={!isOnline || submitting}
+            onPress={handleResumeDownload}
+            testID="settings.hostUpdate.resumeDownload"
+          />
+        </>
       ) : null}
 
       {!isRestarting && pendingRestart?.phase === 'draining' && state ? (
@@ -465,7 +539,7 @@ export function HostUpdateSection({ focusTrigger = 0 }: HostUpdateSectionProps) 
         </View>
       ) : null}
 
-      {!isRestarting && !pendingRestart && !downloading && targetVersion && canRemoteInstall && state ? (
+      {!isRestarting && !pendingRestart && !downloading && !paused && targetVersion && canRemoteInstall && state ? (
         <>
           {state.status === 'available' ? (
             <SettingsActionRow

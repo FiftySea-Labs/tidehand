@@ -30,6 +30,19 @@ export type RemoteAuditEventType =
   | 'host_update.install_requested'
   | 'host_update.drain_cancelled';
 
+export function resolveHostUpdateAuditEvent(action: string): RemoteAuditEventType {
+  if (action === 'hostUpdates.check') return 'host_update.checked';
+  if (
+    action === 'hostUpdates.download' ||
+    action === 'hostUpdates.pauseDownload' ||
+    action === 'hostUpdates.resumeDownload'
+  ) {
+    return 'host_update.downloaded';
+  }
+  if (action === 'hostUpdates.cancelPendingRestart') return 'host_update.drain_cancelled';
+  return 'host_update.install_requested';
+}
+
 export interface RemoteAuditRecord extends Item {
   id: string;
   ts: number;

@@ -181,6 +181,26 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     return parsed;
   }, [activeHostRef, getActiveRpc]);
 
+  const pauseHostUpdateDownload = useCallback(async (): Promise<RemoteHostUpdateState | null> => {
+    const rpc = getActiveRpc();
+    const hostId = activeHostRef.current?.hostId;
+    if (!rpc || !hostId) throw new RemoteProtocolError('HOST_OFFLINE');
+    const res = await rpc.invoke<unknown>('hostUpdates.pauseDownload', {});
+    const parsed = parseRemoteHostUpdateState(res);
+    if (parsed) useHostUpdateStore.getState().setHostState(hostId, parsed);
+    return parsed;
+  }, [activeHostRef, getActiveRpc]);
+
+  const resumeHostUpdateDownload = useCallback(async (): Promise<RemoteHostUpdateState | null> => {
+    const rpc = getActiveRpc();
+    const hostId = activeHostRef.current?.hostId;
+    if (!rpc || !hostId) throw new RemoteProtocolError('HOST_OFFLINE');
+    const res = await rpc.invoke<unknown>('hostUpdates.resumeDownload', {}, 30_000);
+    const parsed = parseRemoteHostUpdateState(res);
+    if (parsed) useHostUpdateStore.getState().setHostState(hostId, parsed);
+    return parsed;
+  }, [activeHostRef, getActiveRpc]);
+
   const installHostUpdate = useCallback(
     async (input: RemoteHostUpdateInstallRequest): Promise<RemoteHostUpdateInstallResult> => {
       const rpc = getActiveRpc();
@@ -814,6 +834,8 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       getHostUpdateState,
       checkHostUpdates,
       downloadHostUpdate,
+      pauseHostUpdateDownload,
+      resumeHostUpdateDownload,
       installHostUpdate,
       cancelPendingHostRestart,
       setQuietHours,
@@ -860,6 +882,8 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
       getHostUpdateState,
       checkHostUpdates,
       downloadHostUpdate,
+      pauseHostUpdateDownload,
+      resumeHostUpdateDownload,
       installHostUpdate,
       cancelPendingHostRestart,
       setQuietHours,

@@ -551,6 +551,8 @@ const REMOTE_ACTION_SPECS = {
   'hostUpdates.getState': capRead(HOST_UPDATE_CAPABILITY, { coalescable: true }),
   'hostUpdates.check': capWrite(HOST_UPDATE_CAPABILITY, { timeoutMs: 95_000 }),
   'hostUpdates.download': capWrite(HOST_UPDATE_CAPABILITY, { timeoutMs: 30_000 }),
+  'hostUpdates.pauseDownload': capWrite(HOST_UPDATE_CAPABILITY),
+  'hostUpdates.resumeDownload': capWrite(HOST_UPDATE_CAPABILITY, { timeoutMs: 30_000 }),
   'hostUpdates.install': capWrite(HOST_UPDATE_CAPABILITY, { timeoutMs: 30_000 }),
   'hostUpdates.cancelPendingRestart': capWrite(HOST_UPDATE_CAPABILITY),
 } as const satisfies Record<string, RemoteContractEntrySpec>;

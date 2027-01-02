@@ -1,6 +1,6 @@
 import { equal, ok } from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseSingleByteRange, resolveBinaryArtifactKey } from './binary-mirror';
+import { matchesIfRange, parseSingleByteRange, resolveBinaryArtifactKey } from './binary-mirror';
 import { routeRequest, type UpdateBucket, type UpdateObject, type UpdateObjectHead, type UpdateRange } from './index';
 
 function createMemoryBucket(
@@ -201,4 +201,52 @@ test('routeRequest serves /desktop/*, /android/*, and /healthz with Range 206/41
 
   const disallowed = await routeRequest(new Request('https://ota.tidehand.app/desktop/secrets.env'), env);
   equal(disallowed.status, 404);
+});
+
+test('routeRequest enforces RFC 9110 strong-ETag If-Range preconditions on Range requests', async () => {
+  const apkPayload = new TextEncoder().encode('PK-RESUMABLE-ANDROID-APK-DATA-1234567890');
+  const etag = '"strong-etag-v1"';
+  const bucket = createMemoryBucket({
+    'android/tidehand-mobile-0.1.35-android-production-apk.apk': { body: apkPayload, etag },
+  });
+  const env = { UPDATES: bucket };
+
+  equal(matchesIfRange(null, etag), true);
+  equal(matchesIfRange(etag, etag), true);
+  equal(matchesIfRange('"different"', etag), false);
+  equal(matchesIfRange(`W/${etag}`, etag), false);
+  equal(matchesIfRange(etag, `W/${etag}`), false);
+
+  // Matching strong ETag serves 206 Partial Content.
+  const matched = await routeRequest(
+    new Request('https://ota.tidehand.app/android/tidehand-mobile-0.1.35-android-production-apk.apk', {
+      headers: { range: 'bytes=13-19', 'if-range': etag },
+    }),
+    env,
+  );
+  equal(matched.status, 206);
+  equal(matched.headers.get('content-range'), `bytes 13-19/${apkPayload.byteLength}`);
+  equal(await matched.text(), 'ANDROID');
+
+  // Mismatched strong ETag ignores Range (even out-of-bounds) and returns full 200 OK.
+  const mismatched = await routeRequest(
+    new Request('https://ota.tidehand.app/android/tidehand-mobile-0.1.35-android-production-apk.apk', {
+      headers: { range: 'bytes=9999-', 'if-range': '"stale-etag"' },
+    }),
+    env,
+  );
+  equal(mismatched.status, 200);
+  equal(mismatched.headers.get('content-length'), String(apkPayload.byteLength));
+  equal(mismatched.headers.get('etag'), etag);
+  equal(await mismatched.text(), 'PK-RESUMABLE-ANDROID-APK-DATA-1234567890');
+
+  // Weak ETag in If-Range never qualifies for strong comparison -> falls back to full 200 OK.
+  const weakIfRange = await routeRequest(
+    new Request('https://ota.tidehand.app/android/tidehand-mobile-0.1.35-android-production-apk.apk', {
+      headers: { range: 'bytes=0-4', 'if-range': `W/${etag}` },
+    }),
+    env,
+  );
+  equal(weakIfRange.status, 200);
+  equal(await weakIfRange.text(), 'PK-RESUMABLE-ANDROID-APK-DATA-1234567890');
 });

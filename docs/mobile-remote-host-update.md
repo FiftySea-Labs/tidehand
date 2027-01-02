@@ -42,13 +42,15 @@ The design combines proven operational remote-update patterns tailored to TideHa
 
 All actions require negotiated capability `host-update-v1` and Owner ACL (`OWNER_ONLY_ROLE` in `src/main/remote/acl/rpc-policies.ts`):
 
-| Action                             | Kind                 | Timeout     | Purpose                                                                                                                       |
-| ---------------------------------- | -------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `hostUpdates.getState`             | `read` (coalescable) | default     | Fetch sanitized `RemoteHostUpdateState` snapshot                                                                              |
-| `hostUpdates.check`                | `write`              | `95_000 ms` | Trigger host update check and return updated snapshot                                                                         |
-| `hostUpdates.download`             | `write`              | `30_000 ms` | Start (or join single-flight) background download; returns immediately once started; progress streams via `host.update_state` |
-| `hostUpdates.install`              | `write`              | `30_000 ms` | Request install & restart (`{ expectedVersion, mode: 'when_idle' \| 'now', confirmForce?: boolean }`)                         |
-| `hostUpdates.cancelPendingRestart` | `write`              | default     | Cancel a queued `when_idle` drain (or download-then-install chain) and resume paused schedules                                |
+| Action                             | Kind                 | Timeout     | Purpose                                                                                                                                |
+| ---------------------------------- | -------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `hostUpdates.getState`             | `read` (coalescable) | default     | Fetch sanitized `RemoteHostUpdateState` snapshot                                                                                       |
+| `hostUpdates.check`                | `write`              | `95_000 ms` | Trigger host update check and return updated snapshot                                                                                  |
+| `hostUpdates.download`             | `write`              | `30_000 ms` | Start (or resume / join single-flight) background download; returns immediately once started; progress streams via `host.update_state` |
+| `hostUpdates.pauseDownload`        | `write`              | default     | Pause an active host update download while preserving resumable `.part` bytes on disk                                                  |
+| `hostUpdates.resumeDownload`       | `write`              | `30_000 ms` | Resume a paused host update download from its saved breakpoint                                                                         |
+| `hostUpdates.install`              | `write`              | `30_000 ms` | Request install & restart (`{ expectedVersion, mode: 'when_idle' \| 'now', confirmForce?: boolean }`)                                  |
+| `hostUpdates.cancelPendingRestart` | `write`              | default     | Cancel a queued `when_idle` drain (or download-then-install chain) and resume paused schedules                                         |
 
 ### 3.3 Snapshot Schema (`RemoteHostUpdateState`)
 

@@ -40,6 +40,7 @@ export interface PolicySurface {
   apkUrl?: string;
   fallbackApkUrl?: string;
   apkSha256?: string;
+  apkSize?: number;
   notes?: string;
   [key: string]: unknown;
 }
@@ -55,6 +56,7 @@ export interface ResolvedAndroidPolicySurface {
   minimumVersion: null;
   apkUrl: string;
   apkSha256?: string;
+  apkSize?: number;
   releaseUrl: string;
 }
 
@@ -85,6 +87,7 @@ interface GitHubReleaseAsset {
   name?: string;
   browser_download_url?: string;
   digest?: string | null;
+  size?: number;
 }
 
 interface GitHubReleaseRecord {
@@ -529,10 +532,14 @@ async function selectAndroidPolicyFromApi(
         const shaAsset = assets.find(
           (a) => a?.name === `${assetName}.sha256` && isSafeDownloadUrl(repo, a.browser_download_url),
         );
+        const rawSize = best.asset.size;
+        const apkSize =
+          typeof rawSize === 'number' && Number.isSafeInteger(rawSize) && rawSize > 0 ? rawSize : undefined;
         return {
           tag: parsed.tag,
           apkUrl: buildAssetUrl(repo, parsed.tag, assetName),
           digest: parseAssetDigest(best.asset.digest),
+          apkSize,
           sha256Url: shaAsset ? buildAssetUrl(repo, parsed.tag, `${assetName}.sha256`) : null,
         };
       }
@@ -556,6 +563,7 @@ async function selectAndroidPolicyFromApi(
     minimumVersion: null,
     apkUrl: chosen.apkUrl,
     ...(apkSha256 ? { apkSha256 } : {}),
+    ...(chosen.apkSize !== undefined ? { apkSize: chosen.apkSize } : {}),
     releaseUrl: buildReleaseUrl(repo, chosen.tag),
   };
 }

@@ -14,7 +14,7 @@
  *   node --import tsx scripts/publish-android-mirror.mjs --apk path/to/tidehand-mobile-0.1.25-android-production-apk.apk [--dry-run]
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { verifyAndroidReleaseApk } from './android-apk-release.ts';
@@ -168,6 +168,7 @@ async function main() {
     expectedCertSha256: args.certSha256 || undefined,
     requireInstallPermission: true,
   });
+  const apkSize = statSync(resolvedApk).size;
   const version = args.version || verified.identity.versionName;
   const tag = `mobile-v${version}`;
   const mirrorApkUrl = `${args.baseUrl}/android/${encodeURIComponent(apkName)}`;
@@ -232,6 +233,7 @@ async function main() {
       apkUrl: mirrorApkUrl,
       fallbackApkUrl,
       apkSha256: verified.apkSha256,
+      apkSize,
       releaseUrl,
       ...(notesText ? { notes: notesText } : {}),
     };

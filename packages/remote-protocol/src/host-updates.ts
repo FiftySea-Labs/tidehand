@@ -12,6 +12,7 @@ export type HostUpdateStatusKind =
   | 'up_to_date'
   | 'available'
   | 'downloading'
+  | 'paused'
   | 'downloaded'
   | 'superseding'
   | 'installing'
@@ -51,6 +52,9 @@ export interface RemoteHostUpdateDownloadProgress {
   transferredBytes: number;
   totalBytes: number;
   bytesPerSecond: number;
+  resumedFromBytes?: number;
+  source?: 'mirror' | 'github' | 'custom';
+  pausedReason?: 'user' | 'network' | 'disk_full';
 }
 
 export interface RemoteHostUpdateReadiness {
@@ -123,6 +127,8 @@ export const HOST_UPDATE_ACTIONS = [
   'hostUpdates.getState',
   'hostUpdates.check',
   'hostUpdates.download',
+  'hostUpdates.pauseDownload',
+  'hostUpdates.resumeDownload',
   'hostUpdates.install',
   'hostUpdates.cancelPendingRestart',
 ] as const;
@@ -133,6 +139,7 @@ const STATUS_KINDS: ReadonlySet<string> = new Set<HostUpdateStatusKind>([
   'up_to_date',
   'available',
   'downloading',
+  'paused',
   'downloaded',
   'superseding',
   'installing',
@@ -203,11 +210,23 @@ function parseReleaseInfo(raw: unknown): RemoteHostUpdateReleaseInfo | undefined
 function parseProgress(raw: unknown): RemoteHostUpdateDownloadProgress | undefined {
   const obj = asRecord(raw);
   if (!obj || typeof obj.percent !== 'number' || !Number.isFinite(obj.percent)) return undefined;
+  const resumedFromBytes =
+    typeof obj.resumedFromBytes === 'number' && Number.isFinite(obj.resumedFromBytes) && obj.resumedFromBytes > 0
+      ? Math.floor(obj.resumedFromBytes)
+      : undefined;
+  const source = obj.source === 'mirror' || obj.source === 'github' || obj.source === 'custom' ? obj.source : undefined;
+  const pausedReason =
+    obj.pausedReason === 'user' || obj.pausedReason === 'network' || obj.pausedReason === 'disk_full'
+      ? obj.pausedReason
+      : undefined;
   return {
     percent: Math.max(0, Math.min(100, Math.round(obj.percent * 10) / 10)),
     transferredBytes: nonNegInt(obj.transferredBytes),
     totalBytes: nonNegInt(obj.totalBytes),
     bytesPerSecond: nonNegInt(obj.bytesPerSecond),
+    ...(resumedFromBytes !== undefined ? { resumedFromBytes } : {}),
+    ...(source ? { source } : {}),
+    ...(pausedReason ? { pausedReason } : {}),
   };
 }
 

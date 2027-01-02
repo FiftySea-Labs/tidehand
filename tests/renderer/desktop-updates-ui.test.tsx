@@ -330,8 +330,8 @@ describe('Desktop in-app update UI', () => {
     expect(invokeMock).toHaveBeenCalledWith('updates.download', {});
   });
 
-  it('UpdateDialog renders action errors and labels the downloading dismiss button as Close', async () => {
-    invokeMock.mockRejectedValueOnce(new Error('MOVE_FAILED'));
+  it('UpdateDialog renders Pause and Download in background buttons while downloading, plus paused resume controls', async () => {
+    invokeMock.mockResolvedValue(makeState());
     dispose = render(
       () => (
         <UpdateDialog
@@ -343,6 +343,8 @@ describe('Desktop in-app update UI', () => {
               transferredBytes: 4_500_000,
               totalBytes: 10_000_000,
               bytesPerSecond: 100_000,
+              resumedFromBytes: 2_000_000,
+              source: 'github',
             },
           })}
           mode="update"
@@ -353,10 +355,68 @@ describe('Desktop in-app update UI', () => {
       container,
     );
     const footerButtons = Array.from(container.querySelectorAll('.update-dialog-footer-actions button'));
-    expect(footerButtons.map((b) => b.textContent?.trim())).toContain('desktop.base.close');
+    expect(footerButtons.map((b) => b.textContent?.trim())).toContain('desktop.settingsGeneral.pauseDownload');
+    expect(footerButtons.map((b) => b.textContent?.trim())).toContain('desktop.settingsGeneral.downloadInBackground');
     expect(footerButtons.map((b) => b.textContent?.trim())).not.toContain('desktop.base.cancel');
+    expect(container.querySelector('[data-testid="update-resumed-chip"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="update-failover-rail"]')).not.toBeNull();
+    container.querySelector<HTMLButtonElement>('[data-testid="update-pause-btn"]')?.click();
+    await Promise.resolve();
+    expect(invokeMock).toHaveBeenCalledWith('updates.pauseDownload', {});
     dispose();
 
+    invokeMock.mockClear();
+    dispose = render(
+      () => (
+        <UpdateDialog
+          state={makeState({
+            status: 'paused',
+            availableRelease: { version: '0.1.40' },
+            downloadProgress: {
+              percent: 58,
+              transferredBytes: 58_000_000,
+              totalBytes: 100_000_000,
+              bytesPerSecond: 0,
+              pausedReason: 'network',
+            },
+          })}
+          mode="update"
+          onRefresh={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ),
+      container,
+    );
+    expect(container.querySelector('[data-testid="update-paused-block"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="update-paused-rail"]')?.textContent).toContain(
+      'desktop.settingsGeneral.updatePausedNetworkNotice',
+    );
+    container.querySelector<HTMLButtonElement>('[data-testid="update-resume-btn"]')?.click();
+    await Promise.resolve();
+    expect(invokeMock).toHaveBeenCalledWith('updates.resumeDownload', {});
+    dispose();
+
+    // Paused SidebarUpdateBadge surfaces paused percent cleanly.
+    setMockUpdateState(
+      makeState({
+        status: 'paused',
+        availableRelease: { version: '0.1.40' },
+        downloadProgress: {
+          percent: 58,
+          transferredBytes: 58_000_000,
+          totalBytes: 100_000_000,
+          bytesPerSecond: 0,
+          pausedReason: 'user',
+        },
+      }),
+    );
+    dispose = render(() => <SidebarUpdateBadge desktop={true} />, container);
+    expect(container.querySelector('[data-testid="sidebar-update-badge"]')?.textContent).toContain(
+      'desktop.settingsGeneral.updateBadgePausedPct',
+    );
+    dispose();
+
+    invokeMock.mockRejectedValueOnce(new Error('MOVE_FAILED'));
     dispose = render(
       () => (
         <UpdateDialog

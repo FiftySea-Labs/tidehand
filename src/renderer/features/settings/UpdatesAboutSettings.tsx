@@ -93,6 +93,22 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
     );
   }
 
+  function pauseUpdateDownload() {
+    void action.execute(
+      () => invoke('updates.pauseDownload', {}),
+      () => updates.refresh(),
+    );
+  }
+
+  function resumeUpdateDownload() {
+    setInstallGuardNotice('');
+    setMoveRequired(false);
+    void action.execute(
+      () => invoke('updates.resumeDownload', {}),
+      () => updates.refresh(),
+    );
+  }
+
   function installUpdate(force = false) {
     setInstallGuardNotice('');
     setCanForceInstall(false);
@@ -167,6 +183,12 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
       case 'downloading': {
         const pct = state.downloadProgress ? ` ${Math.round(state.downloadProgress.percent)}%` : '';
         return t('desktop.settingsGeneral.downloadingUpdate', { pct });
+      }
+      case 'paused': {
+        const pct = state.downloadProgress ? Math.round(state.downloadProgress.percent) : 0;
+        return pct > 0
+          ? t('desktop.settingsGeneral.updateDownloadPausedPct', { pct })
+          : t('desktop.settingsGeneral.updateDownloadPaused');
       }
       case 'superseding': {
         const pct = state.downloadProgress ? ` ${Math.round(state.downloadProgress.percent)}%` : '';
@@ -271,6 +293,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
               (upd().status === 'error' && upd().errorCode === 'UPDATE_MANIFEST_MISSING');
             const releaseNotes = () => upd().downloadedRelease?.notes ?? upd().availableRelease?.notes ?? '';
             const isDownloading = () => upd().status === 'downloading' || upd().status === 'superseding';
+            const isPaused = () => upd().status === 'paused';
             const dlProgress = () => upd().downloadProgress;
             const dlPct = () => Math.max(0, Math.min(100, Math.round(dlProgress()?.percent ?? 0)));
             const isAppsRequired = () =>
@@ -313,6 +336,16 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                         {t('desktop.settingsGeneral.download')}
                       </Action>
                     </Show>
+                    <Show when={isDownloading() && upd().nativeSupported}>
+                      <Action disabled={action.pending()} onClick={pauseUpdateDownload}>
+                        {t('desktop.settingsGeneral.pauseDownload')}
+                      </Action>
+                    </Show>
+                    <Show when={isPaused() && upd().nativeSupported}>
+                      <Action neutral disabled={action.pending()} onClick={resumeUpdateDownload}>
+                        {t('desktop.settingsGeneral.resumeDownload')}
+                      </Action>
+                    </Show>
                     <Show
                       when={
                         upd().status === 'downloaded' &&
@@ -332,7 +365,9 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                           : t('desktop.settingsGeneral.viewReleaseNotes')}
                       </Action>
                     </Show>
-                    <Show when={upd().status === 'available' || upd().status === 'downloaded'}>
+                    <Show
+                      when={upd().status === 'available' || upd().status === 'downloaded' || upd().status === 'paused'}
+                    >
                       <Action disabled={action.pending()} onClick={() => openUpdateDialog('update')}>
                         {t('desktop.settingsGeneral.updateOpenDetails')}
                       </Action>
@@ -348,7 +383,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     </Show>
                   </div>
                 </div>
-                <Show when={isDownloading()}>
+                <Show when={isDownloading() || isPaused()}>
                   <div class="setting-row">
                     <div class="update-progress-block update-settings-progress" data-testid="settings-update-progress">
                       <div class="update-progress-head">
@@ -357,6 +392,11 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                           <Show when={dlProgress()?.incremental}>
                             <span class="update-incremental-chip">
                               {t('desktop.settingsGeneral.updateIncremental')}
+                            </span>
+                          </Show>
+                          <Show when={(dlProgress()?.resumedFromBytes ?? 0) > 0 && !dlProgress()?.incremental}>
+                            <span class="update-incremental-chip">
+                              {t('desktop.settingsGeneral.updateResumableChip')}
                             </span>
                           </Show>
                         </span>
@@ -373,9 +413,16 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                         aria-valuemin={0}
                         aria-valuemax={100}
                       >
-                        <div class="update-progress-fill" style={{ width: `${dlPct()}%` }} />
+                        <div
+                          class={`update-progress-fill${isPaused() ? ' is-paused' : ''}`}
+                          style={{ width: `${dlPct()}%` }}
+                        />
                       </div>
-                      <Show when={dlProgress() && dlProgress()!.bytesPerSecond > 0 ? dlProgress() : undefined}>
+                      <Show
+                        when={
+                          !isPaused() && dlProgress() && dlProgress()!.bytesPerSecond > 0 ? dlProgress() : undefined
+                        }
+                      >
                         {(p) => {
                           const eta = () =>
                             p().totalBytes > 0

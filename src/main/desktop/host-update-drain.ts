@@ -458,8 +458,15 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
         advanceDownloadedPlan(plan);
         return;
       }
-      if (next.status === 'error' || next.status === 'up_to_date' || next.status === 'unsupported') {
-        failPendingPlan(next.errorCode ?? 'UPDATE_DOWNLOAD_FAILED');
+      if (
+        next.status === 'error' ||
+        next.status === 'paused' ||
+        next.status === 'up_to_date' ||
+        next.status === 'unsupported'
+      ) {
+        failPendingPlan(
+          next.errorCode ?? (next.status === 'paused' ? 'UPDATE_DOWNLOAD_PAUSED' : 'UPDATE_DOWNLOAD_FAILED'),
+        );
         return;
       }
     }
@@ -603,6 +610,12 @@ export function createHostUpdateService(options: HostUpdateServiceOptions) {
       return buildState();
     },
     'hostUpdates.download': () => handleDownload(),
+    'hostUpdates.pauseDownload': () => {
+      options.updater.pauseDownload();
+      broadcastState(true);
+      return buildState();
+    },
+    'hostUpdates.resumeDownload': () => handleDownload(),
     'hostUpdates.install': (input) => handleInstall(input),
     'hostUpdates.cancelPendingRestart': () => handleCancelPendingRestart(),
   };

@@ -433,4 +433,21 @@ export const zhCNDesktopSettingsGeneral: ExactTranslation<typeof enDesktopSettin
   'desktop.settingsGeneral.updatedToVersion': '已更新至 v{version}',
   'desktop.settingsGeneral.updateWhatsNewAction': '查看更新',
   'desktop.settingsGeneral.updateWhatsNewTitle': '更新内容',
+  'desktop.settingsGeneral.updateDiskFull': '磁盘剩余空间不足，已保留当前下载进度，请清理空间后继续下载。',
+  'desktop.settingsGeneral.updateResumableChip': '断点续传',
+  'desktop.settingsGeneral.updateResumedFrom': '已从 {bytes} 续传',
+  'desktop.settingsGeneral.updateFailoverGithubNotice': '主镜像连接波动，已保留断点并切换至 GitHub 备用源继续下载。',
+  'desktop.settingsGeneral.updateDownloadPaused': '下载已暂停',
+  'desktop.settingsGeneral.updateDownloadPausedPct': '下载已暂停（{pct}%）',
+  'desktop.settingsGeneral.updatePausedUserNotice':
+    '已保存本地断点（{bytes}），随时可继续下载，重启应用后仍会保留进度。',
+  'desktop.settingsGeneral.updatePausedNetworkNotice':
+    '网络连接中断，已保留 {pct}% 进度；联网或唤醒后将自动续传，也可随时手动继续。',
+  'desktop.settingsGeneral.updatePausedDiskNotice':
+    '磁盘空间不足（已保留 {pct}% 进度），请清理空间后点击「继续下载」。',
+  'desktop.settingsGeneral.pauseDownload': '暂停',
+  'desktop.settingsGeneral.resumeDownload': '继续下载',
+  'desktop.settingsGeneral.downloadInBackground': '后台下载',
+  'desktop.settingsGeneral.updateBadgePausedPct': '已暂停 {pct}%',
+  'desktop.settingsGeneral.updateBadgePaused': '已暂停',
 };

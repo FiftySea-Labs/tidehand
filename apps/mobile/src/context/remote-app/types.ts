@@ -881,6 +881,8 @@ export interface RemoteAppContextValue extends ProjectRemoteAppActions {
   getHostUpdateState: () => Promise<RemoteHostUpdateState | null>;
   checkHostUpdates: () => Promise<RemoteHostUpdateState | null>;
   downloadHostUpdate: () => Promise<RemoteHostUpdateState | null>;
+  pauseHostUpdateDownload: () => Promise<RemoteHostUpdateState | null>;
+  resumeHostUpdateDownload: () => Promise<RemoteHostUpdateState | null>;
   installHostUpdate: (input: RemoteHostUpdateInstallRequest) => Promise<RemoteHostUpdateInstallResult>;
   cancelPendingHostRestart: () => Promise<{ cancelled: boolean; state: RemoteHostUpdateState } | null>;
   getProactiveConfig: (botId: string) => Promise<ProactiveConfigPublic | null>;

@@ -25,6 +25,7 @@ export interface UpdateStateData {
     | 'up_to_date'
     | 'available'
     | 'downloading'
+    | 'paused'
     | 'downloaded'
     | 'superseding'
     | 'installing'
@@ -54,6 +55,9 @@ export interface UpdateStateData {
     totalBytes: number;
     bytesPerSecond: number;
     incremental?: boolean;
+    resumedFromBytes?: number;
+    source?: 'mirror' | 'github' | 'custom';
+    pausedReason?: 'user' | 'network' | 'disk_full';
   };
   lastCheckedAt?: number;
   errorMessage?: string;

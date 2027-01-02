@@ -1,14 +1,34 @@
 import { existsSync, rmSync, statSync } from 'node:fs';
 import {
-  aggregateReleaseNotesSince,
   compareSemver,
-  parseReleasesNotesDocument,
   validateCustomUpdateFeedUrl,
   type UpdateChannel,
   type UpdateSourceMode,
 } from '../../shared/update-policy';
 import { HostError } from '../../shared/host';
+import {
+  downloadResumableUpdateArtifact,
+  inspectResumableUpdateArtifact,
+  markResumableUpdatePaused,
+  pruneStaleResumeStaging,
+  type ResumablePauseReason,
+  type ResumableUpdateSource,
+  type ResumableUpdateSourceKind,
+} from './resumable-update-downloader';
 import { recordUpdateCacheBaseline, resolveElectronUpdaterCacheDir } from './update-cache-prewarm';
+import {
+  createReadonlyReleaseBackend,
+  fetchAggregatedReleaseNotes,
+  hasLocalDifferentialBaseline,
+  isDesktopReleaseTagForChannel,
+  normalizeReleaseNotes,
+  resolveArtifactTotalSize,
+  resolveResumableTransferFetch,
+  resolveTargetArtifactFile,
+} from './updater-artifact-helpers';
+import { applyElectronUpdaterIdleTimeoutPatch } from './updater-idle-timeout-patch';
+
+export { createReadonlyReleaseBackend, isDesktopReleaseTagForChannel };
 
 export interface UpdateReleaseInfo {
   version: string;
@@ -26,6 +46,21 @@ export interface UpdateDownloadProgress {
   incremental?: boolean;
   /** Monotonic transfer attempt counter (increments on mirror -> GitHub failover). */
   attempt?: number;
+  /** Initial byte offset when this transfer resumed from a persisted `.part` file. */
+  resumedFromBytes?: number;
+  /** Active transfer origin serving bytes for resumable downloads. */
+  source?: ResumableUpdateSourceKind;
+  /** Reason a download entered the `paused` state. */
+  pausedReason?: ResumablePauseReason;
+}
+
+export interface UpdatePausedSnapshot {
+  transferredBytes: number;
+  totalBytes: number;
+  percent: number;
+  pausedByUser: boolean;
+  pausedReason?: ResumablePauseReason;
+  source?: ResumableUpdateSourceKind;
 }
 
 export interface UpdateBackendCheckResult {
@@ -33,6 +68,7 @@ export interface UpdateBackendCheckResult {
   downloaded?: boolean;
   release?: UpdateReleaseInfo;
   noReleaseReason?: string;
+  pausedState?: UpdatePausedSnapshot;
 }
 
 export interface UpdateBackendConfig {
@@ -55,7 +91,9 @@ export interface UpdateBackend {
     config: UpdateBackendConfig,
     onProgress?: (progress: UpdateDownloadProgress) => void,
   ): Promise<{ release?: UpdateReleaseInfo }>;
-  cancelDownload?(invalidateCandidate?: boolean): void;
+  pauseDownload?(): UpdatePausedSnapshot | null;
+  inspectPausedDownload?(): UpdatePausedSnapshot | null;
+  cancelDownload?(invalidateCandidate?: boolean, clearPartial?: boolean): void;
   prepareInstall?(): Promise<void>;
   quitAndInstall(options?: UpdateQuitAndInstallOptions): void | Promise<void>;
 }
@@ -79,7 +117,7 @@ interface ElectronUpdaterLike {
       version?: string;
       releaseDate?: string;
       releaseNotes?: unknown;
-      files?: Array<{ url?: string; size?: number }>;
+      files?: Array<{ url?: string; size?: number; sha512?: string; isAdminRightsRequired?: boolean }>;
     };
     cancellationToken?: ElectronUpdaterCancellationToken;
   } | null>;
@@ -88,66 +126,6 @@ interface ElectronUpdaterLike {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
   off?(event: string, listener: (...args: unknown[]) => void): unknown;
   removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
-}
-
-function normalizeReleaseNotes(raw: unknown): string | undefined {
-  if (typeof raw === 'string') return raw.slice(0, 12_000);
-  if (Array.isArray(raw)) {
-    const parts = raw
-      .map((item) => {
-        if (typeof item === 'string') return item;
-        if (item && typeof item === 'object' && typeof (item as { note?: unknown }).note === 'string') {
-          return (item as { note: string }).note;
-        }
-        return '';
-      })
-      .filter(Boolean);
-    return parts.length > 0 ? parts.join('\n\n').slice(0, 12_000) : undefined;
-  }
-  return undefined;
-}
-
-function resolveArtifactTotalSize(
-  files: Array<{ url?: string; size?: number }> | undefined,
-  platform: NodeJS.Platform,
-  arch: string,
-): number | undefined {
-  if (!Array.isArray(files) || files.length === 0) return undefined;
-  const preferredExt = platform === 'darwin' ? '.zip' : platform === 'win32' ? '.exe' : '.appimage';
-  const normalizedArch = arch.toLowerCase();
-  const matching = files.filter(
-    (entry) => typeof entry?.url === 'string' && entry.url.toLowerCase().endsWith(preferredExt),
-  );
-  const archMatch = matching.find((entry) => entry.url!.toLowerCase().includes(normalizedArch));
-  const picked = archMatch ?? matching[0] ?? files[0];
-  return typeof picked?.size === 'number' && Number.isFinite(picked.size) && picked.size > 0 ? picked.size : undefined;
-}
-
-async function fetchAggregatedReleaseNotes(options: {
-  mirrorUrl?: string;
-  currentVersion: string;
-  targetVersion: string;
-  locale?: string;
-  fetchImpl?: typeof fetch;
-  allowLoopbackHttp?: boolean;
-}): Promise<string | undefined> {
-  if (!options.mirrorUrl || !options.fetchImpl) return undefined;
-  const validated = validateCustomUpdateFeedUrl(options.mirrorUrl, {
-    allowLoopbackHttp: options.allowLoopbackHttp,
-  });
-  if (!validated.ok) return undefined;
-  try {
-    const res = await options.fetchImpl(`${validated.url}/releases-notes.json`, {
-      headers: { accept: 'application/json', 'user-agent': `TideHand/${options.currentVersion}` },
-      signal: AbortSignal.timeout(4_000),
-    });
-    if (!res.ok) return undefined;
-    const entries = parseReleasesNotesDocument(await res.json());
-    if (entries.length === 0) return undefined;
-    return aggregateReleaseNotesSince(entries, options.currentVersion, options.targetVersion, options.locale);
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -348,6 +326,9 @@ export async function createElectronUpdaterBackend(
   if (!adapter) return null;
 
   // Enforce explicit orchestration: never auto-download or auto-install on quit behind our back.
+  if (!options.loadUpdater) {
+    applyElectronUpdaterIdleTimeoutPatch();
+  }
   adapter.autoDownload = false;
   adapter.autoInstallOnAppQuit = false;
   adapter.allowDowngrade = false;
@@ -357,13 +338,26 @@ export async function createElectronUpdaterBackend(
   const runtimeEnv = options.env ?? process.env;
   const cacheDir = options.cacheDir ?? resolveElectronUpdaterCacheDir({ platform: effectivePlatform, env: runtimeEnv });
   const fetchImpl = options.fetchImpl ?? fetch;
+  const transferFetch = resolveResumableTransferFetch(options.fetchImpl);
   let activeToken: ElectronUpdaterCancellationToken | undefined;
+  let activeResumableAbort: AbortController | undefined;
   let activeProvider: 'mirror' | 'github' | 'custom' = 'github';
   let lastCheckedCurrentVersion = '0.0.0';
   let generation = 0;
   let artifactGeneration: number | undefined;
   let checkedChannel: UpdateChannel | undefined;
   let nativeOperation: Promise<unknown> | undefined;
+  let lastArtifactSpec:
+    | {
+        version: string;
+        channel: UpdateChannel;
+        fileName: string;
+        sha512: string;
+        size?: number;
+        isAdminRightsRequired?: boolean;
+        sources: ResumableUpdateSource[];
+      }
+    | undefined;
 
   // Electron shares its check promise and emits progress without a request ID.
   // Let cancelled native work settle before configuring another channel.
@@ -525,6 +519,27 @@ export async function createElectronUpdaterBackend(
     return 'github';
   }
 
+  function inspectPausedDownload(): UpdatePausedSnapshot | null {
+    const spec = lastArtifactSpec;
+    if (!spec) return null;
+    const inspected = inspectResumableUpdateArtifact(cacheDir, {
+      version: spec.version,
+      channel: spec.channel,
+      fileName: spec.fileName,
+      expectedSha512: spec.sha512,
+      expectedSize: spec.size,
+    });
+    if (!inspected.exists) return null;
+    return {
+      transferredBytes: inspected.downloadedBytes,
+      totalBytes: inspected.totalBytes,
+      percent: inspected.percent,
+      pausedByUser: inspected.pausedByUser,
+      pausedReason: inspected.pausedReason,
+      source: inspected.activeSource,
+    };
+  }
+
   return {
     nativeInstallSupported: true,
 
@@ -602,7 +617,8 @@ export async function createElectronUpdaterBackend(
       });
       if (request !== generation) throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
       checkedChannel = config.channel;
-      const totalSize = resolveArtifactTotalSize(outcome.updateInfo.files, effectivePlatform, effectiveArch);
+      const targetFile = resolveTargetArtifactFile(outcome.updateInfo.files, effectivePlatform, effectiveArch);
+      const totalSize = targetFile?.size;
       lastRelease = {
         version: nextVersion,
         releaseUrl,
@@ -610,10 +626,70 @@ export async function createElectronUpdaterBackend(
         notes: aggregatedNotes ?? normalizeReleaseNotes(outcome.updateInfo.releaseNotes),
         ...(totalSize !== undefined ? { totalSize } : {}),
       };
+      let pausedState: UpdatePausedSnapshot | undefined;
+      if (targetFile?.sha512) {
+        const sources: ResumableUpdateSource[] = [];
+        if (config.sourceMode === 'custom' && config.customFeedUrl) {
+          const validated = validateCustomUpdateFeedUrl(config.customFeedUrl, {
+            allowLoopbackHttp: options.allowLoopbackHttp,
+          });
+          if (validated.ok) {
+            sources.push({ source: 'custom', url: `${validated.url}/${encodeURIComponent(targetFile.fileName)}` });
+          }
+        } else {
+          if (config.officialMirrorUrl) {
+            const validated = validateCustomUpdateFeedUrl(config.officialMirrorUrl, {
+              allowLoopbackHttp: options.allowLoopbackHttp,
+            });
+            if (validated.ok) {
+              sources.push({ source: 'mirror', url: `${validated.url}/${encodeURIComponent(targetFile.fileName)}` });
+            }
+          }
+          sources.push({
+            source: 'github',
+            url: `https://github.com/${owner}/${repo}/releases/download/v${encodeURIComponent(nextVersion)}/${encodeURIComponent(targetFile.fileName)}`,
+          });
+        }
+        lastArtifactSpec = {
+          version: nextVersion,
+          channel: config.channel,
+          fileName: targetFile.fileName,
+          sha512: targetFile.sha512,
+          ...(targetFile.size !== undefined ? { size: targetFile.size } : {}),
+          ...(targetFile.isAdminRightsRequired ? { isAdminRightsRequired: true } : {}),
+          sources,
+        };
+        pruneStaleResumeStaging(cacheDir, {
+          keepFileName: targetFile.fileName,
+          keepVersion: nextVersion,
+          keepChannel: config.channel,
+          keepSha512: targetFile.sha512,
+        });
+        const inspected = inspectResumableUpdateArtifact(cacheDir, {
+          version: nextVersion,
+          channel: config.channel,
+          fileName: targetFile.fileName,
+          expectedSha512: targetFile.sha512,
+          expectedSize: targetFile.size,
+        });
+        if (inspected.exists) {
+          pausedState = {
+            transferredBytes: inspected.downloadedBytes,
+            totalBytes: inspected.totalBytes,
+            percent: inspected.percent,
+            pausedByUser: inspected.pausedByUser,
+            pausedReason: inspected.pausedReason,
+            source: inspected.activeSource,
+          };
+        }
+      } else {
+        lastArtifactSpec = undefined;
+      }
       return {
         available: true,
         downloaded: false,
         release: lastRelease,
+        ...(pausedState ? { pausedState } : {}),
       };
     },
 
@@ -653,6 +729,56 @@ export async function createElectronUpdaterBackend(
           ...(incremental ? { incremental: true } : {}),
         });
       };
+      const runResumableAndHandoff = async (): Promise<unknown> => {
+        const spec = lastArtifactSpec;
+        if (!spec || spec.sources.length === 0) {
+          throw new HostError('UPDATE_DOWNLOAD_FAILED');
+        }
+        const abort = new AbortController();
+        activeResumableAbort = abort;
+        try {
+          await downloadResumableUpdateArtifact({
+            cacheDir,
+            target: {
+              version: spec.version,
+              channel: spec.channel,
+              fileName: spec.fileName,
+              expectedSha512: spec.sha512,
+              expectedSize: spec.size,
+              isAdminRightsRequired: spec.isAdminRightsRequired,
+            },
+            sources: spec.sources,
+            userAgent: `TideHand/${lastCheckedCurrentVersion}`,
+            signal: abort.signal,
+            allowLoopbackHttp: options.allowLoopbackHttp,
+            fetchImpl: transferFetch,
+            onProgress: (p) => {
+              if (request !== generation) return;
+              if (p.totalBytes > 0) lastTotalBytes = p.totalBytes;
+              onProgress?.({
+                percent: p.percent,
+                transferredBytes: p.transferredBytes,
+                totalBytes: p.totalBytes,
+                bytesPerSecond: p.bytesPerSecond,
+                resumedFromBytes: p.resumedFromBytes,
+                source: p.source,
+                attempt: p.attempt,
+              });
+            },
+          });
+        } finally {
+          if (activeResumableAbort === abort) activeResumableAbort = undefined;
+        }
+        if (request !== generation) throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
+        // Zero-network handoff: electron-updater validates the verified artifact in `pending/`
+        // via `update-info.json`, updates the macOS baseline, and arms Squirrel.Mac / NSIS.
+        return await runNative(() => {
+          artifactGeneration = request;
+          receiving = true;
+          return adapter!.downloadUpdate(activeToken?.cancelled ? undefined : activeToken);
+        }, request);
+      };
+
       adapter!.on('download-progress', handleProgress);
       try {
         downloadedFilePath = undefined;
@@ -660,49 +786,75 @@ export async function createElectronUpdaterBackend(
         cachedArtifactStatus = 'unknown';
         repairedDownloadOnce = false;
         let files: unknown;
-        try {
-          files = await download();
-        } catch (primaryErr) {
-          const isCancelledErr =
-            request !== generation ||
-            Boolean(activeToken?.cancelled) ||
-            (primaryErr instanceof Error &&
-              (primaryErr.name === 'CancellationError' || primaryErr.message.toLowerCase().includes('cancelled')));
-          if (!isCancelledErr && activeProvider === 'mirror' && config.sourceMode === 'official') {
-            // One-shot download failover from mirror to GitHub Releases.
-            attempt += 1;
-            normalizer.reset();
-            onProgress?.({ percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0, attempt });
-            if (request !== generation) throw primaryErr;
-            checkedChannel = undefined;
-            activeProvider = configureFeed(config, true);
-            const recheck = await runNative(() => adapter!.checkForUpdates(), request);
-            const recheckVersion = recheck?.updateInfo?.version?.trim().replace(/^v/i, '') ?? '';
-            if (
-              recheck?.isUpdateAvailable === false ||
-              !isDesktopReleaseTagForChannel(recheckVersion, config.channel) ||
-              compareSemver(recheckVersion, lastCheckedCurrentVersion) <= 0
-            ) {
-              throw primaryErr;
-            }
-            if (request !== generation) {
-              throw primaryErr;
-            }
-            const { owner, repo } = splitGithubRepo(config.githubRepo);
-            const fallbackSize = resolveArtifactTotalSize(recheck?.updateInfo?.files, effectivePlatform, effectiveArch);
-            lastRelease = {
-              version: recheckVersion,
-              releaseUrl: `https://github.com/${owner}/${repo}/releases/tag/v${recheckVersion}`,
-              publishedAt: recheck?.updateInfo?.releaseDate ?? lastRelease?.publishedAt,
-              notes: lastRelease?.notes ?? normalizeReleaseNotes(recheck?.updateInfo?.releaseNotes),
-              ...(fallbackSize !== undefined ? { totalSize: fallbackSize } : {}),
-            };
-            lastTotalBytes = fallbackSize ?? 0;
-            checkedChannel = config.channel;
-            activeToken = recheck?.cancellationToken;
+        const canUseResumable = Boolean(lastArtifactSpec?.sha512 && lastArtifactSpec.sources.length > 0);
+        const existingPartial =
+          canUseResumable && lastArtifactSpec
+            ? inspectResumableUpdateArtifact(cacheDir, {
+                version: lastArtifactSpec.version,
+                channel: lastArtifactSpec.channel,
+                fileName: lastArtifactSpec.fileName,
+                expectedSha512: lastArtifactSpec.sha512,
+                expectedSize: lastArtifactSpec.size,
+              }).exists
+            : false;
+        const preferResumableDirect =
+          canUseResumable &&
+          (existingPartial || !hasLocalDifferentialBaseline(cacheDir, effectivePlatform, runtimeEnv));
+
+        if (preferResumableDirect) {
+          files = await runResumableAndHandoff();
+        } else {
+          try {
             files = await download();
-          } else {
-            throw primaryErr;
+          } catch (primaryErr) {
+            const isCancelledErr =
+              request !== generation ||
+              Boolean(activeToken?.cancelled) ||
+              (primaryErr instanceof Error &&
+                (primaryErr.name === 'CancellationError' || primaryErr.message.toLowerCase().includes('cancelled')));
+            if (!isCancelledErr && canUseResumable) {
+              // Differential download interrupted/failed: switch cleanly to breakpoint-resumable full download.
+              files = await runResumableAndHandoff();
+            } else if (!isCancelledErr && activeProvider === 'mirror' && config.sourceMode === 'official') {
+              // One-shot download failover from mirror to GitHub Releases when manifest lacked sha512 metadata.
+              attempt += 1;
+              normalizer.reset();
+              onProgress?.({ percent: 0, transferredBytes: 0, totalBytes: 0, bytesPerSecond: 0, attempt });
+              if (request !== generation) throw primaryErr;
+              checkedChannel = undefined;
+              activeProvider = configureFeed(config, true);
+              const recheck = await runNative(() => adapter!.checkForUpdates(), request);
+              const recheckVersion = recheck?.updateInfo?.version?.trim().replace(/^v/i, '') ?? '';
+              if (
+                recheck?.isUpdateAvailable === false ||
+                !isDesktopReleaseTagForChannel(recheckVersion, config.channel) ||
+                compareSemver(recheckVersion, lastCheckedCurrentVersion) <= 0
+              ) {
+                throw primaryErr;
+              }
+              if (request !== generation) {
+                throw primaryErr;
+              }
+              const { owner, repo } = splitGithubRepo(config.githubRepo);
+              const fallbackSize = resolveArtifactTotalSize(
+                recheck?.updateInfo?.files,
+                effectivePlatform,
+                effectiveArch,
+              );
+              lastRelease = {
+                version: recheckVersion,
+                releaseUrl: `https://github.com/${owner}/${repo}/releases/tag/v${recheckVersion}`,
+                publishedAt: recheck?.updateInfo?.releaseDate ?? lastRelease?.publishedAt,
+                notes: lastRelease?.notes ?? normalizeReleaseNotes(recheck?.updateInfo?.releaseNotes),
+                ...(fallbackSize !== undefined ? { totalSize: fallbackSize } : {}),
+              };
+              lastTotalBytes = fallbackSize ?? 0;
+              checkedChannel = config.channel;
+              activeToken = recheck?.cancellationToken;
+              files = await download();
+            } else {
+              throw primaryErr;
+            }
           }
         }
         if (request !== generation) throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
@@ -733,11 +885,43 @@ export async function createElectronUpdaterBackend(
       }
     },
 
-    cancelDownload(invalidateCandidate = false) {
+    inspectPausedDownload,
+
+    pauseDownload() {
+      if (activeResumableAbort) {
+        activeResumableAbort.abort();
+        activeResumableAbort = undefined;
+      } else {
+        try {
+          activeToken?.cancel();
+        } catch {
+          // Ignore cancellation errors.
+        }
+      }
+      if (lastArtifactSpec) {
+        markResumableUpdatePaused(cacheDir, lastArtifactSpec.fileName, 'user');
+      }
+      return inspectPausedDownload();
+    },
+
+    cancelDownload(invalidateCandidate = false, clearPartial = false) {
       generation++;
+      if (activeResumableAbort) {
+        activeResumableAbort.abort();
+        activeResumableAbort = undefined;
+      }
+      if (invalidateCandidate || clearPartial) {
+        if (lastArtifactSpec) {
+          pruneStaleResumeStaging(cacheDir, {
+            keepFileName: '__none__',
+            keepVersion: '__none__',
+          });
+        }
+      }
       if (invalidateCandidate) {
         checkedChannel = undefined;
         lastRelease = undefined;
+        lastArtifactSpec = undefined;
       }
       try {
         activeToken?.cancel();
@@ -786,118 +970,6 @@ export async function createElectronUpdaterBackend(
         return repairCachedDownloadOnce().then(invokeInstall);
       }
       invokeInstall();
-    },
-  };
-}
-
-const DESKTOP_SEMVER_TAG_RE = /^v?(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?$/;
-
-/**
- * Matches desktop GitHub release tags accepted by `electron-updater@6.8.11` `GitHubProvider`:
- * skips non-desktop tags (such as `mobile-v*`) and, on the `beta` channel, accepts only
- * clean stable releases (`vX.Y.Z`) and `-beta.*` prereleases.
- */
-export function isDesktopReleaseTagForChannel(tag: string, channel: UpdateChannel): boolean {
-  const match = DESKTOP_SEMVER_TAG_RE.exec(tag.trim());
-  if (!match) return false;
-  const prerelease = match[2];
-  if (!prerelease) return true;
-  if (channel !== 'beta') return false;
-  return prerelease.split('.')[0] === 'beta';
-}
-
-/**
- * Lightweight read-only release checker used in unpackaged development builds or unsupported
- * Linux package formats. Strictly respects `sourceMode === 'disabled'` (zero network calls)
- * and `sourceMode === 'custom'` (queries `<customFeedUrl>/policy.json`, never GitHub).
- */
-export function createReadonlyReleaseBackend(
-  options: { fetchImpl?: typeof fetch; allowLoopbackHttp?: boolean } = {},
-): UpdateBackend {
-  const fetchImpl = options.fetchImpl ?? fetch;
-
-  return {
-    nativeInstallSupported: false,
-
-    async check(config, currentVersion) {
-      if (config.sourceMode === 'disabled') {
-        return { available: false };
-      }
-
-      if (config.sourceMode === 'custom') {
-        const validated = validateCustomUpdateFeedUrl(config.customFeedUrl ?? '', {
-          allowLoopbackHttp: options.allowLoopbackHttp,
-        });
-        if (!validated.ok) {
-          throw new HostError('UPDATE_INVALID_CUSTOM_URL', { reason: validated.code });
-        }
-        const res = await fetchImpl(`${validated.url}/policy.json`, {
-          headers: { accept: 'application/json', 'user-agent': `TideHand/${currentVersion}` },
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (res.status === 404) return { available: false };
-        if (!res.ok) throw new Error(`UPDATE_HTTP_${res.status}`);
-        const data = (await res.json()) as {
-          surfaces?: { desktop?: { latestVersion?: string; releaseUrl?: string; notes?: string } };
-        };
-        const latest = data.surfaces?.desktop?.latestVersion?.trim();
-        if (!latest || compareSemver(latest, currentVersion) <= 0) return { available: false };
-        return {
-          available: true,
-          downloaded: false,
-          release: {
-            version: latest.replace(/^v/i, ''),
-            releaseUrl: data.surfaces?.desktop?.releaseUrl ?? validated.url,
-            notes: data.surfaces?.desktop?.notes,
-          },
-        };
-      }
-
-      const endpoint =
-        config.channel === 'beta'
-          ? `https://api.github.com/repos/${config.githubRepo}/releases?per_page=10`
-          : `https://api.github.com/repos/${config.githubRepo}/releases/latest`;
-      const res = await fetchImpl(endpoint, {
-        headers: {
-          accept: 'application/vnd.github+json',
-          'user-agent': `TideHand/${currentVersion}`,
-        },
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (res.status === 404) return { available: false };
-      if (!res.ok) throw new Error(`UPDATE_HTTP_${res.status}`);
-      const data = await res.json();
-      const candidate = Array.isArray(data)
-        ? (data as Array<Record<string, unknown>>).find(
-            (item) =>
-              item &&
-              item.draft !== true &&
-              typeof item.tag_name === 'string' &&
-              isDesktopReleaseTagForChannel(item.tag_name, config.channel),
-          )
-        : (data as Record<string, unknown>);
-      const tag = typeof candidate?.tag_name === 'string' ? candidate.tag_name.trim() : '';
-      if (!tag || !isDesktopReleaseTagForChannel(tag, config.channel) || compareSemver(tag, currentVersion) <= 0) {
-        return { available: false };
-      }
-      const htmlUrl =
-        typeof candidate?.html_url === 'string' && candidate.html_url.startsWith('https://')
-          ? candidate.html_url
-          : `https://github.com/${config.githubRepo}/releases`;
-      return {
-        available: true,
-        downloaded: false,
-        release: {
-          version: tag.replace(/^v/i, ''),
-          releaseUrl: htmlUrl,
-          publishedAt: typeof candidate?.published_at === 'string' ? candidate.published_at : undefined,
-          notes: typeof candidate?.body === 'string' ? candidate.body.slice(0, 2_000) : undefined,
-        },
-      };
-    },
-
-    quitAndInstall() {
-      throw new HostError('UPDATE_INSTALL_UNAVAILABLE');
     },
   };
 }

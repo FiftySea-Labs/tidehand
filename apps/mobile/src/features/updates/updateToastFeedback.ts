@@ -13,8 +13,22 @@ export interface MobileUpdatesInlineMessage {
   testID: string;
 }
 
+export function formatMobileUpdateBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatMobileUpdateSpeed(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '';
+  if (bytesPerSecond < 1024) return `${Math.round(bytesPerSecond)} B/s`;
+  if (bytesPerSecond < 1024 * 1024) return `${Math.max(1, Math.round(bytesPerSecond / 1024))} KB/s`;
+  return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
 /**
- * Formats stage-aware action copy while an in-app Android APK install is active.
+ * Formats stage-aware action copy while an in-app Android APK install is active or paused.
  */
 export function formatApkInstallStageLabel(
   language: MobileLanguage,
@@ -29,6 +43,12 @@ export function formatApkInstallStageLabel(
   if (snapshot.apkInstallStage === 'verifying') {
     return translateMobile(language, 'updateVerifyingApk');
   }
+  if (snapshot.apkInstallStage === 'ready_to_install') {
+    return translateMobile(language, 'updateApkInstallNow');
+  }
+  if (snapshot.apkInstallStage === 'paused') {
+    return translateMobile(language, 'updateApkResumeAction');
+  }
   if (snapshot.apkDownloadProgress !== null) {
     return translateMobile(language, 'updateDownloadingApk', {
       progress: snapshot.apkDownloadProgress,
@@ -39,18 +59,28 @@ export function formatApkInstallStageLabel(
 
 /**
  * Maps an update-apply failure code to user-facing guidance without collapsing
- * permission, installer, browser-launch, or OTA reload failures into checksum copy.
+ * permission, storage, installer, browser-launch, or OTA reload failures into checksum copy.
  */
 export function resolveApplyErrorFeedback(
   language: MobileLanguage,
   code: string | null | undefined,
 ): MobileUpdateFeedbackDescriptor | null {
-  if (!code || code === 'INSTALL_IN_PROGRESS') return null;
+  if (!code || code === 'INSTALL_IN_PROGRESS' || code === 'APK_DOWNLOAD_PAUSED') return null;
   switch (code) {
     case 'INSTALL_PERMISSION_DENIED':
       return {
         tone: 'warning',
         message: translateMobile(language, 'updateApkPermissionRequired'),
+      };
+    case 'APK_DISK_FULL':
+      return {
+        tone: 'warning',
+        message: translateMobile(language, 'updateApkDiskFull'),
+      };
+    case 'APK_DOWNLOAD_INTERRUPTED':
+      return {
+        tone: 'warning',
+        message: translateMobile(language, 'updateApkPaused'),
       };
     case 'APK_CHECKSUM_MISMATCH':
     case 'APK_VERIFY_FAILED':
@@ -84,9 +114,68 @@ export function resolveUpdatesInlineMessage(
   snapshot: Pick<
     MobileUpdateSnapshot,
     'checking' | 'installingApk' | 'lastCheckOutcome' | 'lastApplyErrorCode' | 'pendingUpdate'
-  >,
+  > &
+    Partial<
+      Pick<
+        MobileUpdateSnapshot,
+        | 'apkInstallStage'
+        | 'apkDownloadedBytes'
+        | 'apkTotalBytes'
+        | 'apkResumedFromBytes'
+        | 'apkActiveSource'
+        | 'apkPauseReason'
+      >
+    >,
 ): MobileUpdatesInlineMessage | null {
-  if (snapshot.checking || snapshot.installingApk) return null;
+  if (snapshot.checking) return null;
+
+  if (snapshot.installingApk && snapshot.apkInstallStage === 'downloading') {
+    const resumedBytes = snapshot.apkResumedFromBytes ?? 0;
+    if (snapshot.apkActiveSource === 'fallback' && resumedBytes > 0) {
+      return {
+        text: translateMobile(language, 'updateApkFailoverHint'),
+        tone: 'muted',
+        testID: 'settings.updates.apkFailoverHint',
+      };
+    }
+    if (resumedBytes > 0) {
+      return {
+        text: translateMobile(language, 'updateApkResumedHint', {
+          bytes: formatMobileUpdateBytes(resumedBytes),
+        }),
+        tone: 'success',
+        testID: 'settings.updates.apkResumedHint',
+      };
+    }
+    return null;
+  }
+
+  if (snapshot.apkInstallStage === 'paused') {
+    if (snapshot.apkPauseReason === 'disk_full') {
+      return {
+        text: translateMobile(language, 'updateApkDiskFull'),
+        tone: 'warning',
+        testID: 'settings.updates.apkDiskFull',
+      };
+    }
+    const downloadedLabel = formatMobileUpdateBytes(snapshot.apkDownloadedBytes ?? 0);
+    if (snapshot.apkPauseReason === 'network') {
+      return {
+        text: translateMobile(language, 'updateApkPausedNoticeNetwork', { downloaded: downloadedLabel }),
+        tone: 'warning',
+        testID: 'settings.updates.apkPausedNetwork',
+      };
+    }
+    const totalLabel = snapshot.apkTotalBytes ? formatMobileUpdateBytes(snapshot.apkTotalBytes) : downloadedLabel;
+    return {
+      text: translateMobile(language, 'updateApkPausedNoticeUser', {
+        downloaded: downloadedLabel,
+        total: totalLabel,
+      }),
+      tone: 'muted',
+      testID: 'settings.updates.apkPausedUser',
+    };
+  }
 
   const applyFeedback = resolveApplyErrorFeedback(language, snapshot.lastApplyErrorCode);
   if (applyFeedback) {
@@ -145,7 +234,7 @@ export function showManualUpdateCheckToast(language: MobileLanguage, snapshot: M
  */
 export function showApplyUpdateFeedbackToast(language: MobileLanguage, result: MobileApplyUpdateResult): void {
   if (!result.applied) {
-    if (result.blockedByGuard) return;
+    if (result.blockedByGuard || result.paused) return;
     const feedback = resolveApplyErrorFeedback(language, result.code);
     if (!feedback) return;
     if (feedback.tone === 'warning') {
