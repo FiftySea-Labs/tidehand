@@ -191,6 +191,14 @@ export function createGroupChatTranscriptModel(options: GroupChatTranscriptModel
   const groupVirtualizer = createChatVirtualizer<HTMLElement, HTMLDivElement>({
     count: () => unifiedTranscript().length,
     getScrollElement: () => options.getScrollElement() ?? null,
+    sessionKey: () => {
+      const sid = options.selectedSessionId();
+      return sid ? `${options.groupChatId()}:${sid}` : `${options.groupChatId()}:`;
+    },
+    initialTargetIndex: () => {
+      const unreadId = options.unreadDividerMessageId();
+      return unreadId ? unifiedIndexById().get(unreadId) : undefined;
+    },
     estimateSize: (index) => {
       const entry = unifiedTranscript()[index];
       if (!entry) return 120;

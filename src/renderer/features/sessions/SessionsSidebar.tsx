@@ -455,8 +455,8 @@ export function SessionsSidebar(props: SessionsSidebarProps) {
         const runs = await invoke<Run[]>(
           'runs.list',
           item.kind === 'bot'
-            ? { botId: item.entityId, sessionId: item.sessionId }
-            : { groupChatId: item.entityId, groupSessionId: item.sessionId },
+            ? { botId: item.entityId, sessionId: item.sessionId, limit: 20, projection: 'summary' }
+            : { groupChatId: item.entityId, groupSessionId: item.sessionId, limit: 20, projection: 'summary' },
         );
         runId = runs.find((run) => {
           if (!['running', 'preparing', 'dispatching', 'waiting_input', 'waiting_approval'].includes(run.status))

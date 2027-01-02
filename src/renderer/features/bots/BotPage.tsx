@@ -76,9 +76,21 @@ export function BotPage(props: BotPageProps) {
     () => props.bot.id,
     () => props.sessionId,
   );
+  const split = useBotSplitPane({
+    botId: () => props.bot.id,
+    selectedSessionId: selected,
+    sessions: () => sessions.data() ?? [],
+    isPanelOpen: () => props.panel.open,
+    togglePanel: () => props.panel.toggle(),
+  });
   const runs = createHostQuery<Run[]>(
     'runs.list',
-    () => ({ botId: props.bot.id, limit: 30, projection: 'chat' }),
+    () => ({
+      botId: props.bot.id,
+      ...(selected() && !split.splitActive() ? { activeSessionId: selected() } : {}),
+      limit: 30,
+      projection: 'chat',
+    }),
     true,
     {
       // Ephemeral local/remote run stream overlays deliver incremental text/reasoning deltas directly;
@@ -196,14 +208,6 @@ export function BotPage(props: BotPageProps) {
   scrollController.setVirtualOffsetResolver((msgId) => {
     const idx = virtualHandle?.resolveIndex(msgId) ?? -1;
     return idx >= 0 ? virtualHandle?.getItemStart(idx) : undefined;
-  });
-
-  const split = useBotSplitPane({
-    botId: () => props.bot.id,
-    selectedSessionId: selected,
-    sessions: () => sessions.data() ?? [],
-    isPanelOpen: () => props.panel.open,
-    togglePanel: () => props.panel.toggle(),
   });
 
   const commands = useBotConversationCommands({

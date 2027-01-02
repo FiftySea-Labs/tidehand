@@ -13,6 +13,7 @@ import {
 import { OWNER_PRINCIPAL_ID, type PrincipalAclPolicy } from '../remote/acl/types';
 import type { Runtime } from '../runtime/runs';
 import { listScheduleOccurrencesByScheduleId, listScheduleTrialRuns } from '../storage/indexed-queries';
+import { queryRunMetaByIds } from '../storage/run-meta';
 import { formatNominalLocal } from './calendar';
 
 export type ScheduleOccurrenceTrigger = 'schedule' | 'schedule_trial';
@@ -142,10 +143,13 @@ export function isScheduleRuleVisibleToPrincipal(
  * - Linked runs pass `resolveRunAccess`; when an old `runs` row has been pruned,
  *   BOT rules with `chat_isolated` fail closed unless `occ.principalId === policy.id`.
  */
+const TERMINAL_OCCURRENCE_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted', 'partial']);
+
 export function isOccurrenceVisibleToPrincipal(
   store: Store,
   policy: PrincipalAclPolicy | undefined,
   occ: Partial<ScheduleOccurrence>,
+  preloadedRun?: Run,
 ): boolean {
   if (!policy || isOwnerPolicy(policy)) return true;
   if (typeof occ.principalId === 'string' && occ.principalId && occ.principalId !== OWNER_PRINCIPAL_ID) {
@@ -159,7 +163,7 @@ export function isOccurrenceVisibleToPrincipal(
     return false;
   }
   if (typeof occ.runId === 'string' && occ.runId) {
-    const linkedRun = store.get<Run>(STORE_TABLES.runs, occ.runId);
+    const linkedRun = preloadedRun ?? queryRunMetaByIds(store, [occ.runId]).get(occ.runId);
     if (linkedRun) {
       if (linkedRun.request?.trigger === 'schedule_trial') {
         const runPrincipal = resolveRunPrincipalId(linkedRun);
@@ -183,11 +187,19 @@ export function isOccurrenceVisibleToPrincipal(
   return true;
 }
 
-function readRunById(store: Store, runtime: Pick<Runtime, 'runs'> | undefined, runId: string): Run | undefined {
-  if (runtime?.runs && typeof runtime.runs.get === 'function') {
-    return runtime.runs.get(runId);
+function resolveOccurrenceRun(
+  runId: string,
+  runMetaById: ReadonlyMap<string, Run>,
+  runtime: Pick<Runtime, 'runs'> | undefined,
+): Run | undefined {
+  const meta = runMetaById.get(runId);
+  if (meta && TERMINAL_OCCURRENCE_RUN_STATUSES.has(meta.status)) {
+    return meta;
   }
-  return store.get<Run>(STORE_TABLES.runs, runId);
+  if (runtime?.runs && typeof runtime.runs.get === 'function') {
+    return runtime.runs.get(runId) ?? meta;
+  }
+  return meta;
 }
 
 /**
@@ -259,12 +271,22 @@ export function listUnifiedScheduleOccurrences(
     }
   }
 
+  const trialRuns = listScheduleTrialRuns(store, targetScheduleId);
+  const allLinkedRunIds: string[] = [];
+  for (const item of persisted) {
+    if (typeof item.runId === 'string' && item.runId) allLinkedRunIds.push(item.runId);
+  }
+  for (const tr of trialRuns) {
+    if (tr?.id) allLinkedRunIds.push(tr.id);
+  }
+  const runMetaById = queryRunMetaByIds(store, allLinkedRunIds);
+
   for (const item of persisted) {
     if (typeof item.runId === 'string' && item.runId) {
       seenRunIds.add(item.runId);
     }
-    if (!isOccurrenceVisibleToPrincipal(store, principalPolicy, item)) continue;
-    const run = item.runId ? readRunById(store, runtime, item.runId) : undefined;
+    const run = item.runId ? resolveOccurrenceRun(item.runId, runMetaById, runtime) : undefined;
+    if (!isOccurrenceVisibleToPrincipal(store, principalPolicy, item, run)) continue;
     const channelDeliveries = item.runId ? deliveriesByRun.get(item.runId) : undefined;
     merged.push({
       ...item,
@@ -276,14 +298,14 @@ export function listUnifiedScheduleOccurrences(
 
   // Synthesize virtual manual occurrences for legacy `schedule_trial` runs that
   // do not yet have a corresponding row in `schedule_occurrences`.
-  for (const storedRun of listScheduleTrialRuns(store, targetScheduleId)) {
+  for (const storedRun of trialRuns) {
     if (storedRun?.request?.trigger !== 'schedule_trial') continue;
     const sid = storedRun.request.origin?.scheduleId;
     if (typeof sid !== 'string' || !sid) continue;
     if (!shouldIncludeSchedule(sid)) continue;
     if (seenRunIds.has(storedRun.id)) continue;
 
-    const liveRun = readRunById(store, runtime, storedRun.id) ?? storedRun;
+    const liveRun = resolveOccurrenceRun(storedRun.id, runMetaById, runtime) ?? storedRun;
     const principalId = resolveRunPrincipalId(liveRun);
     const createdAt =
       typeof liveRun.createdAt === 'number' && Number.isFinite(liveRun.createdAt) ? liveRun.createdAt : 0;
@@ -304,7 +326,7 @@ export function listUnifiedScheduleOccurrences(
       actualStartedAt: liveRun.startedAt,
       runStatus: liveRun.status,
     };
-    if (!isOccurrenceVisibleToPrincipal(store, principalPolicy, synthetic)) continue;
+    if (!isOccurrenceVisibleToPrincipal(store, principalPolicy, synthetic, liveRun)) continue;
     seenRunIds.add(liveRun.id);
     merged.push(synthetic);
   }

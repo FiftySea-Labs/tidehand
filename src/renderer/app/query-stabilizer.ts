@@ -167,8 +167,12 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
       'skills',
     ];
   }
-  if (action === 'conversations.page' || action === 'conversations.search') {
-    // Streaming text deltas live in `runs.list`; messages only change on send/settle/rewind.
+  if (action === 'conversations.page') {
+    // Streaming text deltas live in `runs.list`; persisted messages only change on `messages` writes
+    // (send, settle, edit, delete, rewind, compact) — never on read-cursor/pin/rename `bot_sessions` writes.
+    return ['messages'];
+  }
+  if (action === 'conversations.search') {
     return ['messages', 'bot_sessions'];
   }
   if (action === 'conversations.context') {
@@ -179,6 +183,9 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   }
   if (action.startsWith('bots.') || action.startsWith('botGroups.') || action.startsWith('sidebarPrefs.')) {
     return ['bots', 'bot_groups', 'sidebar_prefs', 'sidebar_preferences', 'bot_sessions'];
+  }
+  if (action === 'groupChats.messages.page') {
+    return ['group_messages', 'group_rounds'];
   }
   if (action.startsWith('groupChats.messages')) {
     return ['group_messages', 'group_sessions', 'group_rounds'];
@@ -216,6 +223,22 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action.startsWith('workspace.') || action.startsWith('workspaceFiles.')) {
     // Never scan the filesystem on every streaming token delta.
     return ['turn_change_sets', 'workspace_files', 'grants', 'bots'];
+  }
+  if (action === 'projects.list') {
+    // Project catalog metadata & pending automation consent counts never depend on per-turn chat messages,
+    // session read cursors, or run executions.
+    return [
+      'projects',
+      'project_automation_consents',
+      'project_file_index',
+      'project_memory_proposals',
+      'project_files',
+      'bots',
+      'group_chats',
+      'flows',
+      'schedules',
+      'workspace_watchers',
+    ];
   }
   if (action.startsWith('projects.')) {
     return [
@@ -355,6 +378,7 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
 export function inferWatchDebounceMs(action: string): number {
   if (action.startsWith('usage.')) return 1_500;
   if (action.startsWith('workspace.') || action.startsWith('workspaceFiles.')) return 400;
+  if (action.startsWith('inbox.')) return 250;
   return 100;
 }
 

@@ -52,6 +52,7 @@ import {
   queryLatestPreviewMessagesForGroupSessions,
   queryPendingAttentionRecords,
 } from '../../storage/indexed-queries';
+import { queryActiveRunMeta, queryRecentRunMetaBounded } from '../../storage/run-meta';
 import { isInternalProactiveReflectionRun } from '../bots/run-lifecycle';
 import type { Bot, Session } from '../bots/types';
 import { integer, optionalText, terminal } from '../common';
@@ -328,11 +329,13 @@ export function buildSessionsOverview(deps: SessionsOverviewDeps, input: Data): 
   const routesById = buildRouteLabelMap(store, modelNamesById);
   const workspaceDefaultSelection = defaultSelection(store, 'bot');
 
-  // Collect active and bounded recent runs via indexed queries (avoiding full-table `runs` scans).
+  // Collect active and bounded recent runs via `run_meta` (falling back to indexed queries on in-memory test stores).
   const botRunsBySession = new Map<string, Run[]>();
   const groupRunsBySession = new Map<string, Run[]>();
   const seenRunIds = new Set<string>();
-  const indexedRuns = [...queryActiveRuns(store), ...queryRecentRunsBounded(store, 200)];
+  const activeRunsList = queryActiveRunMeta(store) ?? queryActiveRuns(store);
+  const recentRunsList = queryRecentRunMetaBounded(store, 200) ?? queryRecentRunsBounded(store, 200);
+  const indexedRuns = [...activeRunsList, ...recentRunsList];
   for (const run of indexedRuns) {
     if (seenRunIds.has(run.id)) continue;
     seenRunIds.add(run.id);

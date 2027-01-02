@@ -312,6 +312,11 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   const virtualizer = createChatVirtualizer<HTMLElement, HTMLDivElement>({
     count: () => unifiedItems().length,
     getScrollElement: () => props.getScrollElement?.() ?? null,
+    sessionKey: () => (props.sessionId ? `${props.bot.id}:${props.sessionId}` : `${props.bot.id}:`),
+    initialTargetIndex: () => {
+      const unreadId = props.unreadDividerMessageId;
+      return unreadId ? itemIndexById().get(unreadId) : undefined;
+    },
     estimateSize: (index) => {
       const entry = unifiedItems()[index];
       if (!entry) return 120;
@@ -460,16 +465,12 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     return next;
   });
 
-  // Reset transient per-session jump state and reclaim stale virtualizer measurements
-  // when reusing `BotPage` across BOT or session switches.
+  // Reset transient per-session jump state when reusing `BotPage` across BOT or session switches
+  // (`createChatVirtualizer` clears stale row measurements synchronously via `sessionKey`).
   createKeyedEffect(
     () => `${props.bot.id}:${props.sessionId ?? ''}`,
     () => {
       pinJumpTarget(undefined);
-      queueMicrotask(() => {
-        const valid = new Set(unifiedItems().map((item) => item.id));
-        virtualizer.reconcileAfterReclaim(valid);
-      });
     },
   );
 

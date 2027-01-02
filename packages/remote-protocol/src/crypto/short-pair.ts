@@ -116,6 +116,20 @@ export function formatShortPairInputProgress(raw: string): string {
   return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
 }
 
+/**
+ * Formats dual-mode pairing input (8-character short code or `tidehand://pair?...` URI)
+ * cleanly for both one-shot clipboard paste and character-by-character keyboard typing.
+ * When URI scheme delimiters appear, restores any short-code-formatted `T1DE-HAND` prefix
+ * back to `tidehand` so sequential typing of `tidehand://pair?...` remains valid.
+ */
+export function formatPairCodeOrLinkInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (/[:/?=&]/.test(trimmed) || trimmed.length > 12) {
+    return raw.replace(/^(\s*)t[i1]de-?hand(?=:)/i, '$1tidehand');
+  }
+  return formatShortPairInputProgress(raw);
+}
+
 /** Returns the 1-character Crockford Base32 shard key (32 uniform shards) for index routing. */
 export function deriveShortPairShardKey(normalizedCode: string): string {
   const canonical = normalizeShortPairCode(normalizedCode);

@@ -13,6 +13,7 @@ import { readSubagentRoleSlot } from '../../models/role-routing';
 import { defaultSelection } from '../../models/settings';
 import { canAccessSession, createRemoteAclStore, getBotGrantMode, OWNER_PRINCIPAL_ID } from '../../remote/acl';
 import { queryRunsForBot } from '../../storage/indexed-queries';
+import { queryRunMetaForSession } from '../../storage/run-meta';
 import { selection as parseSelectionInput, text } from '../common';
 import {
   sanitizeSessionReadFieldsForPrincipal,
@@ -263,9 +264,10 @@ export function applySessionPlanMode(
 }
 
 function resolveLatestBotSessionErrorAt(store: Store, botId: string, sessionId: string): number {
-  const sRuns = queryRunsForBot(store, botId).filter(
-    (r) => r.request.target.sessionId === sessionId && !isInternalProactiveReflectionRun(r) && !isSupersededSteerRun(r),
-  );
+  const fastSessionRuns = queryRunMetaForSession(store, sessionId, { botId });
+  const candidates =
+    fastSessionRuns ?? queryRunsForBot(store, botId).filter((r) => r.request.target.sessionId === sessionId);
+  const sRuns = candidates.filter((r) => !isInternalProactiveReflectionRun(r) && !isSupersededSteerRun(r));
   if (sRuns.length === 0) return 0;
   sRuns.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
   const latestRun = sRuns[0];

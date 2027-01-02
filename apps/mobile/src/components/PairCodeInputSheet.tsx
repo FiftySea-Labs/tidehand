@@ -3,7 +3,7 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import {
-  formatShortPairInputProgress,
+  formatPairCodeOrLinkInput,
   normalizeShortPairCode,
   parsePairUri,
   parseRelayConnectionInput,
@@ -118,12 +118,7 @@ export function PairCodeInputSheet({
 
   function handleChangeText(text: string) {
     setLocalError(null);
-    const nextTrimmed = text.trim();
-    if (/^tidehand:\/\//i.test(nextTrimmed) || nextTrimmed.length > 12) {
-      setRawInput(text);
-      return;
-    }
-    setRawInput(formatShortPairInputProgress(text));
+    setRawInput(formatPairCodeOrLinkInput(text));
   }
 
   async function handlePasteClipboard() {

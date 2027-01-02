@@ -11,6 +11,7 @@ import { classifyPendingMigrations } from './migration-backup-policy';
 import { migrateTaskToFlow } from './migrate-task-to-flow';
 import { createProjectFileFtsIndex } from './project-fts';
 import { pruneWorkspaceRetention, type RetentionPruneOptions, type RetentionPruneResult } from './retention-pruner';
+import { createRunMetaSyncController, RUN_META_MIGRATION_SQL, type RunMetaSyncController } from './run-meta';
 import { clearStatementCache, prepareCached } from './statement-cache';
 import { startWalCheckpointer, WAL_AUTOCHECKPOINT_BACKSTOP } from './wal-checkpointer';
 import { HostError, type Item, type RunEvent, type Store } from '../../shared/host';
@@ -21,6 +22,7 @@ export interface WorkspaceStore extends Store {
   append(event: RunEvent): void;
   pruneRetention?(options?: RetentionPruneOptions): RetentionPruneResult;
   flushFtsPending?(): number;
+  getWriteEpoch?(): number;
   getDbStats?(): WorkspaceDbStats;
   close(): void;
 }
@@ -672,6 +674,8 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   CREATE INDEX IF NOT EXISTS idx_records_memories_bot
     ON records(json_extract(body, '$.botId'))
     WHERE scope = 'memories';`,
+  // Migration 27: Additive `WITHOUT ROWID` materialized run metadata summary table (`run_meta`).
+  RUN_META_MIGRATION_SQL,
 ];
 
 export const CURRENT_SCHEMA_VERSION = migrations.length;
@@ -683,6 +687,7 @@ export function openWorkspace(
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const path = join(root, 'workspace.sqlite');
   const db = new DatabaseSync(path);
+  let runMeta: RunMetaSyncController;
   try {
     chmodSync(path, 0o600);
     db.exec('PRAGMA busy_timeout=5000;');
@@ -718,6 +723,7 @@ export function openWorkspace(
         throw error;
       }
     }
+    runMeta = createRunMetaSyncController(db);
   } catch (error) {
     db.close();
     throw error;
@@ -725,6 +731,7 @@ export function openWorkspace(
 
   const ftsIndexer = startAsyncFtsIndexer(path);
   const walCheckpointer = startWalCheckpointer(path);
+  let writeEpoch = 1;
 
   const read = db.prepare('SELECT body FROM records WHERE scope=? AND id=?');
   const list = db.prepare('SELECT body FROM records WHERE scope=? ORDER BY id');
@@ -985,6 +992,8 @@ export function openWorkspace(
     },
     put<T extends Item>(scope: string, item: T): T {
       put.run(scope, item.id, JSON.stringify(item));
+      if (scope === 'runs') runMeta.upsert(item);
+      writeEpoch += 1;
       if (transactionDepth === 0) walCheckpointer.notifyCommit();
       if (FTS_INDEXED_SCOPES.has(scope)) ftsIndexer.notifyWrite();
       changed(scope === 'attention_requests', scope);
@@ -992,6 +1001,8 @@ export function openWorkspace(
     },
     putWithScope<T extends Item>(scope: string, item: T, emitScope?: string): T {
       put.run(scope, item.id, JSON.stringify(item));
+      if (scope === 'runs') runMeta.upsert(item);
+      writeEpoch += 1;
       if (transactionDepth === 0) walCheckpointer.notifyCommit();
       if (FTS_INDEXED_SCOPES.has(scope)) ftsIndexer.notifyWrite();
       const effectiveScope = emitScope ?? scope;
@@ -1000,6 +1011,8 @@ export function openWorkspace(
     },
     remove(scope, id) {
       if (remove.run(scope, id).changes) {
+        if (scope === 'runs') runMeta.remove(id);
+        writeEpoch += 1;
         if (transactionDepth === 0) walCheckpointer.notifyCommit();
         if (FTS_INDEXED_SCOPES.has(scope)) ftsIndexer.notifyWrite();
         changed(false, scope);
@@ -1101,6 +1114,9 @@ export function openWorkspace(
     },
     flushFtsPending() {
       return ftsIndexer.flushSync(db);
+    },
+    getWriteEpoch() {
+      return writeEpoch;
     },
     getDbStats() {
       return collectWorkspaceDbStats(db, root);

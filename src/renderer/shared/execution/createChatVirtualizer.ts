@@ -57,6 +57,10 @@ export interface ChatVirtualizerOptions<
   overscan?: number;
   /** Additional item indexes that must stay mounted (e.g. turn-top-anchor, search match, active L3 card). */
   keptIndexes?: () => readonly number[];
+  /** Optional session identity key; changing it synchronously resets stale row size caches before first render. */
+  sessionKey?: () => string | undefined;
+  /** Optional target row index (e.g. first unread message) to pre-position on initial virtualized session entry. */
+  initialTargetIndex?: () => number | undefined;
   /** Whether the scroller is currently pinned to the bottom edge. */
   stickToLatest?: () => boolean;
   /** Routes programmatic scrollTop writes through ChatScrollController so dynamic sizing never unpins. */
@@ -192,9 +196,15 @@ export function createChatVirtualizer<
   const readScrollMargin = () => options.scrollMargin?.() ?? 0;
 
   const [scrollElementTick, setScrollElementTick] = createSignal(0);
+  let lastHysteresisSessionKey = untrack(() => options.sessionKey?.());
   const virtualized = createMemo((previous?: boolean) => {
     const count = options.count();
-    return previous ? count >= VIRTUALIZATION_DISABLE_THRESHOLD : count > VIRTUALIZATION_ENABLE_THRESHOLD;
+    const currentKey = options.sessionKey?.();
+    const sameSession = currentKey === lastHysteresisSessionKey;
+    lastHysteresisSessionKey = currentKey;
+    return sameSession && previous
+      ? count >= VIRTUALIZATION_DISABLE_THRESHOLD
+      : count > VIRTUALIZATION_ENABLE_THRESHOLD;
   });
 
   const initialCount = untrack(options.count);
@@ -214,6 +224,8 @@ export function createChatVirtualizer<
   let lastKeys: Array<string | number> = [];
   let keysVersion = 0;
   let appliedKeysVersion = 0;
+  let lastObservedSessionKey = untrack(() => options.sessionKey?.());
+  let pendingSessionPreposition = lastObservedSessionKey !== undefined;
   let currentKeyExtractor = options.getItemKey;
   let refreshQueued = false;
   let pendingDropDisconnected = false;
@@ -411,14 +423,45 @@ export function createChatVirtualizer<
     return first < 0 || last < first ? undefined : [first, last];
   };
 
+  function computeEstimatedInitialScrollTop(
+    count: number,
+    margin: number,
+    targetIndex: number | undefined,
+    viewportHeight: number,
+  ): number {
+    if (count <= 0) return 0;
+    const clampedTarget =
+      typeof targetIndex === 'number' && Number.isFinite(targetIndex)
+        ? Math.max(0, Math.min(count - 1, Math.floor(targetIndex)))
+        : undefined;
+    let cursor = margin;
+    if (clampedTarget !== undefined) {
+      for (let i = 0; i < clampedTarget; i += 1) {
+        cursor += options.estimateSize(i) + gap;
+      }
+      return Math.max(0, Math.round(cursor - 16));
+    }
+    for (let i = 0; i < count; i += 1) {
+      cursor += options.estimateSize(i) + (i < count - 1 ? gap : 0);
+    }
+    return Math.max(0, Math.round(cursor - Math.max(320, viewportHeight)));
+  }
+
   createEffect(
     () => {
+      const sessionKey = options.sessionKey?.();
       const count = options.count();
       const isVirt = virtualized();
       const scrollMargin = readScrollMargin();
       const kept = options.keptIndexes?.() ?? [];
+      const initialTargetIdx = options.initialTargetIndex?.();
       const _tick = scrollElementTick();
-      let keysChanged = count !== lastKeys.length;
+      const sessionChanged = sessionKey !== lastObservedSessionKey;
+      if (sessionChanged) {
+        lastObservedSessionKey = sessionKey;
+        pendingSessionPreposition = true;
+      }
+      let keysChanged = sessionChanged || count !== lastKeys.length;
       if (!keysChanged) {
         for (let index = 0; index < count; index += 1) {
           if (options.getItemKey(index) !== lastKeys[index]) {
@@ -434,10 +477,20 @@ export function createChatVirtualizer<
         }
         keysVersion += 1;
       }
-      return { count, isVirt, scrollMargin, kept, keysVersion, _tick };
+      return { sessionChanged, count, isVirt, scrollMargin, kept, initialTargetIdx, keysVersion, _tick };
     },
-    ({ count, isVirt, scrollMargin, kept, keysVersion: nextKeysVersion }) => {
+    ({ sessionChanged, count, isVirt, scrollMargin, kept, initialTargetIdx, keysVersion: nextKeysVersion }) => {
       untrack(() => {
+        if (sessionChanged) {
+          virtualizer.itemSizeCache.clear();
+          virtualizer.measurementsCache = [];
+          virtualizer.options.initialOffset = 0;
+          stableItems.clear();
+          unmeasuredRows.clear();
+          keptSelectedRows = undefined;
+          keptSelectedKeys = undefined;
+          pendingDropDisconnected = true;
+        }
         keptPageIndexes = kept;
         if (nextKeysVersion !== appliedKeysVersion) {
           appliedKeysVersion = nextKeysVersion;
@@ -445,6 +498,30 @@ export function createChatVirtualizer<
         }
         if (keptSelectedKeys) {
           keepSelectionRows(resolveSelectedKeysToRows(keptSelectedKeys, count));
+        }
+        let nextInitialOffset = virtualizer.options.initialOffset;
+        if (pendingSessionPreposition && count > 0) {
+          if (isVirt) {
+            pendingSessionPreposition = false;
+            if (options.sessionKey !== undefined) {
+              const scroller = options.getScrollElement();
+              const viewportH = scroller && scroller.clientHeight > 0 ? scroller.clientHeight : 640;
+              const targetTop = computeEstimatedInitialScrollTop(count, scrollMargin, initialTargetIdx, viewportH);
+              nextInitialOffset = targetTop;
+              if (scroller) {
+                if (options.adjustScrollTop) {
+                  options.adjustScrollTop(() => targetTop);
+                } else {
+                  scroller.scrollTop = targetTop;
+                }
+              }
+            }
+          } else if (count >= 4) {
+            // Persisted history hydrated as a genuinely short non-virtualized conversation;
+            // keep `pendingSessionPreposition` armed only across 1–3 item optimistic/streaming
+            // stubs before `conversations.page` lands with a >36-message page.
+            pendingSessionPreposition = false;
+          }
         }
         syncScrollEndThreshold(virtualizer);
         virtualizer.setOptions({
@@ -455,6 +532,7 @@ export function createChatVirtualizer<
           estimateSize: options.estimateSize,
           getItemKey: currentKeyExtractor,
           scrollMargin,
+          initialOffset: nextInitialOffset,
           gap,
           overscan,
           followOnAppend: options.stickToLatest?.() === false ? false : 'auto',

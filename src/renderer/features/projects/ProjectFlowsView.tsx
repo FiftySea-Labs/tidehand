@@ -43,7 +43,11 @@ export function ProjectFlowsView(props: { project: ProjectRecord; flows: readonl
     return { label: status, dotClass: 'is-quiet' };
   }
 
-  const runsQuery = createHostQuery<FlowRunLite[] | { runs?: FlowRunLite[] }>('runs.list', () => ({}), false);
+  const runsQuery = createHostQuery<FlowRunLite[] | { runs?: FlowRunLite[] }>(
+    'runs.list',
+    () => ({ limit: 120, projection: 'summary' }),
+    false,
+  );
 
   const boundFlows = createMemo(() => {
     const idSet = new Set(props.project.flowIds ?? []);

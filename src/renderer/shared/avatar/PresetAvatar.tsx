@@ -8,6 +8,7 @@ import {
 } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createUniqueId, untrack } from 'solid-js';
 import { useAppearance } from '../../theme/context';
+import { isAmbientMotionPaused, subscribeAmbientMotionPaused } from '../../ui/motion/ambient-gate';
 import { isIdleMotionPausedByInactivity, subscribeIdleMotionActivity } from './idle-activity';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -24,6 +25,7 @@ const activeAvatarEntries = new Set<ScheduledAvatarEntry>();
 let sharedAvatarRafId: number | undefined;
 let inSharedAvatarFrame = false;
 let sharedAvatarVisibilityBound = false;
+let unbindSharedAmbientGate: (() => void) | undefined;
 
 let sharedAvatarObserver: IntersectionObserver | undefined;
 let sharedAvatarObserverCtor: typeof IntersectionObserver | undefined;
@@ -37,7 +39,7 @@ function stopSharedAvatarRaf(): void {
 }
 
 function hasAnyActiveAvatar(now: number): boolean {
-  if (typeof document !== 'undefined' && document.hidden) return false;
+  if (typeof document !== 'undefined' && (document.hidden || isAmbientMotionPaused())) return false;
   for (const entry of activeAvatarEntries) {
     if (entry.isActive(now)) return true;
   }
@@ -46,7 +48,7 @@ function hasAnyActiveAvatar(now: number): boolean {
 
 function runSharedAvatarFrame(now: number): void {
   sharedAvatarRafId = undefined;
-  if (typeof document !== 'undefined' && document.hidden) return;
+  if (typeof document !== 'undefined' && (document.hidden || isAmbientMotionPaused())) return;
   inSharedAvatarFrame = true;
   try {
     const snapshot = [...activeAvatarEntries];
@@ -95,12 +97,15 @@ function bindSharedAvatarVisibility(): void {
   if (sharedAvatarVisibilityBound || typeof document === 'undefined') return;
   sharedAvatarVisibilityBound = true;
   document.addEventListener('visibilitychange', handleSharedAvatarVisibilityChange);
+  unbindSharedAmbientGate = subscribeAmbientMotionPaused(() => handleSharedAvatarVisibilityChange());
 }
 
 function unbindSharedAvatarVisibility(): void {
   if (!sharedAvatarVisibilityBound || typeof document === 'undefined') return;
   sharedAvatarVisibilityBound = false;
   document.removeEventListener('visibilitychange', handleSharedAvatarVisibilityChange);
+  unbindSharedAmbientGate?.();
+  unbindSharedAmbientGate = undefined;
 }
 
 function observeAvatarVisibility(el: Element, onVisible: (visible: boolean) => void): () => void {

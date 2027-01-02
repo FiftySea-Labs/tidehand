@@ -231,7 +231,18 @@ export function createChatScrollController(options?: {
   let lastNotifiedPinned = state.isPinned();
   let streamingActiveUntil = 0;
   let initialSettleUntil = 0;
+  let initialAnchorStartedAt = 0;
+  let anchorResizeRafId: number | undefined;
+  let anchorStableFrames = 0;
+  let anchorResizeAttempts = 0;
   let syncObservedContentChildren: (() => void) | undefined;
+
+  function cancelAnchorResizeRaf() {
+    if (anchorResizeRafId !== undefined) {
+      cancelAnimationFrame(anchorResizeRafId);
+      anchorResizeRafId = undefined;
+    }
+  }
 
   function notifyPinned() {
     const nextPinned = state.isPinned();
@@ -242,6 +253,7 @@ export function createChatScrollController(options?: {
   }
 
   function clearScheduled() {
+    cancelAnchorResizeRaf();
     for (const id of rafIds) cancelAnimationFrame(id);
     rafIds = [];
     for (const id of timerIds) clearTimeout(id);
@@ -386,7 +398,10 @@ export function createChatScrollController(options?: {
 
     if (decision === 'initial-anchor' && anchorMessageId) {
       activeAnchorMessageId = anchorMessageId;
-      initialSettleUntil = Date.now() + initialSettleResizeWindowMs;
+      initialAnchorStartedAt = Date.now();
+      initialSettleUntil = initialAnchorStartedAt + initialSettleResizeWindowMs;
+      anchorStableFrames = 0;
+      anchorResizeAttempts = 0;
       syncObservedContentChildren?.();
 
       alignAnchorNow(target, anchorMessageId);
@@ -563,8 +578,35 @@ export function createChatScrollController(options?: {
           const now = Date.now();
           const inInitialSettle = now <= initialSettleUntil;
           if (activeAnchorMessageId) {
-            if (inInitialSettle) {
-              alignAnchorNow(next, activeAnchorMessageId);
+            if (inInitialSettle && anchorResizeAttempts < 24) {
+              // Never mutate SolidJS signals (`pinMessageId`) or virtualizer scroll offsets synchronously
+              // inside a ResizeObserver delivery turn, which triggers 120Hz ResizeObserver loop errors.
+              if (anchorResizeRafId === undefined) {
+                const expectedId = activeAnchorMessageId;
+                const expectedToken = settleToken;
+                anchorResizeRafId = requestAnimationFrame(() => {
+                  anchorResizeRafId = undefined;
+                  if (
+                    element !== next ||
+                    expectedToken !== settleToken ||
+                    activeAnchorMessageId !== expectedId ||
+                    Date.now() > initialSettleUntil
+                  ) {
+                    return;
+                  }
+                  const beforeTop = next.scrollTop;
+                  anchorResizeAttempts += 1;
+                  alignAnchorNow(next, expectedId);
+                  if (Math.abs(next.scrollTop - beforeTop) <= 1.5 && Date.now() - initialAnchorStartedAt >= 220) {
+                    anchorStableFrames += 1;
+                    if (anchorStableFrames >= 2) {
+                      activeAnchorMessageId = undefined;
+                    }
+                  } else {
+                    anchorStableFrames = 0;
+                  }
+                });
+              }
             } else {
               activeAnchorMessageId = undefined;
             }
@@ -588,6 +630,7 @@ export function createChatScrollController(options?: {
       }
 
       detachListeners = () => {
+        cancelAnchorResizeRaf();
         next.removeEventListener('scroll', onScroll);
         next.removeEventListener('wheel', onWheel);
         next.removeEventListener('pointerdown', onPointerDown);

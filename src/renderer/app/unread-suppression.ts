@@ -1,5 +1,6 @@
 import { createEffect } from 'solid-js';
-import { invoke, refreshHostViews } from './host';
+import { invoke, refreshHostScopes } from './host';
+import { getQueryCacheHostScope } from './query-cache';
 
 export type UnreadSuppressionEntityKind = 'bot' | 'group';
 
@@ -11,6 +12,7 @@ interface SuppressionRecord {
 const viewedSessions = new Map<string, Set<string>>();
 const suppressedSessions = new Map<string, SuppressionRecord>();
 const pendingEntitySuppressions = new Map<string, number>();
+const inFlightMarkReadKeys = new Set<string>();
 
 function entityKey(kind: UnreadSuppressionEntityKind, entityId: string): string {
   return `${kind}:${entityId}`;
@@ -168,6 +170,7 @@ export function resetUnreadSuppressionState(): void {
   viewedSessions.clear();
   suppressedSessions.clear();
   pendingEntitySuppressions.clear();
+  inFlightMarkReadKeys.clear();
 }
 
 export function resolveSessionUnreadFlag(
@@ -229,12 +232,23 @@ export function useForegroundAutoMarkRead(options: {
     ({ entityId, sid, unread, active, latestReplyAt }) => {
       if (!sid || !unread || !active) return;
       if (isAutoMarkReadSuppressed(options.kind, entityId, sid, latestReplyAt)) return;
+      const hostScope = getQueryCacheHostScope();
+      const inFlightKey = `${hostScope}\u0000${options.kind}:${entityId}:${sid}:${latestReplyAt ?? 0}`;
+      if (inFlightMarkReadKeys.has(inFlightKey)) return;
+      inFlightMarkReadKeys.add(inFlightKey);
       const rpc = options.kind === 'bot' ? 'conversations.markRead' : 'groupChats.sessions.markRead';
       const payload =
         options.kind === 'bot' ? { botId: entityId, sessionId: sid } : { groupChatId: entityId, groupSessionId: sid };
+      const scopes =
+        options.kind === 'bot'
+          ? (['bot_sessions', 'inbox_triage'] as const)
+          : (['group_sessions', 'inbox_triage'] as const);
       void invoke(rpc, payload)
-        .then(() => refreshHostViews())
-        .catch(() => {});
+        .then(() => refreshHostScopes(scopes))
+        .catch(() => {})
+        .finally(() => {
+          inFlightMarkReadKeys.delete(inFlightKey);
+        });
     },
   );
 }
