@@ -18,7 +18,13 @@ import {
 } from '../policy/host-state-guard';
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
-import { isPathInImmutableDir, isProjectMetadataRelPath, readProjectImmutableDirsSync } from '../policy/project-scope';
+import { isPathInImmutableDir, isProjectMetadataRelPath } from '../policy/project-scope';
+import {
+  buildVisibleProjectProtectedTargets,
+  type ProjectProtectedTargetSummary,
+  type ProjectProtectionRoot,
+  resolveEffectiveProjectProtections,
+} from '../policy/project-shell-guard';
 import {
   isForcedStrictExecutionRun,
   isInternalMetaExecutionRun,
@@ -111,7 +117,13 @@ export interface ToolExecutionProfile {
   computerUseEnabled?: boolean;
   dataRoot?: string;
   ownBotSandboxPath?: string;
-  projectProtections?: ReadonlyArray<{ rootPath: string; immutableDirs?: readonly string[] }>;
+  projectProtections?: readonly ProjectProtectionRoot[];
+  /**
+   * When explicitly false (e.g., shared/scheduled session, excludedSubdirs, ephemeral subagent,
+   * or delegation wakeup), pure read-only shell access to `<projectRoot>/.tidehand/**` stays gated
+   * even when the executor policy is `trusted`.
+   */
+  allowProjectMetadataReadOnly?: boolean;
   allowedReadFiles?: readonly string[];
   readOnlyDirs?: readonly string[];
   writableDirs?: readonly string[];
@@ -128,6 +140,7 @@ export interface NativeToolDecision {
   argumentSummary?: string;
   sessionScopeKey?: string;
   sessionScopeLabel?: string;
+  projectProtectedTargets?: readonly ProjectProtectedTargetSummary[];
 }
 
 const RUNTIME_TOKEN_BASENAMES = new Set(['antigravity-oauth-token', 'acp_token.json']);
@@ -326,7 +339,8 @@ export function resolveExecutionProfile(params: {
   writableDirs?: readonly string[];
   allowedSkillDirs?: readonly string[];
   ownBotSandboxPath?: string;
-  projectProtections?: ReadonlyArray<{ rootPath: string; immutableDirs?: readonly string[] }>;
+  projectProtections?: readonly ProjectProtectionRoot[];
+  allowProjectMetadataReadOnly?: boolean;
 }): ToolExecutionProfile {
   const { run, prepared, nonOwner } = params;
   const meta = prepared.metadata ?? {};
@@ -453,6 +467,7 @@ export function resolveExecutionProfile(params: {
     ...(dataRoot ? { dataRoot } : {}),
     ...(ownBotSandboxPath ? { ownBotSandboxPath } : {}),
     ...(projectProtections?.length ? { projectProtections } : {}),
+    ...(params.allowProjectMetadataReadOnly === false ? { allowProjectMetadataReadOnly: false } : {}),
     ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
     ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
     ...(writableDirs.length ? { writableDirs } : {}),
@@ -719,18 +734,9 @@ export function evaluateNativeToolDecision(params: {
     }
   }
 
-  // Enforce `.tidehand/` metadata and `immutableDirs` protection across primary and registered project roots
-  // on ALL write tools — even under `trustedOwnerProfile` (never silently overwrite protected project state).
-  const effectiveProjectProtections: Array<{ rootPath: string; immutableDirs?: readonly string[] }> = [
-    ...(profile.projectProtections ?? []),
-  ];
-  if (!effectiveProjectProtections.some((p) => isWithinWorkspace(cwd, p.rootPath))) {
-    const cwdImmutable = readProjectImmutableDirsSync(cwd);
-    effectiveProjectProtections.push({
-      rootPath: cwd,
-      ...(cwdImmutable.length > 0 ? { immutableDirs: cwdImmutable } : {}),
-    });
-  }
+  // Enforce `.tidehand/` metadata and `immutableDirs` protection across active project roots
+  // without treating non-project `$HOME` directories as project roots.
+  const effectiveProjectProtections = resolveEffectiveProjectProtections(profile.projectProtections, cwd, isWrite);
   if (isWrite) {
     for (const target of paths) {
       const resolvedTarget = resolveRealOrParent(target);
@@ -929,30 +935,36 @@ export function evaluateNativeToolDecision(params: {
     }
     const summary = cmd.slice(0, 240) || toolName;
     const shellSafeReadOnlyDirs = [...(profile.readOnlyDirs ?? []), ...(effectiveAllowedSkillDirs ?? [])];
-    const assessment = assessShellCommand(cmd, cwd, shellSafeReadOnlyDirs.length ? shellSafeReadOnlyDirs : undefined);
+    const assessment = assessShellCommand(cmd, cwd, shellSafeReadOnlyDirs.length ? shellSafeReadOnlyDirs : undefined, {
+      cwd: effectiveShellCwd,
+      projectProtections: effectiveProjectProtections,
+    });
 
-    // Guard `.tidehand/` and primary/secondary `immutableDirs` even under `trustedOwnerProfile` for mutating shell commands.
-    const allProtectedImmutableDirs = effectiveProjectProtections.flatMap((p) => p.immutableDirs ?? []);
-    const cmdForProjectMetaCheck = profile.ownBotSandboxPath
-      ? cmd.split(profile.ownBotSandboxPath).join('__OWN_BOT_SANDBOX__')
-      : cmd;
-    const touchesProjectProtectedPath =
-      /(?:^|[\s"'`=/\\])\.tidehand(?:$|[\s"'`/\\])/i.test(cmdForProjectMetaCheck) ||
-      Boolean(
-        allProtectedImmutableDirs.some((dir) => {
-          const clean = dir
-            .trim()
-            .replace(/\\/g, '/')
-            .replace(/^\/+|\/+$/g, '');
-          return Boolean(clean && cmd.replace(/\\/g, '/').toLowerCase().includes(clean.toLowerCase()));
-        }),
-      );
-    if (touchesProjectProtectedPath && assessment.risk !== 'safe_readonly') {
+    // Guard real project `.tidehand/` metadata and `immutableDirs` via canonical path-anchored
+    // inspection — never matching non-project paths such as `~/.tidehand` or unrelated substrings.
+    // Under interactive Owner `trusted`, strictly read-only access is allowed (unless explicitly
+    // restricted by session/scope flags), while any mutation, deletion, or unverified dynamic command
+    // always requires explicit high-risk confirmation.
+    const projectProtection = assessment.projectProtection;
+    const allowMetadataReadOnly = interactiveTrustedOwner && profile.allowProjectMetadataReadOnly !== false;
+    const requiresProjectProtectedApproval = Boolean(
+      projectProtection &&
+        (projectProtection.hasMutationOrUnverified ||
+          (projectProtection.hasMetadataReadOnly && !allowMetadataReadOnly)),
+    );
+    if (requiresProjectProtectedApproval && projectProtection) {
+      const reasonCode = projectProtection.hasMutationOrUnverified
+        ? (projectProtection.mutationReasonCodes[0] ?? 'SHELL_PROJECT_METADATA')
+        : (projectProtection.readReasonCodes[0] ?? 'SHELL_PROJECT_METADATA_READ');
+      const projectProtectedTargets = buildVisibleProjectProtectedTargets(projectProtection, {
+        nonOwner: profile.nonOwner,
+      });
       return {
         action: 'ask',
         riskLevel: 'high',
-        reason: 'Command targets protected project metadata (.tidehand) or an AI read-only source directory.',
+        reason: reasonCode,
         argumentSummary: summary,
+        ...(projectProtectedTargets ? { projectProtectedTargets } : {}),
       };
     }
 

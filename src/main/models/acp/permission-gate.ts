@@ -1012,6 +1012,9 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
                     ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
                     ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
                     ...(decision.reason ? { reason: decision.reason } : {}),
+                    ...(decision.projectProtectedTargets?.length
+                      ? { projectProtectedTargets: decision.projectProtectedTargets }
+                      : {}),
                   },
                   { signal: approvalSignal },
                 );

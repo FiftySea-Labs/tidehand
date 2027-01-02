@@ -670,34 +670,48 @@ test('outbound file approvals use the recipient and file identity independently 
 });
 
 test('project approval describes protected data separately from credentials and network capability', () => {
-  const reasons = (command: string, networkRequested = false) => {
+  const reasons = (
+    command: string,
+    opts?: {
+      networkRequested?: boolean;
+      expectDangerous?: boolean;
+      projectProtectedTargets?: Array<{ projectName?: string; relPath: string }>;
+    },
+  ) => {
     const risk = assessShellCommand(command);
-    assert.equal(risk.risk, 'dangerous_blocked');
+    const expectDangerous = opts?.expectDangerous ?? true;
+    assert.equal(risk.risk, expectDangerous ? 'dangerous_blocked' : 'workspace_write');
+    const shellReasons = risk.reasons.length > 0 ? risk.reasons : [...(risk.projectProtection?.readReasonCodes ?? [])];
     const { presentation } = buildAttentionPresentation(
       {
         type: 'controlled_shell',
         toolName: 'run_shell',
-        reason: 'SHELL_DANGEROUS_COMMAND_REVIEW',
+        reason: expectDangerous ? 'SHELL_DANGEROUS_COMMAND_REVIEW' : 'TOOL_APPROVAL_REQUIRED',
         shellRisk: risk.risk,
-        shellReasons: risk.reasons,
-        networkRequested,
+        shellReasons,
+        networkRequested: opts?.networkRequested === true,
         hasNetworkIntent: risk.hasNetworkIntent,
         sandboxed: false,
+        ...(opts?.projectProtectedTargets ? { projectProtectedTargets: opts.projectProtectedTargets } : {}),
       },
       'approval',
       { rawInput: { command, allowNetwork: true } },
     );
-    assert.equal(presentation.capabilities.requireStrongConfirm, true);
-    assert.equal(presentation.capabilities.sessionScope, undefined);
-    assert.equal(presentation.capabilities.permanentRule, undefined);
-    assert.equal(presentation.notification.canQuickApprove, false);
+    if (expectDangerous) {
+      assert.equal(presentation.capabilities.requireStrongConfirm, true);
+      assert.equal(presentation.capabilities.sessionScope, undefined);
+      assert.equal(presentation.capabilities.permanentRule, undefined);
+      assert.equal(presentation.notification.canQuickApprove, false);
+    }
     return presentation.risk.reasons.map((r) => r.key);
   };
   const read = 'cat .tidehand/memory/MEMORY.md && ls -la .tidehand/memory/';
-  assert.deepEqual(reasons(read), ['attention.reason.shellProjectMemory']);
+  assert.deepEqual(reasons(read, { expectDangerous: false }), ['attention.reason.shellProjectMemory']);
   assert.deepEqual(reasons('echo sample > .tidehand/project.json'), ['attention.reason.shellProjectConfigWrite']);
   assert.deepEqual(reasons('echo sample > .tidehand/memory/MEMORY.md'), ['attention.reason.shellProjectWrite']);
-  assert.deepEqual(reasons('cat .tidehand/memory/../project.json'), ['attention.reason.shellProjectMetadata']);
+  assert.deepEqual(reasons('cat .tidehand/memory/../project.json', { expectDangerous: false }), [
+    'attention.reason.shellProjectMetadataRead',
+  ]);
   assert.deepEqual(reasons('rm .tidehand/project.json'), ['attention.reason.shellProjectDelete']);
   assert.deepEqual(reasons(read + ' && cat .env'), [
     'attention.reason.shellProjectMemory',
@@ -705,6 +719,14 @@ test('project approval describes protected data separately from credentials and 
   ]);
   assert.deepEqual(reasons('cp notes.md .tidehand/project.json'), ['attention.reason.shellProjectConfigWrite']);
   assert.ok(reasons(read + ' && printenv').includes('attention.reason.envDumpConfirm'));
-  assert.ok(reasons(read, true).includes('attention.reason.shellNetwork'));
+  assert.ok(
+    reasons(read, { expectDangerous: false, networkRequested: true }).includes('attention.reason.shellNetwork'),
+  );
   assert.ok(reasons(read + ' && curl https://example.invalid').includes('attention.reason.shellNetworkIntent'));
+  assert.deepEqual(
+    reasons('echo sample > .tidehand/project.json', {
+      projectProtectedTargets: [{ projectName: 'Invest', relPath: '.tidehand/project.json' }],
+    }),
+    ['attention.reason.shellProjectConfigWrite', 'attention.reason.shellProjectTargets'],
+  );
 });

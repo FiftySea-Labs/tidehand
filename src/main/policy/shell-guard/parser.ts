@@ -1,3 +1,5 @@
+import type { ShellProjectProtectionReport } from '../project-shell-guard';
+
 export type ShellRiskLevel = 'safe_readonly' | 'workspace_write' | 'dangerous_blocked';
 
 export interface ShellSegment {
@@ -43,6 +45,11 @@ export interface ShellRiskAssessment {
    * explicit confirmation each time with zero session-remembering.
    */
   promptEachTime?: boolean;
+  /**
+   * Canonical project-root-anchored `.tidehand/` and `immutableDirs` inspection
+   * report computed by `inspectShellProjectProtection`.
+   */
+  projectProtection?: ShellProjectProtectionReport;
 }
 
 export const SAFE_READONLY_BINS: ReadonlySet<string> = new Set([

@@ -99,10 +99,16 @@ export function prepareProjectContextRead(
   const { request } = run;
   const { ws } = access;
   const id = ws.projectId;
+  const projectProtection = prep.assessment.projectProtection;
+  const isMemoryOnlyRead =
+    Boolean(projectProtection?.hasMetadataReadOnly) &&
+    !projectProtection?.hasMutationOrUnverified &&
+    projectProtection!.hits.length > 0 &&
+    projectProtection!.hits.every((hit) => hit.kind === 'project_memory' && hit.action === 'read');
   if (
     !id ||
     !prep.trustedOwnerBypass ||
-    !prep.mustApprove ||
+    !isMemoryOnlyRead ||
     prep.assessment.catastrophic ||
     prep.assessment.hasNetworkIntent ||
     prep.assessment.reasons.some((reason) => reason !== 'SHELL_PROJECT_MEMORY') ||

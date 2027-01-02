@@ -404,6 +404,28 @@ export function buildAttentionPresentation(
     context?.redactText,
   );
 
+  const appendProjectProtectedTargetsReason = () => {
+    const rawProjectTargets = Array.isArray(details.projectProtectedTargets) ? details.projectProtectedTargets : [];
+    const formattedTargets = rawProjectTargets
+      .map((entry) => {
+        const rec = asRecord(entry);
+        const relPath = asString(rec?.relPath);
+        if (!relPath) return undefined;
+        const projectName = asString(rec?.projectName);
+        return projectName ? `${projectName} · ${relPath}` : relPath;
+      })
+      .filter((item): item is string => Boolean(item));
+    if (formattedTargets.length > 0) {
+      const head = formattedTargets.slice(0, 2).join(', ');
+      const suffix = formattedTargets.length > 2 ? ` (+${formattedTargets.length - 2})` : '';
+      pushReason(
+        loc('attention.reason.shellProjectTargets', 'Protected target: {targets}', {
+          targets: `${head}${suffix}`,
+        }),
+      );
+    }
+  };
+
   let category: AttentionCategory = 'generic';
   let icon: AttentionIconName = kind === 'input' ? 'help' : 'shield';
   let intentTitle: LocalizedText =
@@ -471,6 +493,7 @@ export function buildAttentionPresentation(
       if (localized) pushReason(localized);
       else if (literalCount++ < 2) pushReason(literalText(reason.trim()));
     }
+    appendProjectProtectedTargetsReason();
 
     preview = {
       kind: 'shell',
@@ -1025,6 +1048,8 @@ export function buildAttentionPresentation(
     preview = { kind: 'key_value', rows, note };
     notificationBodyFallback = note ?? targetLabel ?? toolName;
   }
+
+  appendProjectProtectedTargetsReason();
 
   // ---------------------------------------------------------------------------
   // Honest session & permanent scope descriptors (never offered on high risk)

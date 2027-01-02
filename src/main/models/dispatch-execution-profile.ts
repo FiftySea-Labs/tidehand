@@ -1,7 +1,9 @@
 import type { PreparedRun, Run, Store } from '../../shared/host';
-import type { ProjectRecord } from '../../shared/projects';
 import { STORE_TABLES } from '../../shared/store-tables';
-import { readProjectImmutableDirsSync } from '../policy/project-scope';
+import {
+  canAllowInteractiveOwnerProjectMetadataRead,
+  collectActiveProjectProtections,
+} from '../policy/project-shell-guard';
 import { collectActiveManagedSkillDirs } from '../policy/skill-paths';
 import { isExternalGroupChannel, isNativeGroupChatRun, isPrivateOwnerNativeGroupChat } from '../policy/trusted-policy';
 import { resolveExecutorWorkspace } from '../policy/workspace-scope';
@@ -44,13 +46,7 @@ export function resolveDispatchExecutionProfile(params: {
     ? (effectiveWs.secondaryWorkspaces ?? []).map((s) => s.rootPath)
     : [];
   const mergedReadOnlyDirs = [...new Set([...grantedReadOnlyDirs, ...secondaryReadOnlyDirs])];
-  const projectProtections = store
-    .list<ProjectRecord>(STORE_TABLES.projects)
-    .filter((p) => !p.archived && p.rootPath)
-    .map((p) => {
-      const immutableDirs = readProjectImmutableDirsSync(p.rootPath);
-      return { rootPath: p.rootPath, ...(immutableDirs.length > 0 ? { immutableDirs } : {}) };
-    });
+  const projectProtections = collectActiveProjectProtections(store);
 
   const checkPrivateOwnerGroup = () =>
     isPrivateOwnerNativeGroupChat(store, run, isEffectiveNonOwner ? { id: 'non-owner' } : undefined);
@@ -60,6 +56,20 @@ export function resolveDispatchExecutionProfile(params: {
   const allowedSkillDirs = isOwnerSkillEligible
     ? collectActiveManagedSkillDirs(store, run.request.executor, dataRootHint)
     : [];
+
+  const sessionId = typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : undefined;
+  const currentBotSession = sessionId
+    ? store.get<{ id: string; visibility?: string; ownerPrincipalId?: string; purpose?: string }>(
+        STORE_TABLES.bot_sessions,
+        sessionId,
+      )
+    : undefined;
+  const allowProjectMetadataReadOnly = canAllowInteractiveOwnerProjectMetadataRead({
+    interactiveTrustedOwner: true,
+    excludedSubdirs: effectiveWs.excludedSubdirs,
+    origin: run.request.origin,
+    session: currentBotSession,
+  });
 
   return resolveExecutionProfile({
     run,
@@ -74,5 +84,6 @@ export function resolveDispatchExecutionProfile(params: {
       ? { ownBotSandboxPath: effectiveWs.ownBotSandboxPath }
       : {}),
     ...(projectProtections.length ? { projectProtections } : {}),
+    ...(!allowProjectMetadataReadOnly ? { allowProjectMetadataReadOnly: false } : {}),
   });
 }

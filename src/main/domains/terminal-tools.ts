@@ -2,10 +2,16 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import type { BackgroundTerminalSummary, BackgroundTerminalTail } from '../../shared/terminals';
 import { assertTerminalPayloadShellGuards } from '../capabilities/macos-headless-chrome-guard';
 import { limitProcessOutputDrain } from '../models/process';
 import { trackShellCwdAfterPayload } from '../policy/keychain-shell-guard';
+import {
+  buildVisibleProjectProtectedTargets,
+  canAllowInteractiveOwnerProjectMetadataRead,
+  collectActiveProjectProtections,
+} from '../policy/project-shell-guard';
 import { SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import { assertTerminalStdinHostStateGuards } from './terminal-host-state-guard';
 import { assessShellCommand } from '../policy/shell-guard';
@@ -20,7 +26,6 @@ import {
   assertShellAccessAndWorkspace,
   authorizeAndResolveShellEnv,
   killChildProcessTree,
-  matchesProjectProtectedShellPath,
   prepareShellExecution,
   redactShellOutput,
   type ShellApprovalRequest,
@@ -186,10 +191,10 @@ interface TerminalSession {
   ownBotSandboxPath?: string;
   allowedSkillDirs?: string[];
   canMutateOwnerSkillAndSandbox?: boolean;
-  protectedImmutableDirs?: string[];
   sandboxed: boolean;
   sandboxEngine: 'macos-seatbelt' | 'none';
   allowNetwork: boolean;
+  networkRequested: boolean;
   computerUseEnabled: boolean;
   requiresWriteApproval: boolean;
   stdinLineBuffer: string;
@@ -701,13 +706,10 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
           ...(canMutate ? { canMutateOwnerSkillAndSandbox: true } : {}),
         };
       })(),
-      protectedImmutableDirs: [
-        ...(access.ws.immutableDirs ?? []),
-        ...(access.ws.secondaryWorkspaces ?? []).flatMap((sec) => sec.immutableDirs ?? []),
-      ],
       sandboxed: preparation.plan.sandboxed,
       sandboxEngine: preparation.plan.engine,
       allowNetwork: preparation.allowNetwork,
+      networkRequested: preparation.networkRequested === true,
       computerUseEnabled,
       requiresWriteApproval: isInteractiveShell && !preparation.trustedOwnerBypass,
       stdinLineBuffer: '',
@@ -890,17 +892,41 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
     // or post-downgrade unsandboxed writes.
     // Re-evaluating `currentTrustedOwnerBypass` on every write prevents TOCTOU bypass after a mid-run downgrade.
     const combinedPayload = payloads[payloads.length - 1]!;
-    const touchesProjectProtectedPath = matchesProjectProtectedShellPath(
-      combinedPayload,
-      session.protectedImmutableDirs,
-      session.ownBotSandboxPath,
-    );
+    const projectProtections = collectActiveProjectProtections(store, session.realWorkspace);
     const writeAssessment =
-      combinedPayload.trim().length > 0 ? assessShellCommand(combinedPayload, session.realWorkspace) : undefined;
-    const requiresProjectProtectedApproval =
-      Boolean(writeAssessment) && touchesProjectProtectedPath && writeAssessment!.risk !== 'safe_readonly';
+      combinedPayload.trim().length > 0
+        ? assessShellCommand(combinedPayload, session.realWorkspace, undefined, {
+            cwd: session.trackedCwd,
+            projectProtections,
+          })
+        : undefined;
+    const projectProtection = writeAssessment?.projectProtection;
+    const botSessionId =
+      typeof execution.run.request.target?.sessionId === 'string' ? execution.run.request.target.sessionId : undefined;
+    const currentBotSession = botSessionId
+      ? store.get<{ id: string; visibility?: string; ownerPrincipalId?: string; purpose?: string }>(
+          STORE_TABLES.bot_sessions,
+          botSessionId,
+        )
+      : undefined;
+    const allowMetadataReadOnly = canAllowInteractiveOwnerProjectMetadataRead({
+      interactiveTrustedOwner: currentInteractiveTrustedOwner,
+      explicitNetworkRequested: session.networkRequested,
+      excludedSubdirs: access.ws.excludedSubdirs,
+      origin: execution.run.request.origin,
+      session: currentBotSession,
+    });
+    const requiresProjectProtectedApproval = Boolean(
+      projectProtection &&
+        (projectProtection.hasMutationOrUnverified ||
+          (projectProtection.hasMetadataReadOnly && !allowMetadataReadOnly)),
+    );
     if (combinedPayload.trim().length > 0 && (!currentTrustedOwnerBypass || requiresProjectProtectedApproval)) {
-      const touchesSensitive = SENSITIVE_SHELL_RE.test(combinedPayload) || touchesProjectProtectedPath;
+      const touchesSensitive =
+        SENSITIVE_SHELL_RE.test(combinedPayload) ||
+        Boolean(
+          projectProtection && (projectProtection.hasMutationOrUnverified || projectProtection.hasMetadataReadOnly),
+        );
       const networkBlocked = writeAssessment!.hasNetworkIntent === true && !session.allowNetwork;
       const unsandboxedAfterDowngrade = !session.sandboxed && !currentTrustedOwnerBypass;
       if (
@@ -912,10 +938,14 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
         session.requiresWriteApproval ||
         unsandboxedAfterDowngrade
       ) {
+        const projectReasonCodes = requiresProjectProtectedApproval
+          ? projectProtection!.hasMutationOrUnverified
+            ? projectProtection!.mutationReasonCodes
+            : projectProtection!.readReasonCodes
+          : [];
         const extraReasons = [
-          ...(requiresProjectProtectedApproval
-            ? ['Terminal stdin references protected project metadata (.tidehand) or read-only source directory']
-            : []),
+          ...projectReasonCodes,
+          ...(requiresProjectProtectedApproval && projectReasonCodes.length === 0 ? ['SHELL_PROJECT_METADATA'] : []),
           ...(touchesSensitive && !requiresProjectProtectedApproval
             ? ['Terminal stdin references sensitive credential or system path']
             : []),
@@ -927,11 +957,21 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
             ? ['Unsandboxed background terminal write requires approval under current permission policy']
             : []),
         ];
+        const mergedReasons = [...new Set([...writeAssessment!.reasons, ...extraReasons])];
+        const projectProtectedTargets = requiresProjectProtectedApproval
+          ? buildVisibleProjectProtectedTargets(projectProtection, {
+              nonOwner: access.nonOwner,
+              canSeeProjectId: (pid) => {
+                const explicit = principalPolicy?.projects?.grants?.[pid];
+                const mode = explicit ?? principalPolicy?.projects?.defaultMode ?? 'none';
+                return mode !== 'none';
+              },
+            })
+          : undefined;
         if (!approveShell) {
           throw new HostError('TOOL_APPROVAL_REQUIRED', {
             toolName: TERMINAL_WRITE_SPEC.name,
-            reason:
-              extraReasons[0] ?? writeAssessment!.reasons[0] ?? 'Terminal stdin write requires explicit approval.',
+            reason: mergedReasons[0] ?? 'Terminal stdin write requires explicit approval.',
           });
         }
         await approveShell({
@@ -940,11 +980,15 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
           sandboxed: session.sandboxed,
           sandboxEngine: session.sandboxEngine,
           allowNetwork: session.allowNetwork,
+          networkRequested: session.networkRequested,
+          trustedOwnerBypass: currentTrustedOwnerBypass,
+          ...(requiresProjectProtectedApproval ? { projectProtectedApproval: true } : {}),
+          ...(projectProtectedTargets ? { projectProtectedTargets } : {}),
           vaultEnv: [],
           assessment: {
             ...writeAssessment!,
             risk: 'dangerous_blocked',
-            reasons: [...writeAssessment!.reasons, ...extraReasons],
+            reasons: mergedReasons,
             catastrophicReasons: writeAssessment!.catastrophic
               ? writeAssessment!.catastrophicReasons
               : [...writeAssessment!.catastrophicReasons, ...extraReasons],

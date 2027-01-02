@@ -38,10 +38,25 @@ export function mapAttentionReasonCode(code: string | undefined, chatType?: stri
       return loc('attention.reason.shellProjectWrite', 'This command writes to protected project data.');
     case 'SHELL_PROJECT_DELETE':
       return loc('attention.reason.shellProjectDelete', 'This command may delete protected project data.');
+    case 'SHELL_PROJECT_IMMUTABLE_WRITE':
+      return loc(
+        'attention.reason.shellProjectImmutableWrite',
+        'This command may modify an AI read-only source directory in the project.',
+      );
+    case 'SHELL_PROJECT_IMMUTABLE_DELETE':
+      return loc(
+        'attention.reason.shellProjectImmutableDelete',
+        'This command may delete original files inside an AI read-only source directory.',
+      );
     case 'SHELL_PROJECT_MEMORY':
       return loc(
         'attention.reason.shellProjectMemory',
         'This command accesses protected project memory. Review the full command.',
+      );
+    case 'SHELL_PROJECT_METADATA_READ':
+      return loc(
+        'attention.reason.shellProjectMetadataRead',
+        'This command reads protected project metadata (.tidehand).',
       );
     case 'SHELL_PROJECT_METADATA':
       return loc(
