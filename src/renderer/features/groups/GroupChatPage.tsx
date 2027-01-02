@@ -20,6 +20,8 @@ import { ErrorNotice, Loading } from '../../ui/live';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import {
   alignVirtualizedMessageToTop,
+  createOpenAttentionScrollAnchor,
+  createVirtualRowMeasureRef,
   jumpToVirtualizedMessage,
   registerActiveChatJumpHandler,
 } from '../../shared/execution/chat-virtual-jump';
@@ -132,6 +134,15 @@ export function GroupChatPage(props: {
   let virtualRootEl: HTMLDivElement | undefined;
   let groupScrollEl: HTMLDivElement | undefined;
   let pinClearTimer: ReturnType<typeof setTimeout> | undefined;
+  let cancelGroupRemeasure: (() => void) | undefined;
+  const setGroupRemeasureCancel = (nextCancel: () => void) => {
+    cancelGroupRemeasure?.();
+    cancelGroupRemeasure = nextCancel;
+  };
+  const readExpectedGroupRowSize = (index: number): number | undefined => {
+    const found = untrack(() => groupVirtualizer.getVirtualItems()).find((item) => item.index === index);
+    return found?.size;
+  };
   const scrollController = createChatScrollController({
     thresholdPx: 120,
     onPinnedChange: setPinnedAtBottom,
@@ -144,12 +155,22 @@ export function GroupChatPage(props: {
           isVirtualized: groupVirtualizer.isVirtualized(),
           pinMessageId: pinJumpTarget,
           scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+          measureElement: (el) => groupVirtualizer.measureElement(el),
+          getExpectedSize: readExpectedGroupRowSize,
+          onScheduleCancel: setGroupRemeasureCancel,
           adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
         }),
       ),
   });
+  const attentionScrollAnchor = createOpenAttentionScrollAnchor({
+    getScrollElement: () => groupScrollEl,
+    adjustScrollTop: (computeNextTop) => scrollController.adjustScrollTopProgrammatically(computeNextTop),
+  });
   onCleanup(() => {
     if (pinClearTimer) clearTimeout(pinClearTimer);
+    cancelGroupRemeasure?.();
+    cancelGroupRemeasure = undefined;
+    attentionScrollAnchor.dispose();
     scrollController.dispose();
   });
 
@@ -267,9 +288,29 @@ export function GroupChatPage(props: {
     navSessionKey: () => (selectedSessionId() ? `${props.groupChat.id}:${selectedSessionId()}` : undefined),
   });
 
+  const groupVirtualRowMeasure = createVirtualRowMeasureRef<HTMLDivElement>((el) =>
+    groupVirtualizer.measureElement(el),
+  );
+  onCleanup(() => {
+    queueMicrotask(() => groupVirtualizer.measureElement(null));
+  });
+
+  createEffect(
+    () => [unifiedTranscript().length, groupVirtualizer.getTotalSize()] as const,
+    ([count, total], prev) => {
+      if (!prev) return;
+      if (count > prev[0] || total > prev[1]) {
+        queueMicrotask(() => {
+          attentionScrollAnchor.reconcileAfterUpstreamGrowth();
+        });
+      }
+    },
+  );
+
   function bindScrollRef(el: HTMLDivElement) {
     groupScrollEl = el;
     scrollController.attach(el);
+    attentionScrollAnchor.attach(el);
     navGuide.bindScroller(el);
     groupVirtualizer.notifyScrollElementChanged();
     queueMicrotask(syncGroupScrollMargin);
@@ -283,6 +324,9 @@ export function GroupChatPage(props: {
       isVirtualized: groupVirtualizer.isVirtualized(),
       pinMessageId: pinJumpTarget,
       scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+      measureElement: (el) => groupVirtualizer.measureElement(el),
+      getExpectedSize: readExpectedGroupRowSize,
+      onScheduleCancel: setGroupRemeasureCancel,
       unpinForNavigation: () => scrollController.unpinForNavigation(),
       highlight: options?.highlight,
       behavior: options?.behavior,
@@ -328,6 +372,9 @@ export function GroupChatPage(props: {
         isVirtualized: groupVirtualizer.isVirtualized(),
         pinMessageId: pinJumpTarget,
         scrollToIndex: (idx, scrollOpts) => groupVirtualizer.scrollToIndex(idx, scrollOpts),
+        measureElement: (el) => groupVirtualizer.measureElement(el),
+        getExpectedSize: readExpectedGroupRowSize,
+        onScheduleCancel: setGroupRemeasureCancel,
         unpinForNavigation: () => scrollController.unpinForNavigation(),
         highlight: true,
       });
@@ -712,18 +759,21 @@ export function GroupChatPage(props: {
                   const resolved = () => unifiedById().get(String(vItem().key)) ?? unifiedTranscript()[vItem().index];
                   return (
                     <Show when={resolved()}>
-                      {(item) => (
-                        <div
-                          class="transcript-virtual-row"
-                          data-index={vItem().index}
-                          ref={(el) => groupVirtualizer.measureElement(el)}
-                          style={{
-                            transform: `translateY(${Math.max(0, vItem().start - groupVirtualizer.scrollMargin())}px)`,
-                          }}
-                        >
-                          {renderGroupMessageRow(item)}
-                        </div>
-                      )}
+                      {(item) => {
+                        groupVirtualRowMeasure.registerRowCleanup(onCleanup);
+                        return (
+                          <div
+                            class="transcript-virtual-row"
+                            data-index={vItem().index}
+                            ref={groupVirtualRowMeasure.ref}
+                            style={{
+                              transform: `translateY(${Math.max(0, vItem().start - groupVirtualizer.scrollMargin())}px)`,
+                            }}
+                          >
+                            {renderGroupMessageRow(item)}
+                          </div>
+                        );
+                      }}
                     </Show>
                   );
                 }}

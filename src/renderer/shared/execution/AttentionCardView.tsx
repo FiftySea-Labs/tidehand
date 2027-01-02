@@ -26,6 +26,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
 import { ErrorNotice, Status, timestamp } from '../../ui/live';
+import { createAttentionSwapGuard } from './attention-swap-guard';
 import { AttentionStructuredInput, isStructuredInputAttention } from './AttentionStructuredInput';
 
 function mapAttentionIcon(icon: AttentionIconName): IconName {
@@ -109,6 +110,11 @@ export function AttentionCardView(props: {
   const [loadedFullJson, setLoadedFullJson] = createSignal<string | undefined>(undefined);
   const [fullPayloadUnlocked, setFullPayloadUnlocked] = createSignal(false);
   const [loadingFull, setLoadingFull] = createSignal(false);
+  const swapGuard = createAttentionSwapGuard(
+    () => props.item.id,
+    () => props.pending,
+    () => cardRef?.parentElement ?? null,
+  );
 
   createKeyedEffect(
     () => props.item.id,
@@ -234,6 +240,7 @@ export function AttentionCardView(props: {
   const grantBlocked = () =>
     Boolean(
       props.actionPending ||
+        swapGuard.isSwapGuardActive() ||
         isTruncatedLocked() ||
         missingContext() ||
         isReadonlyWaiting() ||
@@ -273,23 +280,36 @@ export function AttentionCardView(props: {
     }
   }
 
+  function submitDecision(
+    decision: 'allow' | 'deny',
+    options?: { rememberForRun?: boolean; rememberForSession?: boolean; rememberRule?: boolean; answer?: string },
+  ) {
+    if (swapGuard.isSwapGuardBlocked()) return;
+    swapGuard.recordDecisionSubmitted();
+    if (options !== undefined) {
+      props.onRespond(props.item, decision, options);
+    } else {
+      props.onRespond(props.item, decision);
+    }
+  }
+
   function handlePrimaryAllow() {
-    if (grantBlocked()) return;
+    if (grantBlocked() || swapGuard.isSwapGuardBlocked()) return;
     if (!isApproval() && !canSubmitInput()) return;
     if (isApproval() && isHighRisk() && !armedHighRisk()) {
       setArmedHighRisk(true);
       return;
     }
     setArmedHighRisk(false);
-    props.onRespond(props.item, 'allow', {
+    submitDecision('allow', {
       answer: resolveInputAnswer(),
     });
   }
 
   function handleDeny() {
-    if (props.actionPending) return;
+    if (props.actionPending || swapGuard.isSwapGuardBlocked()) return;
     setArmedHighRisk(false);
-    props.onRespond(props.item, 'deny');
+    submitDecision('deny');
   }
 
   const isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
@@ -321,7 +341,14 @@ export function AttentionCardView(props: {
       ]}
       tabindex={props.pending && !props.flat && !isReadonlyWaiting() ? 0 : undefined}
       onKeyDown={(event) => {
-        if (!props.pending || isReadonlyWaiting() || event.isComposing || props.actionPending) return;
+        if (
+          !props.pending ||
+          isReadonlyWaiting() ||
+          event.isComposing ||
+          props.actionPending ||
+          swapGuard.isSwapGuardBlocked()
+        )
+          return;
         const targetEl = event.target as HTMLElement | null;
         const insideEditable = Boolean(targetEl?.closest('input, textarea, select'));
         const insideInteractive = Boolean(targetEl?.closest('button, a, input, textarea, select'));
@@ -389,7 +416,7 @@ export function AttentionCardView(props: {
                 </span>
               )}
             </Show>
-            <Show when={!isApproval() && !props.actionPending}>
+            <Show when={!isApproval() && !props.actionPending && !swapGuard.isSwapGuardActive()}>
               <button
                 type="button"
                 class="inline-attention-close-btn"
@@ -825,8 +852,7 @@ export function AttentionCardView(props: {
                       title={trLoc(rule().detail)}
                       disabled={grantBlocked()}
                       onClick={() =>
-                        !grantBlocked() &&
-                        props.onRespond(props.item, 'allow', { rememberForSession: true, rememberRule: true })
+                        !grantBlocked() && submitDecision('allow', { rememberForSession: true, rememberRule: true })
                       }
                     >
                       {rule().executorKind === 'flow'
@@ -841,7 +867,11 @@ export function AttentionCardView(props: {
                   type="button"
                   class="text-link inline-attention-upgrade"
                   disabled={grantBlocked()}
-                  onClick={() => !grantBlocked() && props.onUpgradeWorkspaceAuto?.(props.item)}
+                  onClick={() => {
+                    if (grantBlocked() || swapGuard.isSwapGuardBlocked()) return;
+                    swapGuard.recordDecisionSubmitted();
+                    props.onUpgradeWorkspaceAuto?.(props.item);
+                  }}
                 >
                   {translateAny('attention.ui.switchWorkspaceAuto')}
                 </button>
@@ -869,7 +899,7 @@ export function AttentionCardView(props: {
                 {translateAny('attention.ui.openBrowser')}
               </Action>
             </Show>
-            <Action disabled={props.actionPending} onClick={handleDeny}>
+            <Action disabled={props.actionPending || swapGuard.isSwapGuardActive()} onClick={handleDeny}>
               {denyLabel()}
               <Show when={props.shortcutsActive}>
                 <kbd>Esc</kbd>
@@ -888,7 +918,7 @@ export function AttentionCardView(props: {
                   type="button"
                   class="action"
                   disabled={grantBlocked()}
-                  onClick={() => !grantBlocked() && props.onRespond(props.item, 'allow', { rememberForRun: true })}
+                  onClick={() => !grantBlocked() && submitDecision('allow', { rememberForRun: true })}
                 >
                   {translateAny('attention.ui.allowForRun')}
                 </button>
@@ -900,9 +930,7 @@ export function AttentionCardView(props: {
                     class="action"
                     disabled={grantBlocked()}
                     title={trLoc(scope().detail)}
-                    onClick={() =>
-                      !grantBlocked() && props.onRespond(props.item, 'allow', { rememberForSession: true })
-                    }
+                    onClick={() => !grantBlocked() && submitDecision('allow', { rememberForSession: true })}
                   >
                     {translateAny('attention.ui.allowSessionScoped', { scope: trLoc(scope().label) })}
                   </button>
@@ -954,7 +982,10 @@ export function AttentionCardView(props: {
                 disabled={props.actionPending}
                 onClick={() => {
                   setConfirmTrustedOpen(false);
-                  if (!grantBlocked()) props.onUpgradeTrusted?.(props.item);
+                  if (!grantBlocked() && !swapGuard.isSwapGuardBlocked()) {
+                    swapGuard.recordDecisionSubmitted();
+                    props.onUpgradeTrusted?.(props.item);
+                  }
                 }}
               >
                 {isFlowTrustedTarget()

@@ -35,6 +35,7 @@ import { EXPORT_EXCLUDED_SUMMARY, isScopeExportAllowed } from './allowlist';
 import { buildErrorRef } from './error-ref';
 import { redactText, redactValue, type RedactOptions } from './redact';
 import type { DiagnosticsLogger } from './logger';
+import { sampleV8CodeSpaceStats, type V8CodeSpaceStats } from '../desktop/v8-code-space';
 import { STORE_TABLES } from '../../shared/store-tables';
 
 const STANDARD_LOOKBACK_MS = 48 * 60 * 60 * 1000;
@@ -64,6 +65,7 @@ export interface BundleCollectorContext {
   lastExitReport?: PreviousExitReport;
   crashDumps: Array<CrashDumpInfo & { fullPath: string }>;
   eventLoopDelayMs?: { p50: number; p95: number; max: number };
+  v8CodeSpace?: V8CodeSpaceStats;
   traceSummary?: TraceSummarySnapshot;
   dbStats?: WorkspaceDbStats;
   homeDir?: string;
@@ -506,6 +508,7 @@ export function buildDiagnosticBundle(
       chrome: process.versions.chrome ?? null,
       uptimeSeconds: Math.round(process.uptime()),
       memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+      v8CodeSpace: context.v8CodeSpace ?? sampleV8CodeSpaceStats(),
       systemTotalMemGb: Math.round((totalmem() / 1024 ** 3) * 10) / 10,
       systemFreeMemGb: Math.round((freemem() / 1024 ** 3) * 10) / 10,
       ...(context.eventLoopDelayMs ? { eventLoopDelayMs: context.eventLoopDelayMs } : {}),

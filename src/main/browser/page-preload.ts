@@ -1,5 +1,31 @@
 import { contextBridge } from 'electron';
 
+export function shouldRefuseWebAuthnPasskeyGet(options: CredentialRequestOptions | undefined): boolean {
+  try {
+    const publicKey = options?.publicKey;
+    if (!publicKey || options.mediation === 'conditional' || options.signal?.aborted) return false;
+    if ('hints' in publicKey && Array.isArray(publicKey.hints) && publicKey.hints.length > 0) {
+      if (publicKey.hints.every((hint) => hint === 'security-key')) {
+        return false;
+      }
+    }
+    const securityKeyTransports = new Set(['usb', 'nfc', 'ble', 'smart-card']);
+    const credentials = Array.from(publicKey.allowCredentials ?? []);
+    if (
+      credentials.length > 0 &&
+      credentials.every((credential) => {
+        const transports = Array.from(credential?.transports ?? []);
+        return transports.length > 0 && transports.every((transport) => securityKeyTransports.has(transport));
+      })
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Sandboxed zero-IPC preload script for embedded browser tabs.
  * Aligns page-visible Chrome globals and window geometry with desktop Chrome
@@ -7,7 +33,7 @@ import { contextBridge } from 'electron';
  * dialogs, silences page App Badge writes, and masks SwiftShader WebGL names
  * on headless Linux.
  */
-function matchChromePageValues(): void {
+export function matchChromePageValues(): void {
   const nativesRequest = 'matchChromePageValues:natives';
   const onWindows = navigator.userAgent.includes('Windows');
   const onMac = navigator.userAgent.includes('Macintosh');
@@ -114,13 +140,22 @@ function matchChromePageValues(): void {
     try {
       const publicKey = options?.publicKey;
       if (!publicKey || options.mediation === 'conditional' || options.signal?.aborted) return false;
-      if ('hints' in publicKey && Array.isArray(publicKey.hints) && publicKey.hints.includes('security-key')) {
+      if ('hints' in publicKey && Array.isArray(publicKey.hints) && publicKey.hints.length > 0) {
+        if (publicKey.hints.every((hint) => hint === 'security-key')) {
+          return false;
+        }
+      }
+      const credentials = Array.from(publicKey.allowCredentials ?? []);
+      if (
+        credentials.length > 0 &&
+        credentials.every((credential) => {
+          const transports = Array.from(credential?.transports ?? []);
+          return transports.length > 0 && transports.every((transport) => securityKeyTransports.has(transport));
+        })
+      ) {
         return false;
       }
-      return !Array.from(publicKey.allowCredentials ?? []).some((credential) => {
-        const transports = Array.from(credential.transports ?? []);
-        return transports.length === 0 || transports.some((transport) => securityKeyTransports.has(transport));
-      });
+      return true;
     } catch {
       return false;
     }
@@ -352,4 +387,6 @@ function matchChromePageValues(): void {
   install(globalThis);
 }
 
-contextBridge.executeInMainWorld({ func: matchChromePageValues });
+if (contextBridge && typeof contextBridge.executeInMainWorld === 'function') {
+  contextBridge.executeInMainWorld({ func: matchChromePageValues });
+}

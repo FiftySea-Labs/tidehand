@@ -177,6 +177,9 @@ export function resolvePromptCacheKey(
     return prepared.metadata.promptCacheKeyOverride.trim().slice(0, 64);
   }
   if (sessionId) return computeSessionPromptCacheKey(sessionId);
+  if (run.request.origin?.ephemeralSubagent === true) {
+    return `th_sub_${digest([run.id]).slice(0, 28)}`;
+  }
   if (run.request.executor.kind === 'flow') {
     const flowId = typeof prepared.metadata?.flowId === 'string' ? prepared.metadata.flowId : run.request.executor.id;
     const defVersion =

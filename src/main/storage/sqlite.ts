@@ -14,7 +14,10 @@ import { pruneWorkspaceRetention, type RetentionPruneOptions, type RetentionPrun
 import { createRunMetaSyncController, RUN_META_MIGRATION_SQL, type RunMetaSyncController } from './run-meta';
 import { clearStatementCache, prepareCached } from './statement-cache';
 import { startWalCheckpointer, WAL_AUTOCHECKPOINT_BACKSTOP } from './wal-checkpointer';
+import { createLogger } from '../diagnostics/logger';
 import { HostError, type Item, type RunEvent, type Store } from '../../shared/host';
+
+const sqliteLog = createLogger('storage');
 
 export interface WorkspaceStore extends Store {
   readonly db?: DatabaseSync;
@@ -1030,6 +1033,16 @@ export function openWorkspace(
     },
     transaction<T>(write: () => T): T {
       const nested = transactionDepth > 0;
+      if (!nested && db.isTransaction) {
+        sqliteLog.warn('Detected orphan SQLite connection transaction at top-level entry; rolling back to self-heal');
+        try {
+          db.exec('ROLLBACK');
+        } catch (rollbackError) {
+          sqliteLog.warn('Best-effort rollback of orphan SQLite transaction failed', {
+            error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+          });
+        }
+      }
       const key = `nested_${transactionDepth}`;
       db.exec(nested ? `SAVEPOINT ${key}` : 'BEGIN IMMEDIATE');
       transactionDepth++;

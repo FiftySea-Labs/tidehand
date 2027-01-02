@@ -23,13 +23,15 @@ import {
 } from '../policy/step-narration-policy';
 import { normalizeAnthropicUsage } from '../../shared/usage-normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
-import { buildClaudeContentBlocks, DEFAULT_CLAUDE_MODELS, mergeClaudeMessageUsage } from './claude-helpers';
 import {
   buildClaudePostCompactContext,
-  createNativeClaudeClient,
-  normalizeClaudeEffort,
-  type ClaudeControlClient,
-} from './claude-native-client';
+  classifyClaudeFailureOutcome,
+  consumeClaudeSessionRecovery,
+  createClaudeCompactContextResolver,
+  isClaudeSessionRetired,
+} from './claude-compact-context';
+import { buildClaudeContentBlocks, DEFAULT_CLAUDE_MODELS, mergeClaudeMessageUsage } from './claude-helpers';
+import { createNativeClaudeClient, normalizeClaudeEffort, type ClaudeControlClient } from './claude-native-client';
 import {
   buildClaudeSandboxSettings,
   CLAUDE_ALWAYS_DISALLOWED,
@@ -48,8 +50,6 @@ import type { ResolveRuntime } from './runtimes/manager';
 import { loadModelShim } from './shims/loader';
 import {
   isClaudeCompactionThrashingMessage,
-  isContentFilteredErrorMessage,
-  isContextOverflowErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -108,7 +108,7 @@ export function createClaude(
     executableOverride: string | undefined,
     extraEnv: NodeJS.ProcessEnv,
     signal: AbortSignal,
-    options?: { isWaitingOnInteraction?: () => boolean },
+    options?: { isWaitingOnInteraction?: () => boolean; resolveCompactContext?: () => string | undefined },
   ): Promise<ClaudeControlClient> {
     const realHome = homedir();
     const sdk = tryResolveSdkPath(executableOverride);
@@ -131,6 +131,7 @@ export function createClaude(
       workDir: dir,
       env: processEnv(realHome, binary, extraEnv),
       ...(options?.isWaitingOnInteraction ? { isWaitingOnInteraction: options.isWaitingOnInteraction } : {}),
+      ...(options?.resolveCompactContext ? { resolveCompactContext: options.resolveCompactContext } : {}),
     });
   }
 
@@ -336,11 +337,15 @@ export function createClaude(
         let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
         let activeBridgedToolCalls = 0;
         let activeInteractionApprovals = 0;
+        let executedToolSteps = 0;
+        const executedToolNames: string[] = [];
         const bridgedInput: typeof input = {
           ...input,
           async callTool(callId, name, args, callOptions) {
             const releaseIdle = activeComplete?.hold();
             activeBridgedToolCalls += 1;
+            executedToolSteps += 1;
+            executedToolNames.push(name);
             try {
               return await input.callTool(callId, name, args, callOptions);
             } finally {
@@ -357,12 +362,17 @@ export function createClaude(
               .filter((exposedName): exposedName is string => Boolean(exposedName))
               .map((exposedName) => encodeToolWireName(exposedName, 'claude_mcp'))
           : [];
+        const configuredMcpStartupWaitMs =
+          input.credentials.envVars?.CLAUDE_CODE_MCP_STARTUP_WAIT_MS?.trim() ||
+          process.env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS?.trim();
+        const defaultMcpStartupWaitMs = input.executionProfile?.failClosedOnApproval === true ? '30000' : '5000';
         let extraEnv: NodeJS.ProcessEnv = {
           // Disable native auto-memory and repetitive turn/task reminders so TideHand stays the single source of truth.
           CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
           CLAUDE_CODE_DISABLE_AUTO_DREAM: '1',
           CLAUDE_CODE_TODO_REMINDER_MODE: 'off',
           CLAUDE_CODE_SILENT_TURN_REMINDER: '0',
+          ...(configuredMcpStartupWaitMs ? {} : { CLAUDE_CODE_MCP_STARTUP_WAIT_MS: defaultMcpStartupWaitMs }),
           ...(terminalMcpTools.length > 0 ? { CLAUDE_CODE_TERMINAL_MCP_TOOLS: terminalMcpTools.join(',') } : {}),
           ...trustedSshAgentEnv(input.executionProfile),
         };
@@ -407,6 +417,7 @@ export function createClaude(
             ANTHROPIC_API_KEY: input.loopbackBridge.token,
           };
         }
+        let compactContextResolver: (() => string | undefined) | undefined;
         const proxyEnv = await buildModelProxyEnv({ targetUrl: bridgeUrl ?? 'https://api.anthropic.com' });
         const client = await openClaudeClient(
           dir,
@@ -416,6 +427,7 @@ export function createClaude(
           {
             isWaitingOnInteraction: () =>
               activeInteractionApprovals > 0 || activeBridgedToolCalls > 0 || input.isWaitingOnInteraction?.() === true,
+            resolveCompactContext: () => compactContextResolver?.(),
           },
         );
         try {
@@ -467,6 +479,7 @@ export function createClaude(
           let lastArchivedText = '';
           let needsParagraphBreakAfterUiTool = false;
           let handle: string | undefined;
+          let activeResumeHandle: string | undefined;
           let lastStepContextTokens: number | undefined;
           let lastStepInputTokens: number | undefined;
           let lastStepCacheTokens = 0;
@@ -720,6 +733,10 @@ export function createClaude(
               const toolName = str(event.name);
               if (callId && toolName) {
                 const isBridged = toolName.startsWith('mcp__tidehand__');
+                if (!isBridged) {
+                  executedToolSteps += 1;
+                  executedToolNames.push(toolName);
+                }
                 input.onEvent?.({
                   kind: 'native_tool_start',
                   callId,
@@ -838,65 +855,28 @@ export function createClaude(
               } else if (stopRequested) {
                 complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
               } else {
-                const errorDetail = str(event.error);
-                const textDetail = str(event.text);
-                const stopReason = str(event.stopReason);
-                if (isClaudeCompactionThrashingMessage(errorDetail) || isClaudeCompactionThrashingMessage(textDetail)) {
-                  const thrashMsg = errorDetail ?? textDetail ?? 'Autocompact is thrashing';
-                  complete.reject(
-                    new RunError('MODEL_CONTEXT_OVERFLOW', 'failed', false, {
-                      reason: 'CLAUDE_COMPACTION_THRASHING',
-                      causeCode: 'context_too_long',
-                      protocolMessage: redactText(thrashMsg, { maxLength: 512 }),
-                    }),
-                  );
-                } else if (isContextOverflowErrorMessage(errorDetail)) {
-                  complete.reject(
-                    new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
-                      reason: 'CONTEXT_LENGTH_EXCEEDED',
-                      protocolMessage: redactText(errorDetail!, { maxLength: 512 }),
-                    }),
-                  );
-                } else if (stopReason === 'max_tokens') {
-                  const rawUsage = normalizeAnthropicUsage(event.usage);
-                  const outputLimit =
-                    typeof rawUsage?.outputTokens === 'number' && rawUsage.outputTokens > 0
-                      ? { outputTokens: rawUsage.outputTokens }
-                      : undefined;
-                  input.onEvent?.({ kind: 'output_limit', ...(outputLimit ? { details: outputLimit } : {}) });
-                  complete.reject(
-                    new RunError('MODEL_OUTPUT_TRUNCATED', 'failed', false, {
-                      reason: 'MAX_OUTPUT_TOKENS',
-                      ...(outputLimit ? { outputLimit } : {}),
-                      ...(errorDetail ? { protocolMessage: redactText(errorDetail, { maxLength: 512 }) } : {}),
-                    }),
-                  );
-                } else if (
-                  stopReason === 'refusal' ||
-                  isContentFilteredErrorMessage(errorDetail) ||
-                  isContentFilteredErrorMessage(textDetail)
+                const rawUsage =
+                  str(event.stopReason) === 'max_tokens' ? normalizeAnthropicUsage(event.usage) : undefined;
+                const outcomeErr = classifyClaudeFailureOutcome({
+                  eventKind: 'completed',
+                  event,
+                  sessionHandle: handle ?? activeResumeHandle,
+                  executedToolSteps,
+                  executedToolNames,
+                  configDir: resolvedConfigDir,
+                  cwd: input.executionProfile?.workspacePath,
+                  resolvedOutputTokens: rawUsage?.outputTokens,
+                  onOutputLimit: (outputLimit) =>
+                    input.onEvent?.({ kind: 'output_limit', ...(outputLimit ? { details: outputLimit } : {}) }),
+                });
+                if (
+                  outcomeErr instanceof RunError &&
+                  outcomeErr.code === 'MODEL_CONTENT_FILTERED' &&
+                  executedToolSteps > 0
                 ) {
-                  const detailMsg = errorDetail ?? textDetail;
-                  complete.reject(
-                    new RunError('MODEL_CONTENT_FILTERED', 'failed', false, {
-                      reason: 'CONTENT_FILTERED',
-                      ...(detailMsg ? { protocolMessage: redactText(detailMsg, { maxLength: 512 }) } : {}),
-                    }),
-                  );
-                } else if (isRefusedSessionMessage(errorDetail)) {
-                  complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
-                } else if (isContextOverflowErrorMessage(textDetail)) {
-                  complete.reject(
-                    new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
-                      reason: 'CONTEXT_LENGTH_EXCEEDED',
-                      protocolMessage: redactText(textDetail!, { maxLength: 512 }),
-                    }),
-                  );
-                } else if (isRefusedSessionMessage(textDetail)) {
-                  complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
-                } else {
-                  complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
+                  handle = undefined;
                 }
+                complete.reject(outcomeErr);
               }
             }
             if (event.type === 'ended' || event.type === 'failed') {
@@ -905,45 +885,32 @@ export function createClaude(
                 complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
                 return;
               }
-              const detail = str(event.error);
-              if (event.type === 'failed' && isClaudeCompactionThrashingMessage(detail)) {
-                complete.reject(
-                  new RunError('MODEL_CONTEXT_OVERFLOW', 'failed', false, {
-                    reason: 'CLAUDE_COMPACTION_THRASHING',
-                    causeCode: 'context_too_long',
-                    ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
-                  }),
-                );
-              } else if (event.type === 'failed' && isContextOverflowErrorMessage(detail)) {
-                complete.reject(
-                  new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
-                    reason: 'CONTEXT_LENGTH_EXCEEDED',
-                    ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
-                  }),
-                );
-              } else if (event.type === 'failed' && isContentFilteredErrorMessage(detail)) {
-                complete.reject(
-                  new RunError('MODEL_CONTENT_FILTERED', 'failed', false, {
-                    reason: 'CONTENT_FILTERED',
-                    ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
-                  }),
-                );
-              } else if (event.type === 'failed' && isRefusedSessionMessage(detail)) {
-                complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
-              } else {
-                complete.reject(
-                  new HostError(
-                    'MODEL_RUNTIME_DISCONNECTED',
-                    detail ? { message: redactText(detail, { maxLength: 512 }) } : undefined,
-                  ),
-                );
+              const outcomeErr = classifyClaudeFailureOutcome({
+                eventKind: event.type,
+                event,
+                sessionHandle: handle ?? activeResumeHandle,
+                executedToolSteps,
+                executedToolNames,
+                configDir: resolvedConfigDir,
+                cwd: input.executionProfile?.workspacePath,
+              });
+              if (
+                outcomeErr instanceof RunError &&
+                outcomeErr.code === 'MODEL_CONTENT_FILTERED' &&
+                executedToolSteps > 0
+              ) {
+                handle = undefined;
               }
+              complete.reject(outcomeErr);
             }
           };
           try {
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
-            const resume =
+            const candidateResume =
               !isNonOwner && input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
+            const poisonedRecovery = consumeClaudeSessionRecovery(candidateResume);
+            const resume = poisonedRecovery.retired ? undefined : candidateResume;
+            activeResumeHandle = resume;
             if (resume && resolvedConfigDir) {
               try {
                 const repair = await inspectAndRepairClaudeSessionJsonl({
@@ -968,12 +935,15 @@ export function createClaude(
               }
             }
             input.sent();
-            const systemPrompt =
+            const baseSystemPrompt =
               input.messages
                 .filter((message) => message.role === 'system')
                 .map((message) => message.content.trim())
                 .filter(Boolean)
                 .join('\n\n') || undefined;
+            const systemPrompt = poisonedRecovery.recoveryNote
+              ? [baseSystemPrompt, poisonedRecovery.recoveryNote].filter(Boolean).join('\n\n')
+              : baseSystemPrompt;
             const nonSystemMessages = input.messages.filter((message) => message.role !== 'system');
             const promptMessages = resume
               ? nonSystemMessages.length
@@ -999,6 +969,13 @@ export function createClaude(
               systemPrompt,
               systemSegments: input.systemSegments,
               executionProfile: input.executionProfile,
+            });
+            compactContextResolver = createClaudeCompactContextResolver({
+              systemPrompt,
+              systemSegments: input.systemSegments,
+              executionProfile: input.executionProfile,
+              nativeToolsEnabled,
+              fallbackContext: compactContext,
             });
             const envelopePrompt = wrapPromptEnvelope(promptMessages);
             const contentBlocks = await buildClaudeContentBlocks(promptMessages, envelopePrompt, input.signal);
@@ -1045,6 +1022,9 @@ export function createClaude(
     async compactSession(input): Promise<NativeCompactionResult> {
       const handle = input.handle?.trim();
       if (!handle) return { status: 'session_missing', reason: 'missing_handle' };
+      if (isClaudeSessionRetired(handle)) {
+        return { status: 'session_missing', reason: 'poisoned_session_retired' };
+      }
       const subscription = input.connection.authMode === 'local' || input.connection.authMode === 'subscription';
       if (!subscription && !input.credentials.apiKey) {
         return { status: 'failed', reason: 'missing_api_key' };

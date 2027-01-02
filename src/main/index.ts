@@ -14,12 +14,12 @@ import {
   session,
   shell,
   systemPreferences,
+  utilityProcess,
 } from 'electron';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LOCALE } from '@tidehand/i18n';
 import { translateForMain } from '@tidehand/i18n/main';
-import { parseSentryDsn } from '@tidehand/telemetry';
 import { createAppearanceService, type AppearanceService } from './appearance';
 import { computeLinuxLanguageEnv, sessionBrowserUserAgent } from './browser/identity';
 import { createElectronAppIconController, type DesktopAppIconController } from './desktop/app-icon';
@@ -63,10 +63,12 @@ import { beginStartAttempts, type StartAttemptsTracker } from './desktop/start-a
 import { trustSystemCertificates } from './desktop/system-certificates';
 import type { DesktopTray } from './desktop/tray';
 import { isShipItInstallInProgress, reconcilePreviousUpdateInstall } from './desktop/update-install-guard';
+import { applyEarlyV8CodeSpaceFlags, startEarlyDesktopCrashReporter } from './desktop/v8-code-space';
 import { bindWakePowerMonitor, createDesktopWakeCoordinator, type WakeCoordinator } from './desktop/wake-coordinator';
 import { createWindowBoundsStore, resolveWindowBounds } from './desktop/window-bounds';
 import { createDesktopWorkbenchBridges, sanitizeWindowRoute } from './desktop/workbench-bridges';
 import { createLogger } from './diagnostics/logger';
+import { registerSpreadsheetUtilityProcess } from './domains/projects/spreadsheet-process-client';
 import { buildRemoteConnectHealthEvent, buildStartupHealthEvent } from './telemetry/health-signals';
 import { createDomains } from './domains';
 import { createElectronRuntimeFetch, type ElectronNetLike } from './platform/electron-net-fetch';
@@ -127,28 +129,14 @@ if (appIdentity.userDataDir) app.setPath('userData', appIdentity.userDataDir);
 
 declare const __TIDEHAND_SENTRY_DSN__: string | undefined;
 
-// Start Crashpad minidump capture ONCE before app.whenReady().
-// Electron's `crashReporter.start()` only takes effect on the first call, so
-// official builds bind Sentry's minidump URL up front while keeping
-// `uploadToServer: false` (0 outbound bytes) until explicit user opt-in.
-try {
-  const allowLoopbackDev = !app.isPackaged && process.env.TIDEHAND_TELEMETRY_DEV === '1';
-  const rawDsn =
-    allowLoopbackDev && process.env.TIDEHAND_SENTRY_DSN_DESKTOP
-      ? process.env.TIDEHAND_SENTRY_DSN_DESKTOP
-      : typeof __TIDEHAND_SENTRY_DSN__ === 'string'
-        ? __TIDEHAND_SENTRY_DSN__
-        : '';
-  const initialDsn = parseSentryDsn(rawDsn, { allowLoopbackDev });
-  crashReporter.start({
-    submitURL: initialDsn?.minidumpUrl ?? '',
-    uploadToServer: false,
-    compress: true,
-    ignoreSystemCrashHandler: false,
-  });
-} catch {
-  // Non-fatal in headless or unsupported test environments.
-}
+applyEarlyV8CodeSpaceFlags(app);
+registerSpreadsheetUtilityProcess(utilityProcess, () => app.isReady());
+startEarlyDesktopCrashReporter({
+  isPackaged: app.isPackaged,
+  crashReporter,
+  bundledSentryDsn: typeof __TIDEHAND_SENTRY_DSN__ === 'string' ? __TIDEHAND_SENTRY_DSN__ : '',
+  env: process.env,
+});
 
 const bootstrapLogsDir = join(app.getPath('userData'), 'logs');
 armPosixExitWatchdog(bootstrapLogsDir);

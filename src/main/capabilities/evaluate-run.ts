@@ -20,6 +20,22 @@ import {
 import { evaluateCapabilities, type CapabilitySnapshot, type ComputerUseRuntimeProbe } from './registry';
 import { STORE_TABLES } from '../../shared/store-tables';
 
+function compareCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Deduplicates and lexicographically sorts path/identifier lists by UTF-16 code unit
+ * so directory mount ordering never mutates prompt-cache prefixes across restarts.
+ */
+export function sortDeterministicStrings(values: readonly string[] | undefined): string[] {
+  if (!values || values.length === 0) return [];
+  const unique = new Set<string>();
+  for (const raw of values) {
+    if (typeof raw === 'string' && raw.length > 0) unique.add(raw);
+  }
+  return [...unique].sort(compareCodeUnit);
+}
 const COMPUTER_USE_OPTOUTS_TABLE = 'computer_use_optouts';
 const GRANTS_TABLE = 'grants';
 
@@ -171,6 +187,9 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
   const browserProfileAvailable = Boolean(browserEnabled && resolveRunBrowserProfile(store, run, nonOwner));
   const computerUse = probeComputerUse(store, run, probes?.computer);
 
+  const sortedRunDirectoryPaths = sortDeterministicStrings(params.runDirectoryPaths);
+  const sortedRunReadFilePaths = sortDeterministicStrings(params.runReadFilePaths);
+
   return evaluateCapabilities({
     executorKind: run.request.executor.kind,
     executorId: run.request.executor.id,
@@ -187,8 +206,8 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
       run,
       ws,
       params.hasExplicitReadGrant === true,
-      params.runDirectoryPaths ?? [],
-      params.runReadFilePaths ?? [],
+      sortedRunDirectoryPaths,
+      sortedRunReadFilePaths,
       principalPolicy,
       store,
     ),

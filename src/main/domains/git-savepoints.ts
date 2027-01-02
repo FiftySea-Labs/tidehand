@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -248,60 +248,252 @@ function remainingTimeoutMs(deadlineAtMs?: number): number {
   return Math.max(1, Math.min(GIT_TIMEOUT_MS, remaining));
 }
 
-function runGitRaw(
+export function buildAutomatedGitEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_EDITOR: 'true',
+    ...(extraEnv ?? {}),
+  };
+}
+
+export interface RunGitBufferAsyncOptions {
+  readonly timeoutMs?: number;
+  readonly maxBuffer?: number;
+  readonly extraEnv?: Record<string, string>;
+  readonly signal?: AbortSignal;
+  readonly stdin?: string | Buffer | Uint8Array;
+  readonly drainGraceMs?: number;
+  readonly executable?: string;
+}
+
+const DEFAULT_GIT_EXIT_DRAIN_GRACE_MS = 50;
+
+/**
+ * Spawns a non-interactive `git` child process (`GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=true`),
+ * guards `stdin` against `EPIPE` on early process exit, and settles promptly once the main
+ * `git` process emits `'exit'` (allowing at most `50ms` for stdout/stderr pipes to drain so
+ * background grandchildren leaked by git hooks or fsmonitor never hang the caller).
+ */
+export function runGitBufferAsync(
+  cwd: string,
+  args: readonly string[],
+  options?: RunGitBufferAsyncOptions,
+): Promise<Buffer> {
+  if (options?.signal?.aborted) {
+    return Promise.reject(Object.assign(new Error('Git command aborted'), { code: 'ABORT_ERR' }));
+  }
+  const timeoutMs = options?.timeoutMs ?? GIT_TIMEOUT_MS;
+  const maxBuffer = options?.maxBuffer ?? GIT_MAX_BUFFER;
+  const drainGraceMs = Math.max(0, options?.drainGraceMs ?? DEFAULT_GIT_EXIT_DRAIN_GRACE_MS);
+  const env = buildAutomatedGitEnv(options?.extraEnv);
+
+  return new Promise<Buffer>((resolveOut, rejectOut) => {
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let maxBufferExceeded = false;
+    let exited = false;
+    let exitCode: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
+    let stdoutEnded = false;
+    let stderrEnded = false;
+    let drainTimer: NodeJS.Timeout | undefined;
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+
+    const child = spawn(options?.executable ?? 'git', [...args], {
+      cwd,
+      env,
+      stdio: [options?.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    const cleanup = () => {
+      clearTimeout(timeoutTimer);
+      if (drainTimer) {
+        clearTimeout(drainTimer);
+        drainTimer = undefined;
+      }
+      options?.signal?.removeEventListener('abort', onParentAbort);
+    };
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) {
+        rejectOut(err);
+        return;
+      }
+      const stdoutBuf = stdoutChunks.length === 1 ? stdoutChunks[0]! : Buffer.concat(stdoutChunks, stdoutBytes);
+      if (exitCode === 0 && !exitSignal) {
+        resolveOut(stdoutBuf);
+        return;
+      }
+      const stderrText = Buffer.concat(stderrChunks, stderrBytes).toString('utf8');
+      const failure = Object.assign(
+        new Error(
+          stderrText.trim() ||
+            `Git command failed (${exitSignal ? `signal ${exitSignal}` : `exit code ${exitCode ?? 'unknown'}`})`,
+        ),
+        {
+          code: exitCode ?? exitSignal ?? 1,
+          signal: exitSignal,
+          stdout: stdoutBuf,
+          stderr: stderrText,
+        },
+      );
+      rejectOut(failure);
+    };
+
+    const killChild = () => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Process already exited.
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+
+    const onParentAbort = () => {
+      if (settled) return;
+      aborted = true;
+      killChild();
+      finish(Object.assign(new Error('Git command aborted'), { code: 'ABORT_ERR' }));
+    };
+    options?.signal?.addEventListener('abort', onParentAbort, { once: true });
+
+    const timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killChild();
+      finish(
+        Object.assign(new Error(`Git command timed out after ${timeoutMs}ms`), {
+          code: 'ETIMEDOUT',
+          isTimeout: true,
+        }),
+      );
+    }, timeoutMs);
+    timeoutTimer.unref?.();
+
+    const maybeFinishAfterExit = () => {
+      if (settled || !exited || timedOut || aborted || maxBufferExceeded) return;
+      if (stdoutEnded && stderrEnded) {
+        finish();
+      }
+    };
+
+    child.once('error', (err) => {
+      finish(err);
+    });
+
+    if (child.stdin) {
+      child.stdin.on('error', () => {
+        // Ignore EPIPE when git exits early before reading all stdin bytes.
+      });
+      if (options?.stdin !== undefined) {
+        try {
+          child.stdin.end(Buffer.isBuffer(options.stdin) ? options.stdin : Buffer.from(options.stdin));
+        } catch {
+          // Ignore synchronous write-after-close errors on early child termination.
+        }
+      }
+    }
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stdoutBytes += buf.length;
+      if (stdoutBytes > maxBuffer) {
+        maxBufferExceeded = true;
+        killChild();
+        finish(
+          Object.assign(new Error('stdout maxBuffer length exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }),
+        );
+        return;
+      }
+      stdoutChunks.push(buf);
+    });
+    const markStdoutDone = () => {
+      stdoutEnded = true;
+      maybeFinishAfterExit();
+    };
+    child.stdout?.once('end', markStdoutDone);
+    child.stdout?.once('close', markStdoutDone);
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stderrBytes += buf.length;
+      if (stderrBytes > maxBuffer) {
+        maxBufferExceeded = true;
+        killChild();
+        finish(
+          Object.assign(new Error('stderr maxBuffer length exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }),
+        );
+        return;
+      }
+      stderrChunks.push(buf);
+    });
+    const markStderrDone = () => {
+      stderrEnded = true;
+      maybeFinishAfterExit();
+    };
+    child.stderr?.once('end', markStderrDone);
+    child.stderr?.once('close', markStderrDone);
+
+    child.once('exit', (code, sig) => {
+      exited = true;
+      exitCode = code;
+      exitSignal = sig;
+      if (settled || timedOut || aborted || maxBufferExceeded) return;
+      if (stdoutEnded && stderrEnded) {
+        finish();
+        return;
+      }
+      drainTimer = setTimeout(() => {
+        drainTimer = undefined;
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        stdoutEnded = true;
+        stderrEnded = true;
+        finish();
+      }, drainGraceMs);
+      drainTimer.unref?.();
+    });
+  });
+}
+
+async function runGitRaw(
   cwd: string,
   args: readonly string[],
   options?: { extraEnv?: Record<string, string>; deadlineAtMs?: number; signal?: AbortSignal },
 ): Promise<Buffer> {
   if (options?.signal?.aborted) {
-    return Promise.reject(new GitSavepointIsolationError('Git savepoint operation aborted'));
+    throw new GitSavepointIsolationError('Git savepoint operation aborted');
   }
-  const timeout = remainingTimeoutMs(options?.deadlineAtMs);
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    ...(options?.extraEnv ?? {}),
-  };
-
-  return new Promise<Buffer>((resolveOut, rejectOut) => {
-    const controller = new AbortController();
-    let timedOut = false;
-    const onParentAbort = () => controller.abort();
-    options?.signal?.addEventListener('abort', onParentAbort, { once: true });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeout);
-
-    execFile(
-      'git',
-      [...args],
-      {
-        cwd,
-        maxBuffer: GIT_MAX_BUFFER,
-        encoding: 'buffer',
-        signal: controller.signal,
-        env,
-      },
-      (err, stdout) => {
-        clearTimeout(timer);
-        options?.signal?.removeEventListener('abort', onParentAbort);
-        if (err) {
-          if (timedOut) {
-            rejectOut(new GitSavepointIsolationError('Git savepoint command timed out', { cause: err }));
-            return;
-          }
-          if (options?.signal?.aborted) {
-            rejectOut(new GitSavepointIsolationError('Git savepoint operation aborted', { cause: err }));
-            return;
-          }
-          rejectOut(err);
-          return;
-        }
-        resolveOut(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? ''));
-      },
-    );
-  });
+  const timeoutMs = remainingTimeoutMs(options?.deadlineAtMs);
+  try {
+    return await runGitBufferAsync(cwd, args, {
+      timeoutMs,
+      maxBuffer: GIT_MAX_BUFFER,
+      extraEnv: options?.extraEnv,
+      signal: options?.signal,
+    });
+  } catch (err) {
+    const rec = err as { code?: unknown; isTimeout?: unknown } | undefined;
+    if (rec?.isTimeout === true || rec?.code === 'ETIMEDOUT') {
+      throw new GitSavepointIsolationError('Git savepoint command timed out', { cause: err });
+    }
+    if (options?.signal?.aborted || rec?.code === 'ABORT_ERR') {
+      throw new GitSavepointIsolationError('Git savepoint operation aborted', { cause: err });
+    }
+    throw err;
+  }
 }
 
 async function runGitText(
@@ -318,11 +510,7 @@ function runGitRawSync(
   options?: { extraEnv?: Record<string, string>; deadlineAtMs?: number },
 ): Buffer {
   const timeout = remainingTimeoutMs(options?.deadlineAtMs);
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_TERMINAL_PROMPT: '0',
-    ...(options?.extraEnv ?? {}),
-  };
+  const env = buildAutomatedGitEnv(options?.extraEnv);
   return execFileSync('git', [...args], {
     cwd,
     timeout,

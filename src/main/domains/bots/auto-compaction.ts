@@ -107,15 +107,88 @@ function resolveAutoCompactSelection(params: {
 
 export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   const inFlightCompactions = new Map<string, Promise<void>>();
+  const preCompactionAborters = new Map<string, { botId: string; controller: AbortController }>();
   const warmPrefixStore = createLiveWarmPrefixStore(deps.store);
+
+  function abortActivePreCompactionOnly(sessionId: string): void {
+    const active = preCompactionAborters.get(sessionId);
+    if (!active) return;
+    preCompactionAborters.delete(sessionId);
+    active.controller.abort();
+  }
+
+  function abortAllActivePreCompactions(): void {
+    for (const entry of preCompactionAborters.values()) entry.controller.abort();
+    preCompactionAborters.clear();
+  }
+
+  function readSessionPreCompactionScope(botId: string, sessionId: string): string | undefined {
+    const bot = deps.store.get<Bot>(STORE_TABLES.bots, botId);
+    const session = deps.store.get<Session>(STORE_TABLES.bot_sessions, sessionId);
+    if (!bot || !session) return undefined;
+    return computePreCompactionModelScope(session.modelOverride ?? bot.selection);
+  }
+
   const backgroundPreCompaction = new BackgroundPreCompactionManager({
     store: deps.store,
     memory: deps.memory,
     sessionMessages: deps.sessionMessages,
     latestSessionReportedTokens: deps.latestSessionReportedTokens,
     isSessionCompacting: (sessionId) => inFlightCompactions.has(sessionId),
-    getCompactionSummarizer: deps.getCompactionSummarizer,
+    getCompactionSummarizer: () => {
+      const baseSummarizer = deps.getCompactionSummarizer?.();
+      if (!baseSummarizer) return undefined;
+      return async (params) => {
+        const sid = params.sessionId;
+        if (!sid) return baseSummarizer(params);
+        abortActivePreCompactionOnly(sid);
+        const controller = new AbortController();
+        preCompactionAborters.set(sid, { botId: params.botId, controller });
+        const scopeBefore = readSessionPreCompactionScope(params.botId, sid);
+        let onAbort: (() => void) | undefined;
+        const abortPromise = new Promise<undefined>((resolve) => {
+          if (controller.signal.aborted) return resolve(undefined);
+          onAbort = () => resolve(undefined);
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+        });
+        try {
+          const callParams: Parameters<CompactionSummarizer>[0] & { signal?: AbortSignal } = {
+            ...params,
+            signal: controller.signal,
+          };
+          const summaryPromise = baseSummarizer(callParams);
+          void summaryPromise.catch(() => {
+            // Swallow late rejection from an aborted background pre-compaction summarizer.
+          });
+          const summary = await Promise.race([summaryPromise, abortPromise]);
+          if (controller.signal.aborted) return undefined;
+          const scopeAfter = readSessionPreCompactionScope(params.botId, sid);
+          return scopeBefore && scopeAfter === scopeBefore ? summary : undefined;
+        } finally {
+          if (onAbort) controller.signal.removeEventListener('abort', onAbort);
+          if (preCompactionAborters.get(sid)?.controller === controller) preCompactionAborters.delete(sid);
+        }
+      };
+    },
   });
+
+  function abortAndClearSessionPreCompaction(sessionId: string): void {
+    abortActivePreCompactionOnly(sessionId);
+    backgroundPreCompaction.invalidateSession(sessionId);
+  }
+
+  function abortAndClearBotPreCompactions(botId: string): void {
+    for (const [sessionId, entry] of [...preCompactionAborters.entries()]) {
+      if (entry.botId === botId) {
+        preCompactionAborters.delete(sessionId);
+        entry.controller.abort();
+      }
+    }
+    for (const session of deps.store.list<Session>(STORE_TABLES.bot_sessions)) {
+      if (session.botId === botId) backgroundPreCompaction.invalidateSession(session.id);
+    }
+    backgroundPreCompaction.invalidateBot(botId);
+  }
 
   function recordWarmPrefixSnapshot(sessionId: string, snapshot: LiveWarmPrefixSnapshot): void {
     warmPrefixStore.record(sessionId, snapshot);
@@ -129,13 +202,13 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   function invalidateBotWarmPrefixes(botId: string): void {
     warmPrefixStore.invalidateBot(botId);
     cacheExpiryCompaction.forgetBot(botId);
-    backgroundPreCompaction.invalidateBot(botId);
+    abortAndClearBotPreCompactions(botId);
   }
 
   function invalidateSessionWarmPrefix(sessionId: string): void {
     warmPrefixStore.invalidateSession(sessionId);
     cacheExpiryCompaction.cancel(sessionId);
-    backgroundPreCompaction.invalidateSession(sessionId);
+    abortAndClearSessionPreCompaction(sessionId);
   }
 
   const cacheExpiryCompaction = new CacheExpiryCompactionScheduler({
@@ -1055,7 +1128,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     resetSessionFailures: (sessionId: string, opts?: { removeWorkspaceDocSnapshots?: boolean }) => {
       resetCompactionGuard(deps.store, sessionId);
       cacheExpiryCompaction.cancel(sessionId);
-      backgroundPreCompaction.invalidateSession(sessionId);
+      abortAndClearSessionPreCompaction(sessionId);
       warmPrefixStore.resetSession(sessionId);
       if (opts?.removeWorkspaceDocSnapshots) {
         removeSessionWorkspaceDocSnapshots(deps.store, sessionId);
@@ -1064,6 +1137,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     recordWarmPrefixSnapshot,
     invalidateBotWarmPrefixes,
     invalidateSessionWarmPrefix,
+    isPreCompactionInFlight: (sessionId: string) => preCompactionAborters.has(sessionId),
     hasPreparedPreCompaction: (bot: Bot, session: Session) => {
       const latest = latestCompaction(deps.store, bot.id, session.id);
       const modelScope = computePreCompactionModelScope(session.modelOverride ?? bot.selection);
@@ -1079,6 +1153,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       backgroundPreCompaction.prepareNow(botId, sessionId),
     beginTurn: (sessionId: string) => {
       cacheExpiryCompaction.beginTurn(sessionId);
+      abortActivePreCompactionOnly(sessionId);
       backgroundPreCompaction.beginTurn(sessionId);
     },
     observeUsage: (sessionId: string, usage?: Data, botId?: string, selectionKey?: string) =>
@@ -1089,15 +1164,17 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     },
     forgetBot: (botId: string) => {
       cacheExpiryCompaction.forgetBot(botId);
-      backgroundPreCompaction.invalidateBot(botId);
+      abortAndClearBotPreCompactions(botId);
     },
     onBackgroundPreCompactionSettingChanged: (enabled: boolean) => {
       if (!enabled) {
+        abortAllActivePreCompactions();
         backgroundPreCompaction.dispose();
       }
     },
     dispose: () => {
       cacheExpiryCompaction.dispose();
+      abortAllActivePreCompactions();
       backgroundPreCompaction.dispose();
     },
     recordMidTurnNativeCompactions,

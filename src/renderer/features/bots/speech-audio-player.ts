@@ -2,6 +2,7 @@ import type { SpeechSynthesizeResult } from '../../../shared/speech';
 
 const MIN_RELATIVE_PLAYBACK_RATE = 0.25;
 const MAX_RELATIVE_PLAYBACK_RATE = 4.0;
+export const SPEECH_AUDIO_IDLE_SUSPEND_MS = 10_000;
 
 /**
  * Clamps a relative Web Audio playback rate ratio (`targetSpeed / synthesizedSpeed`)
@@ -67,12 +68,38 @@ export interface SpeechWebAudioSession {
 
 /**
  * Lightweight Web Audio `AudioContext` + `AudioBufferSourceNode` wrapper supporting
- * instantaneous `suspend()` / `resume()` pause and live relative playback-rate changes (`0.25x–4.0x`).
+ * instantaneous `suspend()` / `resume()` pause, live relative playback-rate changes (`0.25x–4.0x`),
+ * and automatic 10-second idle `ctx.suspend()` power-saving hibernation.
  */
-export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSession {
+export function createSpeechWebAudioSession(
+  ctx: AudioContext,
+  options?: { idleSuspendMs?: number },
+): SpeechWebAudioSession {
+  const idleSuspendMs = Math.max(0, options?.idleSuspendMs ?? SPEECH_AUDIO_IDLE_SUSPEND_MS);
   let activeSource: AudioBufferSourceNode | null = null;
+  let idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
   let isPaused = false;
   let disposed = false;
+
+  function clearIdleSuspendTimer() {
+    if (idleSuspendTimer !== null) {
+      clearTimeout(idleSuspendTimer);
+      idleSuspendTimer = null;
+    }
+  }
+
+  function armIdleSuspendTimer() {
+    clearIdleSuspendTimer();
+    if (disposed) return;
+    idleSuspendTimer = setTimeout(() => {
+      idleSuspendTimer = null;
+      if (!activeSource && !disposed && ctx.state === 'running') {
+        void ctx.suspend().catch(() => {
+          // Ignore suspend failures on closed or detached audio contexts.
+        });
+      }
+    }, idleSuspendMs);
+  }
 
   function stopSource() {
     if (!activeSource) return;
@@ -93,6 +120,7 @@ export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSe
   return {
     playBuffer(buffer, playbackRate, onEnded) {
       if (disposed) return;
+      clearIdleSuspendTimer();
       stopSource();
       const source = ctx.createBufferSource();
       source.buffer = buffer;
@@ -101,6 +129,7 @@ export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSe
       source.onended = () => {
         if (activeSource === source) {
           activeSource = null;
+          armIdleSuspendTimer();
           onEnded();
         }
       };
@@ -119,6 +148,7 @@ export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSe
     },
     async pause() {
       if (disposed) return;
+      clearIdleSuspendTimer();
       isPaused = true;
       if (ctx.state !== 'running') return;
       await ctx.suspend().catch(() => {
@@ -127,6 +157,7 @@ export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSe
     },
     async resume() {
       if (disposed) return;
+      clearIdleSuspendTimer();
       isPaused = false;
       if (ctx.state !== 'suspended') return;
       await ctx.resume().catch(() => {
@@ -136,10 +167,14 @@ export function createSpeechWebAudioSession(ctx: AudioContext): SpeechWebAudioSe
     stop() {
       isPaused = false;
       stopSource();
+      if (!disposed) {
+        armIdleSuspendTimer();
+      }
     },
     dispose() {
       disposed = true;
       isPaused = false;
+      clearIdleSuspendTimer();
       stopSource();
       void ctx.close().catch(() => {
         // Best-effort AudioContext teardown.

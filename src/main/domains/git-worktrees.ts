@@ -1,11 +1,17 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { HostError, type Handlers } from '../../shared/host';
 import { preflightBranchSync, syncBranchZeroToken } from './branch-sync';
 import { optionalText, text } from './common';
-import { buildStaticSafeGitArgs, detectBlockedGitState, detectGitRepoRoot } from './git-savepoints';
+import {
+  buildAutomatedGitEnv,
+  buildStaticSafeGitArgs,
+  detectBlockedGitState,
+  detectGitRepoRoot,
+  runGitBufferAsync,
+} from './git-savepoints';
 import { within } from './skills';
 
 const repoWorktreeQueues = new Map<string, Promise<unknown>>();
@@ -168,7 +174,7 @@ function runGit(
       timeout: options?.timeoutMs ?? GIT_TIMEOUT_MS,
       maxBuffer: GIT_MAX_BUFFER,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      env: buildAutomatedGitEnv(),
     },
   );
 }
@@ -190,7 +196,7 @@ export function isGitTimeoutError(error: unknown): boolean {
   if (typeof record.message === 'string' && /maxBuffer/i.test(record.message)) return false;
   if (record.isTimeout === true) return true;
   if (record.code === 'ETIMEDOUT' || record.code === 'ABORT_ERR') return true;
-  if (record.killed === true && Boolean(record.signal)) return true;
+  if (record.killed === true && record.signal) return true;
   return typeof record.message === 'string' && /timed?\s*out/i.test(record.message);
 }
 
@@ -198,62 +204,22 @@ export function isGitTimeoutError(error: unknown): boolean {
  * Executes a Git command asynchronously off the main thread using static isolation args,
  * supporting external `AbortSignal` cancellation without conflating `maxBuffer` overflows with timeouts.
  */
-export function runGitAsync(
+export async function runGitAsync(
   cwd: string,
   args: readonly string[],
-  options?: { timeoutMs?: number; allowBuiltinFsmonitor?: boolean; signal?: AbortSignal },
+  options?: { timeoutMs?: number; allowBuiltinFsmonitor?: boolean; signal?: AbortSignal; stdin?: string | Buffer },
 ): Promise<string> {
-  const timeoutMs = options?.timeoutMs ?? GIT_TIMEOUT_MS;
-  return new Promise<string>((resolveOut, rejectOut) => {
-    const controller = new AbortController();
-    let timedOut = false;
-
-    const onExternalAbort = () => controller.abort();
-    if (options?.signal) {
-      if (options.signal.aborted) {
-        const abortErr = Object.assign(new Error('Git command aborted'), { code: 'ABORT_ERR' });
-        rejectOut(abortErr);
-        return;
-      }
-      options.signal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    timer.unref?.();
-
-    execFile(
-      'git',
-      [...buildStaticSafeGitArgs({ allowBuiltinFsmonitor: options?.allowBuiltinFsmonitor }), ...args],
-      {
-        cwd,
-        encoding: 'utf8',
-        maxBuffer: GIT_MAX_BUFFER,
-        signal: controller.signal,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-      },
-      (err, stdout) => {
-        clearTimeout(timer);
-        options?.signal?.removeEventListener('abort', onExternalAbort);
-        if (err) {
-          if (timedOut) {
-            const timeoutErr = Object.assign(new Error(`Git command timed out after ${timeoutMs}ms`), {
-              code: 'ETIMEDOUT',
-              isTimeout: true,
-              cause: err,
-            });
-            rejectOut(timeoutErr);
-            return;
-          }
-          rejectOut(err);
-          return;
-        }
-        resolveOut(stdout ?? '');
-      },
-    );
-  });
+  const out = await runGitBufferAsync(
+    cwd,
+    [...buildStaticSafeGitArgs({ allowBuiltinFsmonitor: options?.allowBuiltinFsmonitor }), ...args],
+    {
+      timeoutMs: options?.timeoutMs ?? GIT_TIMEOUT_MS,
+      maxBuffer: GIT_MAX_BUFFER,
+      signal: options?.signal,
+      stdin: options?.stdin,
+    },
+  );
+  return out.toString('utf8');
 }
 
 /**

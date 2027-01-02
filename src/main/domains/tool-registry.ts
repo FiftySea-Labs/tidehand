@@ -8,8 +8,17 @@ import {
   type ToolExposureTier,
 } from '../../shared/host';
 import { normalizeToolCallInput } from '../../shared/tool-call-args';
+import { sanitizeToolOutputNul, stripNulChars } from '../models/nul-sanitize';
 
-export { normalizeToolCallInput };
+export { normalizeToolCallInput, sanitizeToolOutputNul, stripNulChars };
+
+/**
+ * Strips embedded `\u0000` code units from tool execution outputs before storing
+ * or forwarding them to model runtimes.
+ */
+export function sanitizeToolExecutionOutput<T>(output: T): T {
+  return sanitizeToolOutputNul(output);
+}
 
 export const MAX_LIFECYCLE_INPUT_CHARS = 256_000;
 
@@ -517,14 +526,27 @@ function splitWords(value: string): string[] {
     .filter((token) => token.length > 0);
 }
 
+function compareLexicographicCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function formatDeferredCatalogIndex(deferred: readonly BuiltinToolSpec[], maxLength = 220): string {
-  const groups = new Map<string, string[]>();
+  const groups = new Map<string, Set<string>>();
   for (const item of deferred) {
-    const list = groups.get(item.domain) ?? [];
-    list.push(item.name);
-    groups.set(item.domain, list);
+    let set = groups.get(item.domain);
+    if (!set) {
+      set = new Set<string>();
+      groups.set(item.domain, set);
+    }
+    set.add(item.name);
   }
-  const summary = [...groups.entries()].map(([domain, names]) => `${domain}.{${names.join(',')}}`).join('; ');
+  const sortedDomains = [...groups.keys()].sort(compareLexicographicCodeUnit);
+  const summary = sortedDomains
+    .map((domain) => {
+      const names = [...(groups.get(domain) ?? [])].sort(compareLexicographicCodeUnit);
+      return `${domain}.{${names.join(',')}}`;
+    })
+    .join('; ');
   return summary.length > maxLength ? `${summary.slice(0, maxLength - 3)}...` : summary;
 }
 
@@ -620,14 +642,14 @@ export function executeToolSearch(deferred: readonly BuiltinToolSpec[], rawArgs:
         };
   });
 
-  return {
+  return sanitizeToolOutputNul({
     tools,
     totalDeferred: deferred.length,
     hint:
       tools.length > 0
         ? `Run a tool with ${TOOL_CALL_NAME}({ name, arguments }). Call ${TOOL_DESCRIBE_NAME} for tools without inputSchema.`
         : `No matching deferred tool. Available: ${formatDeferredCatalogIndex(deferred)}`,
-  };
+  });
 }
 
 const KNOWN_TOOL_DOMAIN_PREFIXES = new Set([
@@ -704,9 +726,9 @@ export function executeToolDescribe(available: readonly BuiltinToolSpec[], rawAr
     });
   }
 
-  return {
+  return sanitizeToolOutputNul({
     tools,
     ...(notFound.length > 0 ? { notFound } : {}),
     hint: `Invoke deferred tools via ${TOOL_CALL_NAME}({ name, arguments }) or direct tools by name.`,
-  };
+  });
 }

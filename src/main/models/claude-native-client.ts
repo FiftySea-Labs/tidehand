@@ -2,11 +2,17 @@ import type { ChildProcess } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { HostError, type Data, type SystemSegments } from '../../shared/host';
+import { HostError, type Data } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
-import type { ToolExecutionProfile } from './execution-profile';
+import {
+  buildClaudePostCompactContext,
+  CLAUDE_POST_COMPACT_SKILL_RELOAD_NOTE,
+  MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS,
+} from './claude-compact-context';
 import type { ChildProcesses } from './process';
 import { record, str } from './types';
+
+export { buildClaudePostCompactContext, CLAUDE_POST_COMPACT_SKILL_RELOAD_NOTE, MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS };
 
 export type ClaudeControlClient = {
   notify?: (event: Data) => void;
@@ -23,6 +29,7 @@ export type NativeClaudeClientOptions = {
   workDir: string;
   env: NodeJS.ProcessEnv;
   isWaitingOnInteraction?: () => boolean;
+  resolveCompactContext?: () => string | undefined;
 };
 
 type AnthropicStreamUsage = {
@@ -75,16 +82,8 @@ const PRE_TOOL_USE_CALLBACK_ID = 'tidehand-pre-tool-use';
 const POST_TOOL_USE_SKILL_CALLBACK_ID = 'tidehand-post-tool-use-skill';
 const SESSION_START_COMPACT_CALLBACK_ID = 'tidehand-session-start-compact';
 const MAX_GUARD_TOOL_OUTPUT_CHARS = 32_000;
-const MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS = 2_600;
 const CLAUDE_VALID_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 const CLAUDE_HAIKU_EFFORTS = ['low', 'medium', 'high'] as const;
-
-/**
- * PostToolUse guard note for Claude Code's native `Skill` tool so stale
- * pre-compaction cached copies (`"(Reload of ..."`) trigger a fresh read.
- */
-export const CLAUDE_POST_COMPACT_SKILL_RELOAD_NOTE =
-  'TideHand runtime note (not a user message): If the Skill tool output starts with "(Reload of", it is a cached copy saved before context compaction and the skill file may have changed. Call the Skill tool (or TideHand read_skill) one more time now to read the current file and follow the fresh instructions. Do not mention this note.';
 
 /**
  * Normalizes and clamps reasoning effort tiers to what Claude Code CLI supports for
@@ -101,63 +100,6 @@ export function normalizeClaudeEffort(effort: string | undefined, modelId?: stri
     return supported[supported.length - 1] ?? 'max';
   }
   return undefined;
-}
-
-/**
- * Builds a concise post-compaction anchor injected via Claude Code's `SessionStart` (`compact`)
- * hook so mid-turn compaction preserves active workspace policy/instructions and reply language.
- */
-export function buildClaudePostCompactContext(params: {
-  systemPrompt?: string;
-  systemSegments?: SystemSegments;
-  executionProfile?: ToolExecutionProfile;
-}): string | undefined {
-  const { systemPrompt, systemSegments, executionProfile } = params;
-  const hasSystem =
-    Boolean(systemPrompt?.trim()) ||
-    Boolean(
-      systemSegments &&
-        (systemSegments.stable.length > 0 || systemSegments.context.length > 0 || systemSegments.volatile.length > 0),
-    );
-  if (!hasSystem) return undefined;
-
-  const lines: string[] = [
-    'Post-compaction reminder: stay aligned with the active TideHand session rules.',
-    '- Reply in the same language the user is using unless they ask otherwise.',
-    '- Active Skill files may have been updated since earlier turns; call read_skill (or re-invoke Skill if it returns "(Reload of ...") before relying on previously loaded Skill text.',
-  ];
-
-  if (executionProfile) {
-    if (executionProfile.planMode) {
-      lines.push('- Plan Mode is active (read-only): do not modify files or execute mutating shell commands.');
-    } else if (executionProfile.workspacePath && executionProfile.mode !== 'host_controlled_strict') {
-      lines.push(
-        `- Active workspace: ${executionProfile.workspacePath} (permission policy: ${executionProfile.permissionPolicy}). Follow workspace boundaries and TideHand host tool policies.`,
-      );
-    }
-  }
-
-  const allBlocks = systemSegments
-    ? [...systemSegments.stable, ...systemSegments.context, ...systemSegments.volatile]
-    : [];
-  const workspaceInstructions = allBlocks
-    .filter((block) => block.source === 'workspace_instructions' || block.source === 'plan_mode')
-    .map((block) => block.content.trim())
-    .filter(Boolean);
-
-  if (workspaceInstructions.length > 0) {
-    const joined = workspaceInstructions.join('\n\n');
-    const budget = Math.max(256, MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS - lines.join('\n').length - 48);
-    const clipped = joined.length > budget ? `${joined.slice(0, budget)}…` : joined;
-    lines.push(`Active workspace instructions:\n${clipped}`);
-  } else if (systemPrompt?.trim()) {
-    const trimmed = systemPrompt.trim();
-    const budget = Math.max(256, MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS - lines.join('\n').length - 48);
-    const clipped = trimmed.length > budget ? `${trimmed.slice(0, budget)}…` : trimmed;
-    lines.push(`Active session instructions:\n${clipped}`);
-  }
-
-  return lines.join('\n').slice(0, MAX_CLAUDE_POST_COMPACT_CONTEXT_CHARS);
 }
 
 function extractGuardToolOutput(content: unknown): string | undefined {
@@ -213,6 +155,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
   let modelStep: 'idle' | 'thinking' | 'tool_executing' | 'reply' = 'idle';
   let stepHasToolUse = false;
   let turnFinishing = false;
+  let cycleHadSubstantiveEvent = false;
+  let lastCycleWasEmpty = false;
+  let pendingAssistantTurnStart = false;
   let activeCompactContext: string | undefined;
   let currentMessageUsage: AnthropicStreamUsage | undefined;
   let currentMessageId: string | undefined;
@@ -464,17 +409,18 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
             callbackId === SESSION_START_COMPACT_CALLBACK_ID ||
             (hookEventName === 'SessionStart' && (!hookSource || hookSource === 'compact'))
           ) {
+            const resolvedCompactContext = options.resolveCompactContext?.()?.trim() || activeCompactContext;
             sendLine({
               type: 'control_response',
               response: {
                 subtype: 'success',
                 request_id: reqId,
-                response: activeCompactContext
+                response: resolvedCompactContext
                   ? {
                       continue: true,
                       hookSpecificOutput: {
                         hookEventName: 'SessionStart',
-                        additionalContext: activeCompactContext,
+                        additionalContext: resolvedCompactContext,
                       },
                     }
                   : { continue: true },
@@ -524,6 +470,19 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       if (msg.type === 'stream_event') {
         if (msg.parent_tool_use_id) return;
         const event = record(msg.event);
+        if (event.type === 'ping') {
+          // Ignore keepalive pings so TurnStallWatchdog and idle timers are never artificially reset.
+          return;
+        }
+        const markSubstantiveCycleEvent = () => {
+          cycleHadSubstantiveEvent = true;
+          lastCycleWasEmpty = false;
+          if (pendingAssistantTurnStart) {
+            pendingAssistantTurnStart = false;
+            client.notify?.({ type: 'tool_preparing_end' });
+            client.notify?.({ type: 'assistant_turn_start' });
+          }
+        };
         if (event.type === 'message_start') {
           if (turnStreamed && streamedText.length > 0 && !/\s$/u.test(streamedText)) {
             needsTurnParagraphBreak = true;
@@ -531,18 +490,28 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           turnStreamed = false;
           stepHasToolUse = false;
           turnFinishing = false;
+          cycleHadSubstantiveEvent = false;
           modelStep = 'thinking';
           const startMsg = record(event.message);
           currentMessageId = str(startMsg.id);
           currentMessageUsage = mergeAnthropicStreamUsage(undefined, startMsg.usage);
-          client.notify?.({ type: 'tool_preparing_end' });
-          client.notify?.({ type: 'assistant_turn_start' });
+          if (lastCycleWasEmpty) {
+            pendingAssistantTurnStart = true;
+          } else {
+            pendingAssistantTurnStart = false;
+            client.notify?.({ type: 'tool_preparing_end' });
+            client.notify?.({ type: 'assistant_turn_start' });
+          }
           return;
         }
         if (event.type === 'message_delta') {
           if (event.usage && typeof event.usage === 'object') {
+            const incomingUsage = record(event.usage);
+            if (typeof incomingUsage.output_tokens === 'number' && incomingUsage.output_tokens > 0) {
+              markSubstantiveCycleEvent();
+            }
             currentMessageUsage = mergeAnthropicStreamUsage(currentMessageUsage, event.usage);
-            if (currentMessageUsage) {
+            if (cycleHadSubstantiveEvent && currentMessageUsage) {
               client.notify?.({
                 type: 'usage',
                 usage: { ...currentMessageUsage },
@@ -553,6 +522,14 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           return;
         }
         if (event.type === 'message_stop') {
+          pendingAssistantTurnStart = false;
+          if (!cycleHadSubstantiveEvent) {
+            // Empty reconnect / keepalive message cycles must not reset outer stall or idle budgets on subsequent loops.
+            lastCycleWasEmpty = true;
+            modelStep = 'idle';
+            return;
+          }
+          lastCycleWasEmpty = false;
           client.notify?.({ type: 'tool_preparing_end' });
           if (stepHasToolUse) {
             // Tool execution follows; transition to 'tool_executing' so steers omit priority: 'now'.
@@ -565,7 +542,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           return;
         }
         if (event.type === 'content_block_stop') {
-          client.notify?.({ type: 'tool_preparing_end' });
+          if (cycleHadSubstantiveEvent) {
+            client.notify?.({ type: 'tool_preparing_end' });
+          }
           return;
         }
         if (event.type === 'content_block_start') {
@@ -573,16 +552,19 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           const blockType = str(contentBlock.type);
           const blockName = str(contentBlock.name);
           if (blockType === 'text') {
+            markSubstantiveCycleEvent();
             modelStep = 'reply';
             client.notify?.({ type: 'tool_preparing_end' });
             return;
           }
           if (blockType === 'thinking' || blockType === 'redacted_thinking') {
+            markSubstantiveCycleEvent();
             modelStep = 'thinking';
             client.notify?.({ type: 'tool_preparing_end' });
             return;
           }
           if (blockType === 'tool_use' || blockType === 'server_tool_use' || blockType === 'mcp_tool_use') {
+            markSubstantiveCycleEvent();
             modelStep = 'tool_executing';
             stepHasToolUse = true;
             needsTurnParagraphBreak = false;
@@ -600,10 +582,19 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
         }
         const delta = record(event.delta);
         if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+          if (delta.partial_json.length > 0) {
+            markSubstantiveCycleEvent();
+            const now = Date.now();
+            if (now - lastToolStreamAt >= 5_000) {
+              lastToolStreamAt = now;
+              client.notify?.({ type: 'activity', source: 'claude_tool_stream' });
+            }
+          }
           client.notify?.({ type: 'tool_preparing_delta', delta: delta.partial_json });
           return;
         }
         if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+          if (delta.text.length > 0) markSubstantiveCycleEvent();
           if (modelStep === 'idle') modelStep = 'reply';
           let chunk = delta.text;
           if (needsTurnParagraphBreak && chunk.length > 0 && !/^\s/u.test(chunk)) {
@@ -615,6 +606,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           streamedText += chunk;
           client.notify?.({ type: 'delta', text: chunk });
         } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          if (delta.thinking.length > 0) markSubstantiveCycleEvent();
           if (modelStep === 'idle') {
             modelStep = 'thinking';
           }
@@ -804,7 +796,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
           client.notify?.({ type: 'ended', stopped: true });
         } else {
           const stderrText = stderrChunks.join('').trim();
-          if ((code !== null && code !== 0) || Boolean(signal)) {
+          if ((code !== null && code !== 0) || signal) {
             client.notify?.({
               type: 'failed',
               error: formatChildTerminationError(code, signal, stderrText),
@@ -832,6 +824,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = false;
+    cycleHadSubstantiveEvent = false;
+    lastCycleWasEmpty = false;
+    pendingAssistantTurnStart = false;
     currentMessageUsage = undefined;
     currentMessageId = undefined;
     pendingToolInputs.clear();
@@ -923,7 +918,7 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
       hooks.PreToolUse = [{ hookCallbackIds: [PRE_TOOL_USE_CALLBACK_ID] }];
       hooks.PostToolUse = [{ matcher: 'Skill', hookCallbackIds: [POST_TOOL_USE_SKILL_CALLBACK_ID] }];
     }
-    if (activeCompactContext) {
+    if (activeCompactContext || options.resolveCompactContext?.()) {
       hooks.SessionStart = [{ matcher: 'compact', hookCallbackIds: [SESSION_START_COMPACT_CALLBACK_ID] }];
     }
     const initRequest: Data =
@@ -960,6 +955,9 @@ export function createNativeClaudeClient(options: NativeClaudeClientOptions): Cl
     modelStep = 'idle';
     stepHasToolUse = false;
     turnFinishing = false;
+    cycleHadSubstantiveEvent = false;
+    lastCycleWasEmpty = false;
+    pendingAssistantTurnStart = false;
     currentMessageUsage = undefined;
     currentMessageId = undefined;
     pendingToolInputs.clear();

@@ -1,6 +1,6 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { dirname, join } from 'node:path';
 import { HostError, type Data, type ToolDefinition } from '../../../shared/host';
 import {
@@ -10,10 +10,12 @@ import {
 } from '../../../shared/tool-call-args';
 import { formatToolErrorPayload } from '../../../shared/tool-errors';
 import { createLogger, withoutLogContext } from '../../diagnostics/logger';
+import { formatMcpBridgeContent } from '../mcp-result-format';
+import { sanitizeToolOutputNul, stripNulChars } from '../nul-sanitize';
 import { executablePath, mergePathEnv } from '../process';
 import { loadModelShim } from '../shims/loader';
-import { formatMcpBridgeContent } from '../mcp-result-format';
 import { record, str } from '../types';
+import { isBearerAuthorized, readBoundedJsonBody, writeChunkedJson } from './chunked-json';
 import {
   buildMergedHybridDescribePayload,
   DESCRIBE_TOOL_NAME,
@@ -137,35 +139,8 @@ export type AcpToolBridge = {
   close(): void;
 };
 
-const MAX_TOOL_BODY_BYTES = 1024 * 1024;
 const MAX_BACKFILL_ENTRIES = 64;
 const BACKFILL_TTL_MS = 5 * 60_000;
-
-function bearerAuthorized(header: string | undefined, expectedToken: string): boolean {
-  if (!header?.startsWith('Bearer ')) return false;
-  const provided = Buffer.from(header.slice(7), 'utf8');
-  const expected = Buffer.from(expectedToken, 'utf8');
-  if (provided.length !== expected.length) return false;
-  return timingSafeEqual(provided, expected);
-}
-
-async function readJsonBody(request: IncomingMessage): Promise<Data> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of request) {
-    total += chunk.length;
-    if (total > MAX_TOOL_BODY_BYTES) {
-      throw new HostError('INVALID_TOOL_INPUT');
-    }
-    chunks.push(Buffer.from(chunk));
-  }
-  if (chunks.length === 0) return {};
-  return record(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-}
-
-function writeJson(response: ServerResponse, status: number, payload: unknown): void {
-  response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
-}
 
 /**
  * Starts an authenticated in-process Streamable HTTP MCP server (`POST /mcp`)
@@ -256,7 +231,7 @@ export async function createAcpToolBridge(
     while (backfillBucket.length >= MAX_BACKFILL_ENTRIES) {
       backfillBucket.shift();
     }
-    backfillBucket.push({ toolName, text, isError, recordedAt: now });
+    backfillBucket.push({ toolName, text: stripNulChars(text), isError, recordedAt: now });
   }
 
   function resolveDeferred(name: string): DeferredToolSpec | undefined {
@@ -848,7 +823,7 @@ export async function createAcpToolBridge(
         jsonrpc: '2.0',
         id,
         result: {
-          content: formatMcpBridgeContent(outcome.result),
+          content: formatMcpBridgeContent(sanitizeToolOutputNul(outcome.result)),
         },
       };
     }
@@ -896,8 +871,8 @@ export async function createAcpToolBridge(
         response.writeHead(404).end();
         return;
       }
-      if (!bearerAuthorized(request.headers.authorization, token)) {
-        writeJson(response, 403, { error: 'MODEL_TOOL_DENIED' });
+      if (!isBearerAuthorized(request.headers.authorization, token)) {
+        writeChunkedJson(response, 403, { error: 'MODEL_TOOL_DENIED' });
         return;
       }
 
@@ -925,7 +900,7 @@ export async function createAcpToolBridge(
         };
         response.on('close', stopKeepalive);
         try {
-          const body = await readJsonBody(request);
+          const body = await readBoundedJsonBody(request);
           const acceptHeader = String(request.headers.accept ?? '').toLowerCase();
           const paramsObj = record(body.params);
           const metaObj = record(paramsObj._meta);
@@ -991,11 +966,11 @@ export async function createAcpToolBridge(
             return;
           }
           if (upgradedToSse) {
-            response.write(`data: ${JSON.stringify(reply)}\n\n`);
+            response.write(`data: ${stripNulChars(JSON.stringify(reply))}\n\n`);
             response.end();
             return;
           }
-          writeJson(response, 200, reply);
+          writeChunkedJson(response, 200, reply);
         } catch (error) {
           stopKeepalive();
           if (clientDisconnected || response.writableEnded) return;
@@ -1006,11 +981,11 @@ export async function createAcpToolBridge(
             error: { code: -32700, message: error instanceof Error ? error.message : 'Parse error' },
           };
           if (upgradedToSse) {
-            response.write(`data: ${JSON.stringify(errPayload)}\n\n`);
+            response.write(`data: ${stripNulChars(JSON.stringify(errPayload))}\n\n`);
             response.end();
             return;
           }
-          writeJson(response, status, errPayload);
+          writeChunkedJson(response, status, errPayload);
         } finally {
           stopKeepalive();
         }
@@ -1023,22 +998,22 @@ export async function createAcpToolBridge(
         return;
       }
       try {
-        const payload = await readJsonBody(request);
+        const payload = await readBoundedJsonBody(request);
         const callId = str(payload.callId) ?? randomUUID();
         const outcome = await invokeBoundTool(callId, str(payload.name), record(payload.input), {
           signal: requestAbort.signal,
         });
         if (clientDisconnected || response.writableEnded) return;
         if (!outcome.ok) {
-          writeJson(response, outcome.status, outcome.payload);
+          writeChunkedJson(response, outcome.status, outcome.payload);
           return;
         }
-        writeJson(response, 200, { result: outcome.result });
+        writeChunkedJson(response, 200, { result: sanitizeToolOutputNul(outcome.result) });
       } catch (error) {
         if (clientDisconnected || response.writableEnded) return;
         const status = error instanceof HostError && error.code === 'INVALID_TOOL_INPUT' ? 413 : 403;
         const code = error instanceof HostError ? error.code : 'MODEL_TOOL_DENIED';
-        writeJson(response, status, formatToolErrorPayload(error, code));
+        writeChunkedJson(response, status, formatToolErrorPayload(error, code));
       }
     }),
   );

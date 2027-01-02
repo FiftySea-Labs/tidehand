@@ -26,6 +26,7 @@ import { AttentionLocationBody } from './attention/AttentionLocationBody';
 import { AttentionScenarioPreview } from './attention/AttentionScenarioPreview';
 import { AttentionStructuredInputBody } from './attention/AttentionStructuredInputBody';
 import { useAttentionActionGuard } from './attention/AttentionTrustUpgradeButton';
+import { useAttentionSwapGuard } from './attention/attentionSwapGuard';
 import { resolveAttentionLocalizedText, translateAttentionKey } from './attention/attentionCardHelpers';
 import { AttentionCardHeader } from './attention-card/AttentionCardHeader';
 import { mapMobileAttentionIcon } from './attention-card/helpers';
@@ -73,6 +74,11 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
   const [fullPayloadUnlocked, setFullPayloadUnlocked] = useState(false);
   const [loadingFull, setLoadingFull] = useState(false);
   const { submitting, actionError, clearActionError, runGuarded } = useAttentionActionGuard(language);
+  const { isSwapGuardActive, isSwapGuardBlocked, recordDecisionSubmitted } = useAttentionSwapGuard(
+    item.id,
+    item.status === 'pending',
+  );
+  const effectiveSubmitting = submitting || isSwapGuardActive;
 
   useEffect(() => {
     setArmedHighRisk(false);
@@ -173,7 +179,13 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
 
   const handleApproval = useCallback(
     async (decision: 'allow' | 'deny', rememberForSession = false, rememberForRun = false) => {
-      if (submitting || delegatedToOwner || (decision === 'allow' && (isTruncatedLocked || missingContext))) return;
+      if (
+        submitting ||
+        isSwapGuardBlocked() ||
+        delegatedToOwner ||
+        (decision === 'allow' && (isTruncatedLocked || missingContext))
+      )
+        return;
       if (decision === 'allow' && highRisk && !armedHighRisk) {
         if (Platform.OS === 'ios') {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {
@@ -184,6 +196,8 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
         return;
       }
       await runGuarded(async () => {
+        if (isSwapGuardBlocked()) return;
+        recordDecisionSubmitted();
         if (Platform.OS === 'ios') {
           void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
             // Best-effort haptics
@@ -202,11 +216,13 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
       canRememberForRun,
       canRememberForSession,
       highRisk,
+      isSwapGuardBlocked,
       isTruncatedLocked,
       missingContext,
       delegatedToOwner,
       item.id,
       onRespond,
+      recordDecisionSubmitted,
       runGuarded,
       submitting,
     ],
@@ -214,9 +230,11 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
 
   const handleRespondAllowAnswer = useCallback(
     async (answer: string) => {
+      if (isSwapGuardBlocked()) return;
+      recordDecisionSubmitted();
       await onRespond(item.id, 'allow', { answer });
     },
-    [item.id, onRespond],
+    [isSwapGuardBlocked, item.id, onRespond, recordDecisionSubmitted],
   );
 
   const handleDeny = useCallback(() => handleApproval('deny'), [handleApproval]);
@@ -260,7 +278,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
         highRiskLabel={translateAny('attention.risk.high')}
         mediumRiskLabel={translateAny('attention.risk.medium')}
         expiryText={expiryText || undefined}
-        canClose={item.status === 'pending' && isInput && !submitting}
+        canClose={item.status === 'pending' && isInput && !effectiveSubmitting}
         language={language}
         onClose={() => void handleDeny()}
       />
@@ -363,7 +381,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             language={language}
             sourceBotId={sourceBotId}
             sourceSessionId={sourceSessionId}
-            submitting={submitting}
+            submitting={effectiveSubmitting}
             actionError={actionError}
             runGuarded={runGuarded}
             onRespondAllow={handleRespondAllowAnswer}
@@ -378,7 +396,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             isMcpSetup={isMcpSetup}
             isAskUser={isAskUser}
             askQuestions={askQuestions}
-            submitting={submitting}
+            submitting={effectiveSubmitting}
             actionError={actionError}
             runGuarded={runGuarded}
             onRespondAllow={handleRespondAllowAnswer}
@@ -395,7 +413,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
             armedHighRisk={armedHighRisk}
             missingContext={missingContext}
             isTruncatedLocked={isTruncatedLocked}
-            submitting={submitting}
+            submitting={effectiveSubmitting}
             actionError={actionError}
             canRememberForRun={canRememberForRun}
             canRememberForSession={canRememberForSession}
@@ -407,14 +425,28 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               (item.expiresAt === undefined || item.expiresAt > Date.now())
             }
             onRespondSwitchOffer={
-              props.onRespondSwitchOffer ? (params) => runGuarded(() => props.onRespondSwitchOffer!(params)) : undefined
+              props.onRespondSwitchOffer
+                ? (params) => {
+                    if (isSwapGuardBlocked()) return Promise.resolve();
+                    return runGuarded(async () => {
+                      if (isSwapGuardBlocked()) return;
+                      recordDecisionSubmitted();
+                      await props.onRespondSwitchOffer!(params);
+                    });
+                  }
+                : undefined
             }
             onApproval={handleApproval}
             onUpgradeTrusted={
               onUpgradeTrusted
                 ? () => {
+                    if (isSwapGuardBlocked()) return;
                     if (item.expiresAt !== undefined && item.expiresAt <= Date.now()) return;
-                    void runGuarded(() => onUpgradeTrusted());
+                    void runGuarded(async () => {
+                      if (isSwapGuardBlocked()) return;
+                      recordDecisionSubmitted();
+                      await onUpgradeTrusted();
+                    });
                   }
                 : undefined
             }

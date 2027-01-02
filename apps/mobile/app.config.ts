@@ -273,6 +273,7 @@ export default {
       './plugins/with-android-release-optimization',
       './plugins/with-android-large-screen-rotation',
       './plugins/with-android-optional-features',
+      './plugins/with-android-discarded-saved-state',
     ],
     experiments: {
       typedRoutes: true,

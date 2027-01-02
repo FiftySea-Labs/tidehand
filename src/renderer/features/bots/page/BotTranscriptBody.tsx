@@ -22,8 +22,11 @@ import {
 import type { ChatScrollController } from '../../../shared/execution/chat-scroll';
 import {
   alignVirtualizedMessageToTop,
+  createOpenAttentionScrollAnchor,
+  createVirtualRowMeasureRef,
   jumpToVirtualizedMessage,
   registerActiveChatJumpHandler,
+  schedulePostJumpRemeasure,
   type ChatMessageJumpOptions,
 } from '../../../shared/execution/chat-virtual-jump';
 import { ChatUnreadDivider } from '../../../shared/execution/ChatUnreadDivider';
@@ -257,6 +260,12 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
   const [scrollMargin, setScrollMargin] = createSignal(0);
   let virtualRootEl: HTMLDivElement | undefined;
   let pinClearTimer: ReturnType<typeof setTimeout> | undefined;
+  let cancelPostJumpRemeasure: (() => void) | undefined;
+
+  const setActiveRemeasureCancel = (nextCancel: () => void) => {
+    cancelPostJumpRemeasure?.();
+    cancelPostJumpRemeasure = nextCancel;
+  };
 
   function pinJumpTarget(id: string | undefined) {
     if (pinClearTimer) {
@@ -274,6 +283,8 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
 
   onCleanup(() => {
     if (pinClearTimer) clearTimeout(pinClearTimer);
+    cancelPostJumpRemeasure?.();
+    cancelPostJumpRemeasure = undefined;
   });
 
   const keptIndexes = createMemo(() => {
@@ -343,6 +354,44 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
       : undefined,
   });
 
+  const virtualRowMeasure = createVirtualRowMeasureRef<HTMLDivElement>((el) => virtualizer.measureElement(el));
+
+  const readExpectedVirtualRowSize = (index: number): number | undefined => {
+    const found = untrack(() => virtualizer.getVirtualItems()).find((item) => item.index === index);
+    return found?.size;
+  };
+
+  const attentionScrollAnchor = createOpenAttentionScrollAnchor({
+    getScrollElement: () => props.getScrollElement?.() ?? null,
+    adjustScrollTop: props.scrollController
+      ? (computeNextTop) => props.scrollController!.adjustScrollTopProgrammatically(computeNextTop)
+      : undefined,
+  });
+
+  createEffect(
+    () => props.getScrollElement?.(),
+    (scroller) => {
+      attentionScrollAnchor.attach(scroller);
+    },
+  );
+
+  createEffect(
+    () => [unifiedItems().length, virtualizer.getTotalSize()] as const,
+    ([count, total], prev) => {
+      if (!prev) return;
+      if (count > prev[0] || total > prev[1]) {
+        queueMicrotask(() => {
+          attentionScrollAnchor.reconcileAfterUpstreamGrowth();
+        });
+      }
+    },
+  );
+
+  onCleanup(() => {
+    attentionScrollAnchor.dispose();
+    queueMicrotask(() => virtualizer.measureElement(null));
+  });
+
   function syncScrollMargin() {
     const scroller = props.getScrollElement?.();
     if (!scroller || !virtualRootEl) {
@@ -370,7 +419,16 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
     isVirtualized: () => virtualizer.isVirtualized(),
     resolveIndex: (messageId) => itemIndexById().get(messageId) ?? -1,
     getItemStart: (index) => virtualizer.itemStart(index),
-    scrollToIndex: (index, options) => virtualizer.scrollToIndex(index, options),
+    scrollToIndex: (index, options) => {
+      virtualizer.scrollToIndex(index, options);
+      setActiveRemeasureCancel(
+        schedulePostJumpRemeasure({
+          scroller: props.getScrollElement?.(),
+          measureElement: (el) => virtualizer.measureElement(el),
+          getExpectedSize: readExpectedVirtualRowSize,
+        }),
+      );
+    },
     jumpToMessage: (messageId, options) =>
       jumpToVirtualizedMessage({
         scroller: props.getScrollElement?.(),
@@ -379,6 +437,9 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
         isVirtualized: virtualizer.isVirtualized(),
         pinMessageId: pinJumpTarget,
         scrollToIndex: (idx, scrollOpts) => virtualizer.scrollToIndex(idx, scrollOpts),
+        measureElement: (el) => virtualizer.measureElement(el),
+        getExpectedSize: readExpectedVirtualRowSize,
+        onScheduleCancel: setActiveRemeasureCancel,
         unpinForNavigation: () => props.scrollController?.unpinForNavigation(),
         highlight: options?.highlight,
         behavior: options?.behavior,
@@ -392,6 +453,9 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
           isVirtualized: virtualizer.isVirtualized(),
           pinMessageId: pinJumpTarget,
           scrollToIndex: (idx, scrollOpts) => virtualizer.scrollToIndex(idx, scrollOpts),
+          measureElement: (el) => virtualizer.measureElement(el),
+          getExpectedSize: readExpectedVirtualRowSize,
+          onScheduleCancel: setActiveRemeasureCancel,
           adjustScrollTop: props.scrollController
             ? (computeNextTop) => props.scrollController!.adjustScrollTopProgrammatically(computeNextTop)
             : undefined,
@@ -642,18 +706,21 @@ export function BotTranscriptBody(props: BotTranscriptBodyProps) {
                   const resolved = () => itemById().get(String(vItem().key)) ?? unifiedItems()[vItem().index];
                   return (
                     <Show when={resolved()}>
-                      {(item) => (
-                        <div
-                          class="transcript-virtual-row"
-                          data-index={vItem().index}
-                          ref={(el) => virtualizer.measureElement(el)}
-                          style={{
-                            transform: `translateY(${Math.max(0, vItem().start - virtualizer.scrollMargin())}px)`,
-                          }}
-                        >
-                          {renderMessageItem(item)}
-                        </div>
-                      )}
+                      {(item) => {
+                        virtualRowMeasure.registerRowCleanup(onCleanup);
+                        return (
+                          <div
+                            class="transcript-virtual-row"
+                            data-index={vItem().index}
+                            ref={virtualRowMeasure.ref}
+                            style={{
+                              transform: `translateY(${Math.max(0, vItem().start - virtualizer.scrollMargin())}px)`,
+                            }}
+                          >
+                            {renderMessageItem(item)}
+                          </div>
+                        );
+                      }}
                     </Show>
                   );
                 }}

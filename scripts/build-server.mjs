@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, cpSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build } from 'vite';
 import { createViteBuildDefines, resolveBuildInfo } from './build-info.mjs';
+import { viteAsciiPlugin } from './vite-ascii-plugin.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
@@ -22,40 +23,50 @@ function isExternal(id) {
 
 export async function buildHeadlessServer(mode = 'production') {
   const buildInfo = resolveBuildInfo({ rootDir: root });
+  const cjsPlugins = mode === 'production' ? [viteAsciiPlugin()] : [];
+  const define = {
+    __TIDEHAND_TEST_BUILD__: JSON.stringify(mode === 'development'),
+    ...createViteBuildDefines(buildInfo),
+  };
   rmSync(resolve(root, 'out/server'), { recursive: true, force: true });
-  await build({
-    root,
-    mode,
-    configFile: false,
-    publicDir: false,
-    logLevel: 'warn',
-    define: {
-      __TIDEHAND_TEST_BUILD__: JSON.stringify(mode === 'development'),
-      ...createViteBuildDefines(buildInfo),
-    },
-    build: {
-      sourcemap: mode === 'development',
-      minify: false,
-      emptyOutDir: true,
-      target: 'node24',
-      outDir: 'out/server',
-      lib: {
-        entry: { cli: resolve(root, 'src/main/server/cli.ts') },
-        formats: ['cjs'],
-      },
-      rollupOptions: {
-        external: isExternal,
-        output: {
-          format: 'cjs',
-          entryFileNames: '[name].cjs',
+  for (const [entryName, entryRelPath, emptyOutDir] of [
+    ['cli', 'src/main/server/cli.ts', true],
+    ['spreadsheet-worker', 'src/main/domains/projects/spreadsheet-worker.ts', false],
+  ]) {
+    await build({
+      root,
+      mode,
+      configFile: false,
+      publicDir: false,
+      logLevel: 'warn',
+      define,
+      plugins: cjsPlugins,
+      build: {
+        sourcemap: mode === 'development',
+        minify: false,
+        emptyOutDir,
+        target: 'node24',
+        outDir: 'out/server',
+        lib: {
+          entry: { [entryName]: resolve(root, entryRelPath) },
+          formats: ['cjs'],
+        },
+        rollupOptions: {
+          external: isExternal,
+          output: {
+            format: 'cjs',
+            entryFileNames: '[name].cjs',
+          },
         },
       },
-    },
-  });
+    });
+  }
   const outFile = resolve(root, 'out/server/cli.cjs');
-  const bundled = readFileSync(outFile, 'utf8');
-  if (/require\(["']electron["']\)/.test(bundled)) {
-    throw new Error('Headless server bundle must not require("electron")');
+  for (const builtName of ['out/server/cli.cjs', 'out/server/spreadsheet-worker.cjs']) {
+    const bundled = readFileSync(resolve(root, builtName), 'utf8');
+    if (/require\(["']electron["']\)/.test(bundled)) {
+      throw new Error(`Headless server bundle must not require("electron"): ${builtName}`);
+    }
   }
   try {
     chmodSync(outFile, 0o755);

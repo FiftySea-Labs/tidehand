@@ -16,7 +16,8 @@ import {
 } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { evaluateCapabilities } from '../capabilities/registry';
-import { assembleBotSystemContext } from '../context/assemblers';
+import { sortDeterministicStrings } from '../capabilities/evaluate-run';
+import { assembleBotSystemContext, type AssembleBotSystemContextInput } from '../context/assemblers';
 import { toPromptMemories } from '../context/memory-helpers';
 import { computeSegmentTokenBreakdown } from '../context/segments';
 import { estimateTokens, MCP_PROGRESSIVE_DISCOVERY_THRESHOLD } from '../context/tokens';
@@ -37,7 +38,90 @@ import { isShellAllowed } from './shell-tool';
 import { discoverWorkspaceSkills } from './skill-files';
 import { SYSTEM_SKILL_MANIFEST } from './system-skills';
 
-export { estimateTokens, EXTENDED_CONTEXT_SOFT_CAP };
+export { estimateTokens, EXTENDED_CONTEXT_SOFT_CAP, sortDeterministicStrings };
+
+const PURE_COMPACTION_INDICATOR_RE =
+  /^(?:>\s*)?(?:\*+|_+)?\[?(?:Context\s+compacted|Conversation\s+compacted|Compacted\s+conversation\s+summary\s*:?|\u4e0a\u4e0b\u6587\u5df2\u538b\u7f29|\u5bf9\u8bdd\u5df2\u538b\u7f29)(?:\s*\([^)\r\n]{1,80}\))?\]?(?:\*+|_+)?\s*$/iu;
+
+export function isCompactionIndicatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.length > 0 && PURE_COMPACTION_INDICATOR_RE.test(trimmed);
+}
+
+export function stripCompactionIndicatorLines(raw: string | undefined | null): string {
+  if (typeof raw !== 'string' || !raw.trim()) return '';
+  return raw
+    .split(/\r?\n/u)
+    .filter((line) => line.trim().length > 0 && !isCompactionIndicatorLine(line))
+    .join('\n')
+    .trim();
+}
+
+export function isPureCompactionIndicatorText(raw: string | undefined | null): boolean {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  return stripCompactionIndicatorLines(raw).length === 0;
+}
+
+function compareLexicographic(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Deterministically sorts workspace mount directories, enabled skill catalog entries,
+ * and deferred MCP server entries lexicographically by stable ID/name so `readdir`
+ * or restart load order never mutates static system prompt prefix cache hashes.
+ */
+export function sortDeterministicPromptPrefixCollections<
+  TSkill extends { id: string; name?: string },
+  TMcpServer extends { id: string; name?: string },
+>(input: {
+  workspaceDirs?: readonly string[];
+  authorizedReadDirs?: readonly string[];
+  authorizedWriteDirs?: readonly string[];
+  skills?: readonly TSkill[];
+  deferredMcpServers?: readonly TMcpServer[];
+}): {
+  workspaceDirs: string[];
+  authorizedReadDirs: string[];
+  authorizedWriteDirs: string[];
+  skills: TSkill[];
+  deferredMcpServers: TMcpServer[];
+} {
+  const sortByIdAndName = <T extends { id: string; name?: string }>(items: readonly T[] | undefined): T[] =>
+    items
+      ? [...items].sort((a, b) => compareLexicographic(a.id, b.id) || compareLexicographic(a.name ?? '', b.name ?? ''))
+      : [];
+  return {
+    workspaceDirs: sortDeterministicStrings(input.workspaceDirs),
+    authorizedReadDirs: sortDeterministicStrings(input.authorizedReadDirs),
+    authorizedWriteDirs: sortDeterministicStrings(input.authorizedWriteDirs),
+    skills: sortByIdAndName(input.skills),
+    deferredMcpServers: sortByIdAndName(input.deferredMcpServers),
+  };
+}
+
+/**
+ * Wraps `assembleBotSystemContext` with deterministic lexicographical ordering on
+ * `authorizedReadDirs`, `authorizedWriteDirs`, `skills`, and `deferredMcpServers`.
+ */
+export function assembleDeterministicBotSystemContext(
+  input: AssembleBotSystemContextInput & {
+    skills?: ReadonlyArray<{ id: string; name: string; description?: string }>;
+    deferredMcpServers?: ReadonlyArray<{ id: string; name: string; toolNames?: readonly string[] }>;
+  },
+) {
+  const sorted = sortDeterministicPromptPrefixCollections({
+    authorizedReadDirs: input.authorizedReadDirs,
+    authorizedWriteDirs: input.authorizedWriteDirs,
+    skills: input.skills,
+    deferredMcpServers: input.deferredMcpServers,
+  });
+  return assembleBotSystemContext({
+    ...input,
+    ...(sorted.authorizedReadDirs.length > 0 ? { authorizedReadDirs: sorted.authorizedReadDirs } : {}),
+    ...(sorted.authorizedWriteDirs.length > 0 ? { authorizedWriteDirs: sorted.authorizedWriteDirs } : {}),
+  });
+}
 
 const DEFAULT_CONTEXT_WINDOW = DEFAULT_MODEL_CONTEXT_WINDOW;
 const OUTPUT_HEADROOM_RATIO = 0.2;
@@ -510,6 +594,8 @@ export function inspectSessionContext(
     nonOwner?: boolean;
     memoryAllowed?: boolean;
     allowHostMcpAndCua?: boolean;
+    authorizedReadDirs?: readonly string[];
+    authorizedWriteDirs?: readonly string[];
   },
 ): ContextBreakdown {
   const nonOwner = params.nonOwner === true;
@@ -561,6 +647,8 @@ export function inspectSessionContext(
     browserEnabled,
     browserProfileAvailable,
   });
+  const sortedReadDirs = sortDeterministicStrings(params.authorizedReadDirs);
+  const sortedWriteDirs = sortDeterministicStrings(params.authorizedWriteDirs);
   const assembled = assembleBotSystemContext({
     botName: params.botName,
     botRole: params.botRole,
@@ -568,6 +656,8 @@ export function inspectSessionContext(
     planMode: params.planMode === true,
     snapshot,
     workspacePath: params.workspacePath,
+    ...(sortedReadDirs.length > 0 ? { authorizedReadDirs: sortedReadDirs } : {}),
+    ...(sortedWriteDirs.length > 0 ? { authorizedWriteDirs: sortedWriteDirs } : {}),
     workspaceDoc,
     runtimeEnvLines: [],
     frozenMemoryBlock,
@@ -609,9 +699,12 @@ export function inspectSessionContext(
         root?: string;
       }
     >(STORE_TABLES.skills)
-    .filter((row) => row.enabled === true && row.status === 'ready' && !skillOptOuts.has(row.id));
+    .filter((row) => row.enabled === true && row.status === 'ready' && !skillOptOuts.has(row.id))
+    .sort((a, b) => compareLexicographic(a.id, b.id));
   const activeWorkspaceSkills = params.workspacePath
-    ? discoverWorkspaceSkills(params.workspacePath).filter((entry) => !skillOptOuts.has(entry.id))
+    ? discoverWorkspaceSkills(params.workspacePath)
+        .filter((entry) => !skillOptOuts.has(entry.id))
+        .sort((a, b) => compareLexicographic(a.id, b.id))
     : [];
   const totalActiveSkills = activeSystemSkillCount + activeSkills.length + activeWorkspaceSkills.length;
   const skillsTokens =
@@ -645,10 +738,11 @@ export function inspectSessionContext(
   );
   const activeMcpServers = allowHostMcpAndCua
     ? store
-        .list<Item & { enabled?: boolean; status?: string; tools?: unknown[]; progressiveDiscovery?: string }>(
-          STORE_TABLES.mcp_servers,
-        )
+        .list<
+          Item & { enabled?: boolean; status?: string; name?: string; tools?: unknown[]; progressiveDiscovery?: string }
+        >(STORE_TABLES.mcp_servers)
         .filter((srv) => srv.enabled !== false && srv.status !== 'removed' && !optedOutMcpIds.has(srv.id))
+        .sort((a, b) => compareLexicographic(a.id, b.id) || compareLexicographic(a.name ?? '', b.name ?? ''))
     : [];
   const totalMcpToolCount = activeMcpServers.reduce(
     (sum, srv) => sum + (Array.isArray(srv.tools) ? srv.tools.length : 0),
@@ -670,7 +764,9 @@ export function inspectSessionContext(
     (deferredMcpToolCount > 0 ? 120 + deferredMcpToolCount * 24 : 0);
 
   const compaction = params.sessionId ? latestCompaction(store, params.botId, params.sessionId) : undefined;
-  const conversational = params.messages.filter((m) => m.role === 'user' || m.role === 'assistant');
+  const conversational = params.messages.filter(
+    (m) => m.kind !== 'compaction' && (m.role === 'user' || m.role === 'assistant'),
+  );
   const activeMessages = compaction ? conversational.filter((m) => m.seq > compaction.coveredUntilSeq) : conversational;
   const compactedCount = conversational.length - activeMessages.length;
 
@@ -735,7 +831,12 @@ export function inspectSessionContext(
  * Selects the completed user/assistant messages eligible for compaction given an optional recent tail to keep verbatim.
  */
 export function selectEligibleCompactionMessages(messages: ContextMessage[], keepRecent = 0): ContextMessage[] {
-  const allEligible = messages.filter((m) => m.role === 'user' || m.role === 'assistant');
+  const allEligible = messages.filter(
+    (m) =>
+      m.kind !== 'compaction' &&
+      (m.role === 'user' || m.role === 'assistant') &&
+      !isPureCompactionIndicatorText(m.text),
+  );
   const keep = Math.max(0, keepRecent);
   return keep > 0 ? allEligible.slice(0, Math.max(0, allEligible.length - keep)) : allEligible;
 }

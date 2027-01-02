@@ -3,9 +3,15 @@ import type { ModelProtocol } from '../../shared/provider-presets';
 import { resolveModelMetadata } from './metadata-catalog';
 import { record } from './types';
 
-export type ThinkingPatchMode = 'none' | 'qwen_enable_thinking' | 'zhipu_thinking' | 'minimax_reasoning_split';
+export type ThinkingPatchMode =
+  | 'none'
+  | 'qwen_enable_thinking'
+  | 'thinking_type_toggle'
+  | 'zhipu_thinking'
+  | 'minimax_reasoning_split';
 
 export const MINIMAX_M4_CN_MAX_TOKENS_CAP = 262_144;
+const ACTIVE_REASONING_EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 export type ProviderCompatProfile = {
   maxTokensField: 'max_tokens' | 'max_completion_tokens';
@@ -38,23 +44,46 @@ export function resolveProviderCompat(input: {
 
   const isOfficialAnthropic = host === 'api.anthropic.com';
   const isMistral = preset === 'mistral' || host === 'api.mistral.ai' || host.endsWith('.mistral.ai');
-  const isDeepSeek = preset === 'deepseek' || host === 'api.deepseek.com' || host.endsWith('.deepseek.com');
+  const isDeepSeek =
+    preset === 'deepseek' ||
+    preset.startsWith('deepseek-') ||
+    host === 'api.deepseek.com' ||
+    host.endsWith('.deepseek.com');
+  const isVolcengine =
+    preset === 'volcengine' ||
+    preset.startsWith('volcengine-') ||
+    preset === 'doubao' ||
+    preset.startsWith('doubao-') ||
+    host === 'volces.com' ||
+    host.endsWith('.volces.com');
   const isMoonshot =
+    preset === 'moonshot' ||
     preset.startsWith('moonshot-') ||
+    preset === 'kimi' ||
+    preset.startsWith('kimi-') ||
+    host === 'moonshot.cn' ||
     host.endsWith('.moonshot.cn') ||
+    host === 'moonshot.ai' ||
     host.endsWith('.moonshot.ai') ||
-    host === 'api.kimi.com';
+    host === 'api.kimi.com' ||
+    host.endsWith('.kimi.com');
   const isZhipu =
+    preset === 'zhipu' ||
     preset.startsWith('zhipu-') ||
+    preset === 'zai' ||
     preset.startsWith('zai-') ||
     host === 'open.bigmodel.cn' ||
+    host === 'bigmodel.cn' ||
     host === 'api.z.ai' ||
-    host.endsWith('.bigmodel.cn');
+    host.endsWith('.bigmodel.cn') ||
+    host.endsWith('.z.ai');
   const isQwen =
     preset.includes('bailian') ||
     preset.includes('qwen') ||
     host.endsWith('.dashscope.aliyuncs.com') ||
-    host === 'dashscope.aliyuncs.com';
+    host === 'dashscope.aliyuncs.com' ||
+    host.endsWith('.maas.aliyuncs.com') ||
+    host.endsWith('.qwencloudapi.com');
   const isMiniMaxCn =
     preset === 'minimax-cn' ||
     preset.startsWith('minimax-cn-') ||
@@ -79,13 +108,21 @@ export function resolveProviderCompat(input: {
       host === 'localhost');
 
   const useLegacyMaxTokens =
-    isMistral || isDeepSeek || isMoonshot || isZhipu || isTogether || isNvidia || isCloudflareGateway || isLocalServer;
+    isMistral ||
+    isDeepSeek ||
+    isVolcengine ||
+    isMoonshot ||
+    isZhipu ||
+    isTogether ||
+    isNvidia ||
+    isCloudflareGateway ||
+    isLocalServer;
 
-  const supportsReasoningEffort = !(isXai || isMoonshot || isZhipu || isNvidia || isTogether);
+  const supportsReasoningEffort = !(isXai || isVolcengine || isMoonshot || isZhipu || isNvidia || isTogether);
 
   let thinkingPatchMode: ThinkingPatchMode = 'none';
   if (isQwen) thinkingPatchMode = 'qwen_enable_thinking';
-  else if (isZhipu) thinkingPatchMode = 'zhipu_thinking';
+  else if (isDeepSeek || isVolcengine || isZhipu || isMoonshot) thinkingPatchMode = 'thinking_type_toggle';
   else if (isMiniMax) thinkingPatchMode = 'minimax_reasoning_split';
 
   const metadataAdaptive =
@@ -117,7 +154,12 @@ export function resolveProviderCompat(input: {
   };
 }
 
-export function applyOpenAiChatCompat(payload: Data, compat: ProviderCompatProfile, effort?: string): Data {
+export function applyOpenAiChatCompat(
+  payload: Data,
+  compat: ProviderCompatProfile,
+  effort?: string,
+  options?: { allowThinkingPatch?: boolean },
+): Data {
   const next: Data = { ...payload };
 
   if (compat.maxTokensField === 'max_tokens') {
@@ -127,25 +169,29 @@ export function applyOpenAiChatCompat(payload: Data, compat: ProviderCompatProfi
     delete next.max_completion_tokens;
   }
 
-  if (!compat.supportsReasoningEffort) {
+  if (!compat.supportsReasoningEffort || effort === 'none') {
     delete next.reasoning_effort;
   }
 
-  if (effort === 'none') {
-    if (compat.thinkingPatchMode === 'qwen_enable_thinking' && next.enable_thinking === undefined) {
-      next.enable_thinking = false;
-    } else if (compat.thinkingPatchMode === 'zhipu_thinking' && next.thinking === undefined) {
-      next.thinking = { type: 'disabled' };
-    } else if (compat.thinkingPatchMode === 'minimax_reasoning_split' && next.reasoning_split === undefined) {
-      next.reasoning_split = false;
-    }
-  } else if (effort) {
-    if (compat.thinkingPatchMode === 'qwen_enable_thinking' && next.enable_thinking === undefined) {
-      next.enable_thinking = true;
-    } else if (compat.thinkingPatchMode === 'zhipu_thinking' && next.thinking === undefined) {
-      next.thinking = { type: 'enabled' };
-    } else if (compat.thinkingPatchMode === 'minimax_reasoning_split' && next.reasoning_split === undefined) {
-      next.reasoning_split = true;
+  if (options?.allowThinkingPatch !== false) {
+    const isThinkingTypeToggle =
+      compat.thinkingPatchMode === 'thinking_type_toggle' || compat.thinkingPatchMode === 'zhipu_thinking';
+    if (effort === 'none') {
+      if (compat.thinkingPatchMode === 'qwen_enable_thinking' && next.enable_thinking === undefined) {
+        next.enable_thinking = false;
+      } else if (isThinkingTypeToggle && next.thinking === undefined) {
+        next.thinking = { type: 'disabled' };
+      } else if (compat.thinkingPatchMode === 'minimax_reasoning_split' && next.reasoning_split === undefined) {
+        next.reasoning_split = false;
+      }
+    } else if (effort && ACTIVE_REASONING_EFFORTS.has(effort)) {
+      if (compat.thinkingPatchMode === 'qwen_enable_thinking' && next.enable_thinking === undefined) {
+        next.enable_thinking = true;
+      } else if (isThinkingTypeToggle && next.thinking === undefined) {
+        next.thinking = { type: 'enabled' };
+      } else if (compat.thinkingPatchMode === 'minimax_reasoning_split' && next.reasoning_split === undefined) {
+        next.reasoning_split = true;
+      }
     }
   }
 
@@ -164,7 +210,12 @@ export function applyOpenAiChatCompat(payload: Data, compat: ProviderCompatProfi
   return next;
 }
 
-export function applyAnthropicCompat(payload: Data, compat: ProviderCompatProfile, effort?: string): Data {
+export function applyAnthropicCompat(
+  payload: Data,
+  compat: ProviderCompatProfile,
+  effort?: string,
+  options?: { allowThinkingPatch?: boolean },
+): Data {
   let next: Data = payload;
   let mutated = false;
   const ensureCopy = () => {
@@ -174,22 +225,29 @@ export function applyAnthropicCompat(payload: Data, compat: ProviderCompatProfil
     }
   };
 
-  const activeEffort = effort && effort !== 'none' ? effort : undefined;
-  if (compat.forceAdaptiveThinking) {
-    const existingThinking = next.thinking && typeof next.thinking === 'object' ? record(next.thinking) : undefined;
-    if (existingThinking && existingThinking.type !== 'adaptive') {
-      ensureCopy();
-      next.thinking = { type: 'adaptive' };
-    } else if (!existingThinking && activeEffort) {
-      ensureCopy();
-      next.thinking = { type: 'adaptive' };
-    }
-    if (activeEffort) {
-      const existingOut =
-        next.output_config && typeof next.output_config === 'object' ? record(next.output_config) : undefined;
-      if (!existingOut?.effort) {
+  if (options?.allowThinkingPatch !== false) {
+    if (effort === 'none') {
+      if (!next.thinking) {
         ensureCopy();
-        next.output_config = { ...(existingOut ?? {}), effort: activeEffort };
+        next.thinking = { type: 'disabled' };
+      }
+    } else if (compat.forceAdaptiveThinking) {
+      const activeEffort = effort && ACTIVE_REASONING_EFFORTS.has(effort) ? effort : effort;
+      const existingThinking = next.thinking && typeof next.thinking === 'object' ? record(next.thinking) : undefined;
+      if (existingThinking && existingThinking.type !== 'adaptive') {
+        ensureCopy();
+        next.thinking = { type: 'adaptive' };
+      } else if (!existingThinking && activeEffort) {
+        ensureCopy();
+        next.thinking = { type: 'adaptive' };
+      }
+      if (activeEffort) {
+        const existingOut =
+          next.output_config && typeof next.output_config === 'object' ? record(next.output_config) : undefined;
+        if (!existingOut?.effort) {
+          ensureCopy();
+          next.output_config = { ...(existingOut ?? {}), effort: activeEffort };
+        }
       }
     }
   }
@@ -213,6 +271,34 @@ export function applyAnthropicCompat(payload: Data, compat: ProviderCompatProfil
   }
 
   return next;
+}
+
+export function didInjectThinkingPatch(before: Data, after: Data): boolean {
+  return (
+    after.thinking !== before.thinking ||
+    after.enable_thinking !== before.enable_thinking ||
+    after.reasoning_split !== before.reasoning_split ||
+    after.output_config !== before.output_config
+  );
+}
+
+export function classifyThinkingParamRejection(status: number, errBody: string): 'explicit' | 'opaque' | undefined {
+  if (status !== 400) return undefined;
+  const sample = errBody.slice(0, 16_384);
+  if (/\b(?:thinking|enable_thinking|reasoning_split|output_config)\b/iu.test(sample)) {
+    return 'explicit';
+  }
+  if (
+    /\b(?:prompt_cache_key|prompt_cache_retention|cache_control|extended[-_]cache[-_]ttl|stream_options|web_search)\b/iu.test(
+      sample,
+    )
+  ) {
+    return undefined;
+  }
+  if (/(?:unknown[\s_-]*field|extra_forbidden|\bunrecognized\b)/iu.test(sample)) {
+    return 'opaque';
+  }
+  return undefined;
 }
 
 export function isMissingReasoningItemError(status: number, errBody: string): boolean {
