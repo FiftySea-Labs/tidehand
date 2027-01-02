@@ -18,11 +18,12 @@ import {
 } from '../policy/host-state-guard';
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
-import { isPathInImmutableDir, isProjectMetadataRelPath, readProjectImmutableDirsSync } from '../policy/project-scope';
+import { isPathInImmutableDir, isProjectMetadataRelPath } from '../policy/project-scope';
 import {
   buildVisibleProjectProtectedTargets,
   type ProjectProtectedTargetSummary,
   type ProjectProtectionRoot,
+  resolveEffectiveProjectProtections,
 } from '../policy/project-shell-guard';
 import {
   isForcedStrictExecutionRun,
@@ -733,16 +734,9 @@ export function evaluateNativeToolDecision(params: {
     }
   }
 
-  // Enforce `.tidehand/` metadata and `immutableDirs` protection across primary and registered project roots
-  // on ALL write tools — even under `trustedOwnerProfile` (never silently overwrite protected project state).
-  const effectiveProjectProtections: ProjectProtectionRoot[] = [...(profile.projectProtections ?? [])];
-  if (!effectiveProjectProtections.some((p) => isWithinWorkspace(cwd, p.rootPath))) {
-    const cwdImmutable = readProjectImmutableDirsSync(cwd);
-    effectiveProjectProtections.push({
-      rootPath: cwd,
-      ...(cwdImmutable.length > 0 ? { immutableDirs: cwdImmutable } : {}),
-    });
-  }
+  // Enforce `.tidehand/` metadata and `immutableDirs` protection across active project roots
+  // without treating non-project `$HOME` directories as project roots.
+  const effectiveProjectProtections = resolveEffectiveProjectProtections(profile.projectProtections, cwd, isWrite);
   if (isWrite) {
     for (const target of paths) {
       const resolvedTarget = resolveRealOrParent(target);

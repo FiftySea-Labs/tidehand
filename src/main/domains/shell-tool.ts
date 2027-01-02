@@ -60,6 +60,74 @@ import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor
 import { snapshotProjectDirectories } from './projects/guarded-read';
 import { assertShellProjectBinding, prepareProjectContextRead } from './projects/project-context-read';
 import { resolveExecutorWorkspace } from './workspace-tools';
+import type { ToolApprovalOptions } from '../tools/types';
+
+/**
+ * Builds unified `approve()` options for controlled workspace shell & terminal requests,
+ * keeping inherited `trusted` network capability distinct from explicit/inferred network risk
+ * and suppressing session/rule reuse on project-protected approvals.
+ */
+export function buildShellApprovalOptions(req: ShellApprovalRequest): ToolApprovalOptions {
+  const usesVault = req.vaultEnv.length > 0;
+  const isUnsandboxed = !req.sandboxed;
+  const isProjectProtected = req.projectProtectedApproval === true;
+  const hasExplicitOrInferredNetwork =
+    req.networkRequested === true ||
+    (!req.trustedOwnerBypass && req.allowNetwork) ||
+    req.assessment.hasNetworkIntent === true;
+  const isDangerous =
+    req.assessment.risk === 'dangerous_blocked' ||
+    req.assessment.promptEachTime === true ||
+    hasExplicitOrInferredNetwork ||
+    usesVault;
+  const isHighRiskShell = isDangerous || isUnsandboxed || isProjectProtected;
+  const shellRiskLevel: 'low' | 'medium' | 'high' = isHighRiskShell
+    ? 'high'
+    : req.assessment.risk === 'safe_readonly'
+      ? 'low'
+      : 'medium';
+  const projectReasonCode = isProjectProtected
+    ? req.assessment.projectProtection?.hasMutationOrUnverified
+      ? req.assessment.projectProtection.mutationReasonCodes[0]
+      : req.assessment.projectProtection?.readReasonCodes[0]
+    : undefined;
+  return {
+    approvalType: 'controlled_shell',
+    destinationOverride: req.sandboxed
+      ? `Workspace Shell (${req.cwd} · Sandboxed)`
+      : `Workspace Shell (${req.cwd} · Unsandboxed)`,
+    destructive: isDangerous,
+    riskLevel: shellRiskLevel,
+    sensitiveReason:
+      req.assessment.risk === 'dangerous_blocked'
+        ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
+        : projectReasonCode
+          ? projectReasonCode
+          : req.assessment.promptEachTime === true
+            ? 'ENV_DUMP_CONFIRM'
+            : usesVault
+              ? 'SHELL_VAULT_ENV_REVIEW'
+              : req.networkRequested
+                ? 'SHELL_NETWORK_ACCESS_REVIEW'
+                : !req.sandboxed
+                  ? 'SHELL_UNSANDBOXED_REVIEW'
+                  : 'TOOL_APPROVAL_REQUIRED',
+    sessionScopeKey: isHighRiskShell ? undefined : req.assessment.prefixKey,
+    sessionScopeLabel: isHighRiskShell ? undefined : req.assessment.prefixLabel,
+    ...(isProjectProtected ? { disableRulePersistence: true } : {}),
+    extraDetails: {
+      shellRisk: req.assessment.risk,
+      networkRequested: req.networkRequested === true,
+      hasNetworkIntent: req.assessment.hasNetworkIntent === true,
+      shellCatastrophic: req.assessment.catastrophic,
+      shellReasons: req.assessment.catastrophic ? req.assessment.catastrophicReasons : req.assessment.reasons,
+      ...(req.projectProtectedTargets?.length ? { projectProtectedTargets: req.projectProtectedTargets } : {}),
+      sandboxed: req.sandboxed,
+      sandboxEngine: req.sandboxEngine,
+      ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),
+    },
+  };
+}
 
 export const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
 export const MAX_SHELL_TIMEOUT_MS = 600_000;
@@ -156,6 +224,7 @@ export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export interface ShellApprovalRequest {
   networkRequested?: boolean;
   trustedOwnerBypass?: boolean;
+  projectProtectedApproval?: boolean;
   projectProtectedTargets?: readonly ProjectProtectedTargetSummary[];
   command: string;
   cwd: string;
@@ -182,6 +251,7 @@ export interface ShellAccessContext {
 export interface ShellExecutionPreparation {
   assertProjectCurrent?: () => void;
   networkRequested?: boolean;
+  projectProtectedApproval?: boolean;
   projectProtectedTargets?: readonly ProjectProtectedTargetSummary[];
   command: string;
   realWorkspace: string;
@@ -743,6 +813,7 @@ export async function prepareShellExecution(params: {
     allowNetwork,
     trustedOwnerBypass,
     networkRequested: params.allowNetwork === true,
+    ...(requiresProjectProtectedApproval ? { projectProtectedApproval: true } : {}),
     ...(projectProtectedTargets ? { projectProtectedTargets } : {}),
     requestedVaultEnv,
     vaultEnvBindings,
@@ -771,6 +842,7 @@ export async function authorizeAndResolveShellEnv(params: {
       allowNetwork: preparation.allowNetwork,
       networkRequested: preparation.networkRequested,
       trustedOwnerBypass: preparation.trustedOwnerBypass,
+      ...(preparation.projectProtectedApproval ? { projectProtectedApproval: true } : {}),
       ...(preparation.projectProtectedTargets ? { projectProtectedTargets: preparation.projectProtectedTargets } : {}),
       vaultEnv: preparation.requestedVaultEnv,
       assessment: preparation.assessment,

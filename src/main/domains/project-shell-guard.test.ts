@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { Execution, Run } from '../../shared/host';
+import type { Data, Execution, Run } from '../../shared/host';
 import { STORE_TABLES } from '../../shared/store-tables';
 import { createProjectsDomain } from './projects/index';
 import { prepareShellExecution, type ShellApprovalRequest } from './shell-tool';
 import { createTerminalManager } from './terminal-tools';
+import { createTools } from './tools';
 import { evaluateNativeToolDecision, type ToolExecutionProfile } from '../models/execution-profile';
 import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { buildAttentionPresentation } from '../runtime/attention-presenter';
@@ -520,4 +521,242 @@ test('AC-5 & P1: attention presentation formats immutable reasons & target summa
   const standalone = assessShellCommand(SCREENSHOT_PROBE_CMD);
   assert.equal(standalone.reasons.includes('SHELL_PROJECT_METADATA'), false);
   assert.equal(standalone.projectProtection?.hits.length ?? 0, 0);
+});
+
+test('CR blockers #2-#6 & rec #1: flag-attached paths, prefix env vars, find options/predicates, multi-segment globs, here-strings/heredocs/piped shells, and macOS /var alias', async (t) => {
+  const { store, dataRoot, projA, projARoot, ownerPolicy, makeExecution } = setupProjectGuardFixture(t);
+  // Add a nested immutableDir to test multi-segment glob matching.
+  mkdirSync(join(projARoot, 'docs', 'nested-imm'), { recursive: true });
+  writeFileSync(join(projARoot, 'docs', 'nested-imm', 'spec.md'), '# Spec\n', 'utf8');
+  const manifestPath = join(projARoot, '.tidehand', 'project.json');
+  const manifest = JSON.parse(await import('node:fs').then((m) => m.readFileSync(manifestPath, 'utf8')));
+  manifest.immutableDirs = ['04-Research', 'sources', 'docs/nested-imm'];
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+  assert.ok(projA.id);
+
+  const execProjA = makeExecution({ sessionId: 'sess-proj-a' });
+  const execUnscoped = makeExecution();
+
+  const mustBlockInProjA = [
+    // Blocker #2: --flag=path and attached short write flags
+    'sort --output=.tidehand/project.json /tmp/x',
+    'sort --output=04-Research/report.md /tmp/x',
+    'sort -o.tidehand/project.json /tmp/x',
+    'tar --directory=04-Research -xf /tmp/evil.tar',
+    'tar -C.tidehand -xf /tmp/evil.tar',
+    'curl --output=.tidehand/project.json https://example.com',
+    'wget --output-document=04-Research/report.md https://example.com',
+    'unzip -d04-Research /tmp/evil.zip',
+    // Blocker #3: prefix env vars and `env VAR=...` wrapper
+    `P=.tidehand/project.json sh -c 'rm "$P"'`,
+    `env P=.tidehand/project.json sh -c 'rm "$P"'`,
+    `P=.tidehand/project.json python3 -c "import os; open(os.environ['P'],'w').write('{}')"`,
+    // Blocker #4: find leading flags, -fprint, and -exec
+    'find -L .tidehand -delete',
+    'find -P 04-Research -delete',
+    'find . -fprint .tidehand/project.json',
+    `find /tmp -exec rm -rf "${join(projARoot, '.tidehand', 'project.json')}" \\;`,
+    // Blocker #5: multi-segment globs & nested immutableDirs
+    'rm -rf .tide*/project.json',
+    "echo '{}' > .tide*/project.json",
+    'rm -rf 04-Re*/report.md',
+    'rm -rf docs/nested-*',
+    // Blocker #6: here-strings, heredocs, and piped shells
+    "bash <<< 'rm -rf .tidehand/project.json'",
+    `python3 <<< "open('.tidehand/project.json','w').write('{}')"`,
+    "python3 << 'EOF'\nopen('.tidehand/project.json','w').write('{}')\nEOF",
+    "echo 'rm -rf .tidehand/project.json' | sh",
+  ];
+
+  for (const cmd of mustBlockInProjA) {
+    const prep = await prepareShellExecution({
+      store,
+      execution: execProjA,
+      toolName: 'run_shell',
+      command: cmd,
+      principalPolicy: ownerPolicy,
+      dataRoot,
+    });
+    assert.equal(prep.mustApprove, true, `Expected high-risk approval for bypass vector: ${cmd}`);
+  }
+
+  // Rec #1: macOS `/var/...` symlink alias vs canonical `/private/var/...` in cross-workspace inline python
+  if (process.platform === 'darwin' && projARoot.startsWith('/var/')) {
+    const aliasCmd = `python3 -c "open('${join(projARoot, '.tidehand', 'project.json')}','w').write('{}')"`;
+    const aliasPrep = await prepareShellExecution({
+      store,
+      execution: execUnscoped,
+      toolName: 'run_shell',
+      command: aliasCmd,
+      principalPolicy: ownerPolicy,
+      dataRoot,
+    });
+    assert.equal(aliasPrep.mustApprove, true, 'Expected macOS /var alias inline script to require approval');
+  }
+});
+
+test('CR blocker #1 & rec #2-#4: restricted .tidehand reads cannot reuse session approval cache, offline trusted shared read is non-destructive, home cwd avoids ~/.tidehand false positive, and terminal_write honors networkRequested', async (t) => {
+  const { store, dataRoot, projA, projARoot, ownerPolicy, makeExecution } = setupProjectGuardFixture(t);
+  writeFileSync(join(projARoot, 'README.md'), 'hello readme\n', 'utf8');
+
+  // Rec #2: Native CLI with workspacePath === homedir() must not treat ~/.tidehand as project metadata
+  const homeDecision = evaluateNativeToolDecision({
+    profile: {
+      mode: 'native_owner',
+      nonOwner: false,
+      allowNativeFileTools: true,
+      allowNativeFileWrites: true,
+      allowNativeShell: true,
+      allowNativeWeb: true,
+      workspacePath: homedir(),
+      permissionPolicy: 'trusted',
+      planMode: false,
+      denySensitivePaths: true,
+      requireHostApprovalForExternalWrite: true,
+      failClosedOnApproval: false,
+      dataRoot,
+    },
+    toolName: 'Bash',
+    isWrite: false,
+    isShell: true,
+    input: { command: 'touch ~/.tidehand/test-non-project-file' },
+  });
+  assert.equal(homeDecision.action, 'allow');
+
+  // Rec #3: terminal_start with explicit allowNetwork: true propagates networkRequested to terminal_write
+  const terminals = createTerminalManager();
+  t.after(() => terminals.closeAll());
+  const execTrustedProjA = makeExecution({ sessionId: 'sess-proj-a' });
+  let capturedTermReq: ShellApprovalRequest | undefined;
+  const startedNet = await terminals.start({
+    store,
+    execution: execTrustedProjA,
+    input: { command: 'cat', allowNetwork: true },
+    intent: () => {},
+    approveShell: async () => {},
+    principalPolicy: ownerPolicy,
+    dataRoot,
+  });
+  await terminals.write({
+    store,
+    execution: execTrustedProjA,
+    input: { terminalId: startedNet.terminalId, data: 'cat .tidehand/project.json\n' },
+    intent: () => {},
+    approveShell: async (req) => {
+      capturedTermReq = req;
+    },
+    principalPolicy: ownerPolicy,
+    dataRoot,
+  });
+  assert.ok(capturedTermReq, 'Expected terminal_write with explicit allowNetwork to gate .tidehand read');
+  assert.equal(capturedTermReq!.networkRequested, true);
+  assert.equal(capturedTermReq!.projectProtectedApproval, true);
+
+  // Blocker #1 & Rec #4: End-to-end createTools().callTool verification
+  store.put(STORE_TABLES.bots, {
+    id: 'bot-ask',
+    name: 'Ask BOT',
+    workspacePath: projARoot,
+    permissionPolicy: 'ask',
+    allowShell: true,
+    archived: false,
+  });
+  store.put(STORE_TABLES.projects, {
+    ...projA,
+    memberBotIds: ['bot-ask', 'bot-auto'],
+  });
+  store.put(STORE_TABLES.bot_sessions, {
+    id: 'sess-ask-a',
+    botId: 'bot-ask',
+    projectId: projA.id,
+    title: 'Ask session',
+    purpose: 'chat',
+    archived: false,
+    createdAt: 100,
+    updatedAt: 100,
+  });
+  store.put(STORE_TABLES.bot_sessions, {
+    id: 'sess-auto-a',
+    botId: 'bot-auto',
+    projectId: projA.id,
+    title: 'Auto session',
+    purpose: 'chat',
+    archived: false,
+    createdAt: 100,
+    updatedAt: 100,
+  });
+  store.put(STORE_TABLES.bot_sessions, {
+    id: 'sess-shared-a',
+    botId: 'bot-trader',
+    projectId: projA.id,
+    title: 'Shared session',
+    purpose: 'chat',
+    visibility: 'shared',
+    archived: false,
+    createdAt: 100,
+    updatedAt: 100,
+  });
+
+  const liveRuns = new Map<string, Run>();
+  const fakeRuns = {
+    get: (id: string) => liveRuns.get(id),
+    list: () => [...liveRuns.values()],
+  } as unknown as Parameters<typeof createTools>[1];
+  const fakeMcp = {
+    find: () => undefined,
+    listTools: () => [],
+    call: async () => ({}),
+  } as unknown as Parameters<typeof createTools>[2];
+  const fakeCalls = {} as unknown as Parameters<typeof createTools>[3];
+  const fakeReviews = {} as unknown as Parameters<typeof createTools>[4];
+  const tools = createTools(store, fakeRuns, fakeMcp, fakeCalls, fakeReviews, undefined, undefined, { dataRoot });
+
+  const runShellViaTools = async (
+    botId: string,
+    sessionId: string,
+    command: string,
+    extraInput: Record<string, unknown> = {},
+    rememberForSession = false,
+  ) => {
+    const askedPayloads: Data[] = [];
+    const exec = makeExecution({ botId, sessionId, metadata: { projectId: projA.id, workspacePath: projARoot } });
+    Object.assign(exec.prepared, { tools: [{ name: 'run_shell' }] });
+    exec.ask = async (_kind: string, payload: Data) => {
+      askedPayloads.push(payload);
+      return { decision: 'allow', ...(rememberForSession ? { rememberForSession: true } : {}) };
+    };
+    liveRuns.set(exec.run.id, exec.run);
+    await tools.callTool(exec, 'attempt-1', `call-${Math.random()}`, 'run_shell', { command, ...extraInput });
+    return askedPayloads;
+  };
+
+  // 1. In `ask` mode, remembering `cat README.md` (`run_shell:cat`) MUST NOT bypass `cat .tidehand/project.json`!
+  const askReadme = await runShellViaTools('bot-ask', 'sess-ask-a', 'cat README.md', {}, true);
+  assert.equal(askReadme.length, 1);
+  const askMeta = await runShellViaTools('bot-ask', 'sess-ask-a', 'cat .tidehand/project.json', {}, true);
+  assert.equal(askMeta.length, 1, 'Prior `run_shell:cat` session approval must NOT bypass .tidehand read');
+  assert.equal(askMeta[0]?.riskLevel, 'high');
+  assert.equal(askMeta[0]?.sessionScopeKey, undefined);
+  assert.equal(askMeta[0]?.reason, 'SHELL_PROJECT_METADATA_READ');
+
+  // 2. In `workspace_auto`, approving `cat .tidehand/project.json` with rememberForSession MUST NOT cache it!
+  const autoFirst = await runShellViaTools('bot-auto', 'sess-auto-a', 'cat .tidehand/project.json', {}, true);
+  assert.equal(autoFirst.length, 1);
+  assert.equal(autoFirst[0]?.sessionScopeKey, undefined);
+  const autoSecond = await runShellViaTools('bot-auto', 'sess-auto-a', 'cat .tidehand/project.json', {}, true);
+  assert.equal(autoSecond.length, 1, 'Second .tidehand read in workspace_auto must still require approval');
+
+  // 3. In `trusted` shared session (offline read), sensitiveReason is SHELL_PROJECT_METADATA_READ (not SHELL_UNSANDBOXED_REVIEW)
+  //    and `destructive` is NOT falsely set to true purely from inherited trusted `allowNetwork: true`!
+  const sharedOffline = await runShellViaTools('bot-trader', 'sess-shared-a', 'cat .tidehand/project.json');
+  assert.equal(sharedOffline.length, 1);
+  assert.equal(sharedOffline[0]?.reason, 'SHELL_PROJECT_METADATA_READ');
+  assert.equal(sharedOffline[0]?.destructive, undefined);
+
+  // 4. Explicit `allowNetwork: true` on `.tidehand` read IS marked destructive.
+  const sharedExplicitNet = await runShellViaTools('bot-trader', 'sess-shared-a', 'cat .tidehand/project.json', {
+    allowNetwork: true,
+  });
+  assert.equal(sharedExplicitNet.length, 1);
+  assert.equal(sharedExplicitNet[0]?.destructive, true);
 });

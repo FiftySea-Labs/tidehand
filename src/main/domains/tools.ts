@@ -76,7 +76,7 @@ import {
   PROACTIVE_QUEUE_BRIEFING_SPEC,
   PROACTIVE_STAY_SILENT_SPEC,
 } from './proactive-tools';
-import { executeRunShell, RUN_SHELL_SPEC, type ShellApprovalRequest } from './shell-tool';
+import { buildShellApprovalOptions, executeRunShell, RUN_SHELL_SPEC, type ShellApprovalRequest } from './shell-tool';
 import { optionalText, text } from './common';
 import { resolveCallerOriginAndPolicy } from './bots/conversation-ops';
 import { createTerminalManager, TERMINAL_TOOL_NAMES } from './terminal-tools';
@@ -628,22 +628,6 @@ export function createTools(
     if (name === RUN_SHELL_SPEC.name || TERMINAL_TOOL_NAMES.has(name)) {
       const approveShell = async (req: ShellApprovalRequest) => {
         const usesVault = req.vaultEnv.length > 0;
-        const isUnsandboxed = !req.sandboxed;
-        const hasExplicitOrInferredNetwork =
-          req.networkRequested === true ||
-          (!req.trustedOwnerBypass && req.allowNetwork) ||
-          req.assessment.hasNetworkIntent === true;
-        const isDangerous =
-          req.assessment.risk === 'dangerous_blocked' ||
-          req.assessment.promptEachTime === true ||
-          hasExplicitOrInferredNetwork ||
-          usesVault;
-        const isHighRiskShell = isDangerous || isUnsandboxed;
-        const shellRiskLevel: 'low' | 'medium' | 'high' = isHighRiskShell
-          ? 'high'
-          : req.assessment.risk === 'safe_readonly'
-            ? 'low'
-            : 'medium';
         await approve(
           execution,
           name,
@@ -654,39 +638,7 @@ export function createTools(
             ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),
           },
           undefined,
-          {
-            approvalType: 'controlled_shell',
-            destinationOverride: req.sandboxed
-              ? `Workspace Shell (${req.cwd} · Sandboxed)`
-              : `Workspace Shell (${req.cwd} · Unsandboxed)`,
-            destructive: isDangerous,
-            riskLevel: shellRiskLevel,
-            sensitiveReason:
-              req.assessment.risk === 'dangerous_blocked'
-                ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
-                : req.assessment.promptEachTime === true
-                  ? 'ENV_DUMP_CONFIRM'
-                  : usesVault
-                    ? 'SHELL_VAULT_ENV_REVIEW'
-                    : req.networkRequested
-                      ? 'SHELL_NETWORK_ACCESS_REVIEW'
-                      : !req.sandboxed
-                        ? 'SHELL_UNSANDBOXED_REVIEW'
-                        : 'TOOL_APPROVAL_REQUIRED',
-            sessionScopeKey: isHighRiskShell ? undefined : req.assessment.prefixKey,
-            sessionScopeLabel: isHighRiskShell ? undefined : req.assessment.prefixLabel,
-            extraDetails: {
-              shellRisk: req.assessment.risk,
-              networkRequested: req.networkRequested === true,
-              hasNetworkIntent: req.assessment.hasNetworkIntent === true,
-              shellCatastrophic: req.assessment.catastrophic,
-              shellReasons: req.assessment.catastrophic ? req.assessment.catastrophicReasons : req.assessment.reasons,
-              ...(req.projectProtectedTargets?.length ? { projectProtectedTargets: req.projectProtectedTargets } : {}),
-              sandboxed: req.sandboxed,
-              sandboxEngine: req.sandboxEngine,
-              ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),
-            },
-          },
+          buildShellApprovalOptions(req),
         );
       };
       const shellExecOptions = {

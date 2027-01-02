@@ -1,20 +1,8 @@
-import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
-import type { Store } from '../../shared/host';
-import { PROJECT_MANIFEST_FILE, PROJECT_METADATA_DIR, type ProjectRecord } from '../../shared/projects';
-import { STORE_TABLES } from '../../shared/store-tables';
-import {
-  doesPathContainImmutableDir,
-  isPathInImmutableDir,
-  isProjectMetadataRelPath,
-  normalizeProjectRelPath,
-  readProjectImmutableDirsSync,
-} from './project-scope';
-import { normalizePathForCompare, resolveRealOrParent, resolveRealOrParentStrict } from './sensitive-paths';
+import { isAbsolute, posix, resolve } from 'node:path';
+import { normalizePathForCompare, resolveRealOrParent } from './sensitive-paths';
 import {
   extractEmbeddedSubstitutions,
-  isHeredocOp,
   isInputRedirOp,
   isOutputRedirOp,
   isSegmentSeparator,
@@ -30,45 +18,46 @@ import {
   isSafeReadonlySed,
 } from './shell-guard/readonly-rules';
 import { detectShellNetworkIntent } from './shell-guard/workspace-intent';
+import {
+  actionSeverity,
+  buildVisibleProjectProtectedTargets,
+  canAllowInteractiveOwnerProjectMetadataRead,
+  collectActiveProjectProtections,
+  expandHomeAndVars,
+  FLAG_VALUE_ASSIGN_RE,
+  hasComplexParamExpansion,
+  HOME_DOT_TIDEHAND_RE,
+  inspectInlinePayloadAgainstRoots,
+  isWithinNormalizedDir,
+  matchPathTokenAgainstRoots,
+  type ProjectProtectedAction,
+  type ProjectProtectedHit,
+  type ProjectProtectedTargetKind,
+  type ProjectProtectedTargetSummary,
+  type ProjectProtectionRoot,
+  reasonCodeForHit,
+  RELATIVE_DOT_TIDEHAND_RE,
+  resolveEffectiveProjectProtections,
+  type ResolvedProjectRoot,
+  resolveProtectionRoots,
+  SHELL_VAR_ASSIGN_RE,
+  type ShellProjectProtectionReport,
+} from './project-shell-path-matcher';
 
-export interface ProjectProtectionRoot {
-  readonly rootPath: string;
-  readonly projectId?: string;
-  readonly projectName?: string;
-  readonly immutableDirs?: readonly string[];
-}
-
-export type ProjectProtectedTargetKind = 'project_config' | 'project_memory' | 'project_metadata' | 'immutable_dir';
-
-export type ProjectProtectedAction = 'read' | 'write' | 'delete' | 'unverified';
-
-export interface ProjectProtectedHit {
-  readonly kind: ProjectProtectedTargetKind;
-  readonly action: ProjectProtectedAction;
-  readonly projectRoot: string;
-  readonly projectId?: string;
-  readonly projectName?: string;
-  readonly relPath: string;
-  readonly matchedImmutableDir?: string;
-}
-
-export interface ProjectProtectedTargetSummary {
-  readonly projectName?: string;
-  readonly relPath: string;
-}
-
-export interface ShellProjectProtectionReport {
-  readonly hits: readonly ProjectProtectedHit[];
-  readonly hasMutationOrUnverified: boolean;
-  readonly hasMetadataReadOnly: boolean;
-  readonly hasImmutableReadOnly: boolean;
-  readonly mutationReasonCodes: readonly string[];
-  readonly readReasonCodes: readonly string[];
-}
+export {
+  buildVisibleProjectProtectedTargets,
+  canAllowInteractiveOwnerProjectMetadataRead,
+  collectActiveProjectProtections,
+  resolveEffectiveProjectProtections,
+  type ProjectProtectedAction,
+  type ProjectProtectedHit,
+  type ProjectProtectedTargetKind,
+  type ProjectProtectedTargetSummary,
+  type ProjectProtectionRoot,
+  type ShellProjectProtectionReport,
+};
 
 const MAX_GUARD_DEPTH = 3;
-const SHELL_VAR_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
-const FLAG_VALUE_ASSIGN_RE = /^(--?[A-Za-z0-9_-]+)=(.+)$/s;
 const VAR_DECL_BINS: ReadonlySet<string> = new Set(['export', 'local', 'readonly', 'declare', 'typeset']);
 const PIPELINE_EXEC_BINS: ReadonlySet<string> = new Set(['xargs', 'eval', 'source', '.']);
 const DELETE_BINS: ReadonlySet<string> = new Set(['rm', 'rmdir', 'shred']);
@@ -112,208 +101,36 @@ const SCRIPT_EVAL_BINS: ReadonlySet<string> = new Set([
   'zsh',
   'dash',
 ]);
+const WRITE_LONG_FLAG_NAMES: ReadonlySet<string> = new Set([
+  '--output',
+  '--output-document',
+  '--output-file',
+  '--directory',
+  '--target-directory',
+  '--file',
+  '--log-file',
+  '--dump-header',
+  '--cookie-jar',
+]);
+const ATTACHED_WRITE_SHORT_FLAGS_BY_BIN: Readonly<Record<string, ReadonlySet<string>>> = {
+  sort: new Set(['o']),
+  base64: new Set(['o']),
+  tree: new Set(['o']),
+  curl: new Set(['o', 'c', 'D']),
+  wget: new Set(['O', 'P']),
+  tar: new Set(['C', 'f']),
+  unzip: new Set(['d']),
+  cp: new Set(['t']),
+  mv: new Set(['t']),
+  ln: new Set(['t']),
+  install: new Set(['t']),
+};
+const FIND_LEADING_UNARY_FLAGS: ReadonlySet<string> = new Set(['-H', '-L', '-P', '-E', '-X', '-d', '-s', '-x']);
+const FIND_OUTPUT_PREDICATES: ReadonlySet<string> = new Set(['-fprint', '-fprint0', '-fls', '-fprintf']);
+const FIND_EXEC_PREDICATES: ReadonlySet<string> = new Set(['-exec', '-execdir', '-ok', '-okdir']);
+const ENV_VALUE_FLAGS: ReadonlySet<string> = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']);
 const DD_OF_RE = /^of=(.+)$/is;
 const DD_IF_RE = /^if=(.+)$/is;
-const RELATIVE_DOT_TIDEHAND_RE = /(?:^|[\s"'`=(/,\\])(?:\.\/)?\.tidehand(?:$|[\s"'`)/,\\])/i;
-const HOME_DOT_TIDEHAND_RE = /(?:~|\$\{?HOME\}?)[\\/]\.tidehand(?:$|[\s"'`)/,\\])/i;
-
-interface ResolvedProjectRoot {
-  readonly rawRoot: string;
-  readonly realRoot: string;
-  readonly compareRealRoot: string;
-  readonly compareRawRoot: string;
-  readonly projectId?: string;
-  readonly projectName?: string;
-  readonly immutableDirs: readonly string[];
-  readonly implicitRelativeOnly: boolean;
-}
-
-function isWithinNormalizedDir(compareCandidate: string, compareDir: string): boolean {
-  if (compareCandidate === compareDir) return true;
-  const prefix = compareDir.endsWith(sep) ? compareDir : `${compareDir}${sep}`;
-  return compareCandidate.startsWith(prefix);
-}
-
-function expandHomeAndVars(token: string, home: string, shellVars: ReadonlyMap<string, string>): string {
-  let out = token;
-  if (shellVars.size > 0 && out.includes('$')) {
-    out = out.replace(
-      /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?=$|[^A-Za-z0-9_])/g,
-      (match, braced: string | undefined, bare: string | undefined) => {
-        const key = braced ?? bare;
-        if (key && shellVars.has(key)) return shellVars.get(key)!;
-        return match;
-      },
-    );
-  }
-  if (out === '~' || out === '$HOME' || out === '$' + '{HOME}') return home;
-  if (out.startsWith('~/')) return resolve(home, out.slice(2));
-  return out.replace(/\$\{HOME\}|\$HOME(?=$|[\\/])/g, home);
-}
-
-function isExplicitHomePath(raw: string): boolean {
-  return raw === '~' || raw.startsWith('~/') || raw.startsWith('$HOME') || raw.startsWith(`$` + `{HOME}`);
-}
-
-function hasComplexParamExpansion(raw: string): boolean {
-  if (!raw.includes('${')) return false;
-  const re = /\$\{([^}]*)\}/g;
-  let match: RegExpExecArray | null = re.exec(raw);
-  while (match !== null) {
-    const body = match[1] ?? '';
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(body)) return true;
-    match = re.exec(raw);
-  }
-  return false;
-}
-
-const GLOB_REGEX_META_CHARS: ReadonlySet<string> = new Set(['.', '+', '^', '$', '{', '}', '(', ')', '|', '\\', ']']);
-
-function globMatchesLiteral(pattern: string, target: string): boolean {
-  if (!/[*?[\]]/.test(pattern)) return false;
-  if (pattern === '[' || pattern === ']' || pattern === '[[' || pattern === ']]') return false;
-  let regexSrc = '^';
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i]!;
-    if (ch === '*') {
-      regexSrc += '.*';
-    } else if (ch === '?') {
-      regexSrc += '.';
-    } else if (ch === '[') {
-      const closeIdx = pattern.indexOf(']', i + 1);
-      if (closeIdx < 0) {
-        regexSrc += '\\[';
-      } else {
-        const body = pattern.slice(i + 1, closeIdx);
-        regexSrc += `[${body.replace(/\\/g, '\\\\')}]`;
-        i = closeIdx;
-      }
-    } else if (GLOB_REGEX_META_CHARS.has(ch)) {
-      regexSrc += `\\${ch}`;
-    } else {
-      regexSrc += ch;
-    }
-  }
-  regexSrc += '$';
-  try {
-    return new RegExp(regexSrc, 'i').test(target);
-  } catch {
-    return false;
-  }
-}
-
-function classifyMetadataKind(relPosix: string): 'project_config' | 'project_memory' | 'project_metadata' {
-  const lower = relPosix.toLowerCase();
-  if (
-    lower === `${PROJECT_METADATA_DIR}/project.json` ||
-    lower === `${PROJECT_METADATA_DIR}/automations.json` ||
-    lower.endsWith(`/${PROJECT_METADATA_DIR}/project.json`) ||
-    lower.endsWith(`/${PROJECT_METADATA_DIR}/automations.json`)
-  ) {
-    return 'project_config';
-  }
-  if (
-    lower === `${PROJECT_METADATA_DIR}/memory` ||
-    lower.startsWith(`${PROJECT_METADATA_DIR}/memory/`) ||
-    lower.includes(`/${PROJECT_METADATA_DIR}/memory/`) ||
-    lower.endsWith(`/${PROJECT_METADATA_DIR}/memory`)
-  ) {
-    return 'project_memory';
-  }
-  return 'project_metadata';
-}
-
-function resolveProtectionRoots(
-  projectProtections: readonly ProjectProtectionRoot[] | undefined,
-  fallbackRoot: string | undefined,
-): ResolvedProjectRoot[] {
-  if (projectProtections !== undefined) {
-    const seen = new Set<string>();
-    const roots: ResolvedProjectRoot[] = [];
-    for (const prj of projectProtections) {
-      if (!prj.rootPath?.trim()) continue;
-      const rawRoot = resolve(prj.rootPath.trim());
-      const realRoot = resolveRealOrParent(rawRoot);
-      const compareRealRoot = normalizePathForCompare(realRoot);
-      if (seen.has(compareRealRoot)) continue;
-      seen.add(compareRealRoot);
-      roots.push({
-        rawRoot,
-        realRoot,
-        compareRealRoot,
-        compareRawRoot: normalizePathForCompare(rawRoot),
-        projectId: prj.projectId,
-        projectName: prj.projectName,
-        immutableDirs: (prj.immutableDirs ?? []).map(normalizeProjectRelPath).filter(Boolean),
-        implicitRelativeOnly: false,
-      });
-    }
-    return roots;
-  }
-
-  // Standalone fallback (e.g., stateless unit tests calling `assessShellCommand(cmd)` without store context):
-  // guard relative `.tidehand/...` references against the workspace/cwd root without falsely matching `~/.tidehand`.
-  const implicitBase = resolve(fallbackRoot?.trim() || process.cwd());
-  const realRoot = resolveRealOrParent(implicitBase);
-  return [
-    {
-      rawRoot: implicitBase,
-      realRoot,
-      compareRealRoot: normalizePathForCompare(realRoot),
-      compareRawRoot: normalizePathForCompare(implicitBase),
-      immutableDirs: [],
-      implicitRelativeOnly: true,
-    },
-  ];
-}
-
-/**
- * Collects all active (non-archived) project protection roots from `store`,
- * matching the canonical active-project coverage enforced by structured workspace writes.
- * If `fallbackWorkspacePath` contains a `.tidehand/project.json` on disk not yet in `store`,
- * it is appended so local project directories stay protected in standalone/test runs.
- */
-export function collectActiveProjectProtections(
-  store: Store | undefined,
-  fallbackWorkspacePath?: string,
-): ProjectProtectionRoot[] {
-  const roots: ProjectProtectionRoot[] = [];
-  const seen = new Set<string>();
-  const add = (entry: ProjectProtectionRoot) => {
-    const real = resolveRealOrParent(entry.rootPath);
-    const key = normalizePathForCompare(real);
-    if (seen.has(key)) return;
-    seen.add(key);
-    roots.push(entry);
-  };
-
-  if (store) {
-    const projects = store.list<ProjectRecord>(STORE_TABLES.projects);
-    for (const prj of projects) {
-      if (prj.archived || !prj.rootPath?.trim()) continue;
-      const immutableDirs = readProjectImmutableDirsSync(prj.rootPath);
-      add({
-        rootPath: prj.rootPath,
-        projectId: prj.id,
-        projectName: prj.name,
-        ...(immutableDirs.length > 0 ? { immutableDirs } : {}),
-      });
-    }
-  }
-
-  if (fallbackWorkspacePath?.trim()) {
-    const manifestPath = join(fallbackWorkspacePath, PROJECT_METADATA_DIR, PROJECT_MANIFEST_FILE);
-    if (existsSync(manifestPath)) {
-      const immutableDirs = readProjectImmutableDirsSync(fallbackWorkspacePath);
-      add({
-        rootPath: fallbackWorkspacePath,
-        ...(immutableDirs.length > 0 ? { immutableDirs } : {}),
-      });
-    }
-  }
-
-  return roots;
-}
 
 function isSegmentStrictlyReadOnlyBin(bin: string, args: readonly string[]): boolean {
   if (!bin) return false;
@@ -339,6 +156,97 @@ function isSegmentStrictlyReadOnlyBin(bin: string, args: readonly string[]): boo
     return isSafeReadonlyGit(args, () => false);
   }
   return false;
+}
+
+function normalizeScriptBin(bin: string): string {
+  const lower = bin.toLowerCase();
+  if (SCRIPT_EVAL_BINS.has(lower)) return lower;
+  const ver = /^(python|ruby|perl|php)\d+(?:\.\d+)*$/i.exec(lower);
+  return ver?.[1]?.toLowerCase() ?? lower;
+}
+
+/**
+ * Extracts inline prefix environment assignments from both leading `VAR=val` tokens
+ * and `env [flags] VAR=val ... <cmd>` wrappers so downstream nested shells and inline
+ * script inspectors can resolve or detect protected paths passed via environment vars.
+ */
+function collectSegmentPrefixAssignments(
+  rawValues: readonly string[],
+  home: string,
+  baseVars: ReadonlyMap<string, string>,
+): { segmentVars: Map<string, string>; assignedValues: string[] } {
+  const segmentVars = new Map<string, string>(baseVars);
+  const assignedValues: string[] = [];
+  let idx = 0;
+
+  while (idx < rawValues.length && SHELL_VAR_ASSIGN_RE.test(rawValues[idx]!)) {
+    const m = SHELL_VAR_ASSIGN_RE.exec(rawValues[idx]!)!;
+    const val = expandHomeAndVars(m[2]!, home, segmentVars);
+    segmentVars.set(m[1]!, val);
+    assignedValues.push(val);
+    idx += 1;
+  }
+
+  if (idx < rawValues.length && posix.basename(rawValues[idx]!) === 'env') {
+    idx += 1;
+    while (idx < rawValues.length) {
+      const tok = rawValues[idx]!;
+      if (tok === '--') {
+        idx += 1;
+        break;
+      }
+      if (ENV_VALUE_FLAGS.has(tok)) {
+        idx += 2;
+        continue;
+      }
+      if (tok.startsWith('-')) {
+        idx += 1;
+        continue;
+      }
+      if (SHELL_VAR_ASSIGN_RE.test(tok)) {
+        const m = SHELL_VAR_ASSIGN_RE.exec(tok)!;
+        const val = expandHomeAndVars(m[2]!, home, segmentVars);
+        segmentVars.set(m[1]!, val);
+        assignedValues.push(val);
+        idx += 1;
+        continue;
+      }
+      break;
+    }
+  }
+
+  return { segmentVars, assignedValues };
+}
+
+function extractFlagAttachedPath(
+  bin: string,
+  rawArg: string,
+  expandedArg: string,
+  defaultAction: ProjectProtectedAction,
+): { rawVal: string; expandedVal: string; action: ProjectProtectedAction } | undefined {
+  const eqMatch = FLAG_VALUE_ASSIGN_RE.exec(expandedArg);
+  if (eqMatch) {
+    const flagName = eqMatch[1]!.toLowerCase();
+    const rawEq = FLAG_VALUE_ASSIGN_RE.exec(rawArg);
+    const isWriteFlag = WRITE_LONG_FLAG_NAMES.has(flagName);
+    return {
+      rawVal: rawEq ? rawEq[2]! : eqMatch[2]!,
+      expandedVal: eqMatch[2]!,
+      action: isWriteFlag ? 'write' : defaultAction,
+    };
+  }
+  const shortFlags = ATTACHED_WRITE_SHORT_FLAGS_BY_BIN[bin];
+  if (shortFlags && rawArg.startsWith('-') && !rawArg.startsWith('--') && rawArg.length > 2) {
+    const flagChar = rawArg[1]!;
+    if (shortFlags.has(flagChar)) {
+      return {
+        rawVal: rawArg.slice(2),
+        expandedVal: expandedArg.startsWith(`-${flagChar}`) ? expandedArg.slice(2) : expandedArg,
+        action: 'write',
+      };
+    }
+  }
+  return undefined;
 }
 
 function extractCopyStyleTargets(
@@ -414,51 +322,11 @@ function extractCopyStyleTargets(
   return { sources: [], destinations: positionals };
 }
 
-function actionSeverity(action: ProjectProtectedAction): number {
-  switch (action) {
-    case 'delete':
-      return 4;
-    case 'write':
-      return 3;
-    case 'unverified':
-      return 2;
-    case 'read':
-      return 1;
-  }
-}
-
-function normalizeScriptBin(bin: string): string {
-  const lower = bin.toLowerCase();
-  if (SCRIPT_EVAL_BINS.has(lower)) return lower;
-  const ver = /^(python|ruby|perl|php)\d+(?:\.\d+)*$/i.exec(lower);
-  return ver?.[1]?.toLowerCase() ?? lower;
-}
-
-function reasonCodeForHit(hit: ProjectProtectedHit): { mutation?: string; read?: string } {
-  if (hit.action === 'read') {
-    if (hit.kind === 'project_memory') return { read: 'SHELL_PROJECT_MEMORY' };
-    if (hit.kind === 'project_config' || hit.kind === 'project_metadata') {
-      return { read: 'SHELL_PROJECT_METADATA_READ' };
-    }
-    return {};
-  }
-  if (hit.kind === 'immutable_dir') {
-    return {
-      mutation: hit.action === 'delete' ? 'SHELL_PROJECT_IMMUTABLE_DELETE' : 'SHELL_PROJECT_IMMUTABLE_WRITE',
-    };
-  }
-  if (hit.action === 'delete') return { mutation: 'SHELL_PROJECT_DELETE' };
-  if (hit.kind === 'project_config' && hit.action === 'write') return { mutation: 'SHELL_PROJECT_CONFIG_WRITE' };
-  if (hit.action === 'write') return { mutation: 'SHELL_PROJECT_WRITE' };
-  if (hit.kind === 'project_memory') return { mutation: 'SHELL_PROJECT_MEMORY' };
-  return { mutation: 'SHELL_PROJECT_METADATA' };
-}
-
 /**
  * Inspects a POSIX shell command against canonical active project protection roots
  * (`<projectRoot>/.tidehand/**` and `<projectRoot>/<immutableDir>/**`) with `cd`/variable
- * tracking, realpath symlink resolution, and per-segment action classification
- * (`read`, `write`, `delete`, `unverified`).
+ * tracking, realpath symlink resolution, multi-segment glob matching, `find`/`<<<`/heredoc
+ * inspection, and per-segment action classification (`read`, `write`, `delete`, `unverified`).
  *
  * Paths outside all registered project roots (such as `~/.tidehand` or `/tmp/sources`)
  * never produce false-positive project protection hits.
@@ -497,223 +365,31 @@ export function inspectShellProjectProtection(
     }
   };
 
-  const matchPathAgainstRoots = (
+  const matchPath = (
     rawToken: string,
     expandedToken: string,
     baseDir: string,
     action: ProjectProtectedAction,
     opts?: { checkAncestorDeletion?: boolean; allowGlobMatch?: boolean },
-  ) => {
-    if (
-      !expandedToken ||
-      expandedToken === '[' ||
-      expandedToken === ']' ||
-      expandedToken === '[[' ||
-      expandedToken === ']]' ||
-      expandedToken === '/dev/null' ||
-      expandedToken === '/dev/stdout' ||
-      expandedToken === '/dev/stderr'
-    ) {
-      return;
-    }
-    if (/^https?:\/\//i.test(expandedToken)) return;
-
-    const flagAssign = FLAG_VALUE_ASSIGN_RE.exec(expandedToken);
-    if (flagAssign) {
-      matchPathAgainstRoots(rawToken, flagAssign[2]!, baseDir, action, opts);
-      return;
-    }
-    const varAssign = SHELL_VAR_ASSIGN_RE.exec(expandedToken);
-    if (varAssign) {
-      matchPathAgainstRoots(rawToken, varAssign[2]!, baseDir, action, opts);
-      return;
-    }
-
-    const explicitHome = isExplicitHomePath(rawToken);
-    const absCandidate = isAbsolute(expandedToken) ? expandedToken : resolve(baseDir, expandedToken);
-    let resolvedCandidate: string | undefined;
-    let symlinkLoop = false;
-    try {
-      resolvedCandidate = resolveRealOrParentStrict(absCandidate);
-    } catch {
-      // Fail closed on symlink loops or unresolvable symlink chains inside a project root.
-      symlinkLoop = true;
-      resolvedCandidate = absCandidate;
-    }
-
-    const candidates = [absCandidate, resolvedCandidate].filter((p): p is string => Boolean(p));
-
-    for (const root of roots) {
-      if (root.implicitRelativeOnly && (explicitHome || isAbsolute(rawToken))) {
-        continue;
-      }
-
-      let matched = false;
-      for (const cand of candidates) {
-        const compareCand = normalizePathForCompare(cand);
-        const insideReal = isWithinNormalizedDir(compareCand, root.compareRealRoot);
-        const insideRaw = isWithinNormalizedDir(compareCand, root.compareRawRoot);
-        if (!insideReal && !insideRaw) continue;
-
-        const baseForRel = insideReal ? root.realRoot : root.rawRoot;
-        const relNative = relative(baseForRel, cand);
-        const relPosix = relNative ? relNative.split(sep).join('/') : '';
-
-        if (symlinkLoop && (isProjectMetadataRelPath(relPosix) || relPosix === '')) {
-          recordHit({
-            kind: 'project_metadata',
-            action: 'unverified',
-            projectRoot: root.realRoot,
-            projectId: root.projectId,
-            projectName: root.projectName,
-            relPath: relPosix || PROJECT_METADATA_DIR,
-          });
-          matched = true;
-          break;
-        }
-
-        if (relPosix && isProjectMetadataRelPath(relPosix)) {
-          recordHit({
-            kind: classifyMetadataKind(relPosix),
-            action,
-            projectRoot: root.realRoot,
-            projectId: root.projectId,
-            projectName: root.projectName,
-            relPath: relPosix,
-          });
-          matched = true;
-          break;
-        }
-
-        if (opts?.checkAncestorDeletion && relPosix === '' && !root.implicitRelativeOnly) {
-          recordHit({
-            kind: 'project_metadata',
-            action,
-            projectRoot: root.realRoot,
-            projectId: root.projectId,
-            projectName: root.projectName,
-            relPath: PROJECT_METADATA_DIR,
-          });
-          matched = true;
-          break;
-        }
-
-        if (root.immutableDirs.length > 0) {
-          const imm = isPathInImmutableDir(root.realRoot, cand, root.immutableDirs);
-          if (imm.blocked) {
-            recordHit({
-              kind: 'immutable_dir',
-              action,
-              projectRoot: root.realRoot,
-              projectId: root.projectId,
-              projectName: root.projectName,
-              relPath: relPosix || imm.matchedDir || '',
-              matchedImmutableDir: imm.matchedDir,
-            });
-            matched = true;
-            break;
-          }
-          if (opts?.checkAncestorDeletion) {
-            const anc = doesPathContainImmutableDir(root.realRoot, cand, root.immutableDirs);
-            if (anc.blocked) {
-              recordHit({
-                kind: 'immutable_dir',
-                action,
-                projectRoot: root.realRoot,
-                projectId: root.projectId,
-                projectName: root.projectName,
-                relPath: relPosix || anc.matchedDir || '',
-                matchedImmutableDir: anc.matchedDir,
-              });
-              matched = true;
-              break;
-            }
-          }
-        }
-      }
-
-      // Catch glob patterns in mutating commands targeting `.tidehand` or `immutableDirs` (e.g. `rm -rf .tide*`).
-      if (!matched && opts?.allowGlobMatch && /[*?[\]]/.test(expandedToken) && !root.implicitRelativeOnly) {
-        const parentDir = dirname(absCandidate);
-        const parentCompare = normalizePathForCompare(resolveRealOrParent(parentDir));
-        if (isWithinNormalizedDir(parentCompare, root.compareRealRoot)) {
-          const leafPattern = posix.basename(expandedToken.replace(/\\/g, '/'));
-          const parentRel = relative(root.realRoot, resolveRealOrParent(parentDir)).split(sep).join('/');
-          if (!parentRel && globMatchesLiteral(leafPattern, PROJECT_METADATA_DIR)) {
-            recordHit({
-              kind: 'project_metadata',
-              action,
-              projectRoot: root.realRoot,
-              projectId: root.projectId,
-              projectName: root.projectName,
-              relPath: PROJECT_METADATA_DIR,
-            });
-          } else {
-            for (const dir of root.immutableDirs) {
-              const topSeg = dir.split('/')[0] ?? '';
-              if (!parentRel && topSeg && globMatchesLiteral(leafPattern, topSeg)) {
-                recordHit({
-                  kind: 'immutable_dir',
-                  action,
-                  projectRoot: root.realRoot,
-                  projectId: root.projectId,
-                  projectName: root.projectName,
-                  relPath: dir,
-                  matchedImmutableDir: dir,
-                });
-              }
-            }
-          }
-        }
-      }
-    }
-  };
+  ) =>
+    matchPathTokenAgainstRoots({
+      rawToken,
+      expandedToken,
+      baseDir,
+      action,
+      roots,
+      recordHit,
+      checkAncestorDeletion: opts?.checkAncestorDeletion,
+      allowGlobMatch: opts?.allowGlobMatch,
+    });
 
   const findEnclosingProjectRoots = (dirPath: string): ResolvedProjectRoot[] => {
     const compareDir = normalizePathForCompare(resolveRealOrParent(dirPath));
     return roots.filter((r) => !r.implicitRelativeOnly && isWithinNormalizedDir(compareDir, r.compareRealRoot));
   };
 
-  const inspectInlinePayloadForProjectPaths = (payload: string, baseDir: string) => {
-    if (!payload.trim()) return;
-    const comparePayload = normalizePathForCompare(payload);
-    const inScopeRoots = roots.filter((r) => {
-      if (r.implicitRelativeOnly) return false;
-      const cwdInside = isWithinNormalizedDir(normalizePathForCompare(resolveRealOrParent(baseDir)), r.compareRealRoot);
-      return cwdInside || comparePayload.includes(r.compareRealRoot) || comparePayload.includes(r.compareRawRoot);
-    });
-    if (inScopeRoots.length === 0) return;
-
-    const scrubbed = payload.replace(HOME_DOT_TIDEHAND_RE, '__HOME_DOT_TIDEHAND__');
-    const mentionsDotTidehand = RELATIVE_DOT_TIDEHAND_RE.test(scrubbed);
-    for (const root of inScopeRoots) {
-      if (mentionsDotTidehand) {
-        const isConfig = /project\.json|automations\.json/i.test(scrubbed);
-        recordHit({
-          kind: isConfig ? 'project_config' : 'project_metadata',
-          action: 'unverified',
-          projectRoot: root.realRoot,
-          projectId: root.projectId,
-          projectName: root.projectName,
-          relPath: isConfig ? `${PROJECT_METADATA_DIR}/project.json` : PROJECT_METADATA_DIR,
-        });
-      }
-      for (const dir of root.immutableDirs) {
-        const escaped = dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        if (new RegExp(`(?:^|[\\s"'=\`(/,\\\\])${escaped}(?:$|[\\s"'=\`)/,\\\\])`, 'i').test(payload)) {
-          recordHit({
-            kind: 'immutable_dir',
-            action: 'unverified',
-            projectRoot: root.realRoot,
-            projectId: root.projectId,
-            projectName: root.projectName,
-            relPath: dir,
-            matchedImmutableDir: dir,
-          });
-        }
-      }
-    }
-  };
+  const inspectInlinePayload = (payload: string, baseDir: string) =>
+    inspectInlinePayloadAgainstRoots({ payload, baseDir, roots, recordHit });
 
   const topSubs = extractEmbeddedSubstitutions(command);
   const { tokens } = tokenizeShell(command);
@@ -732,8 +408,10 @@ export function inspectShellProjectProtection(
   let segmentWords: Array<{ value: string; hasSubstitution: boolean }> = [];
   let segmentOutputRedirs: Array<{ value: string; hasSubstitution: boolean }> = [];
   let segmentInputRedirs: Array<{ value: string; hasSubstitution: boolean }> = [];
+  let segmentHereStrings: string[] = [];
   let pendingRedir: 'out' | 'in' | null = null;
   let segmentHasHeredoc = false;
+  let segmentReceivesPipe = false;
   let anyPipelineExec = false;
   let anyNonNullOutputRedir = false;
 
@@ -741,7 +419,7 @@ export function inspectShellProjectProtection(
     for (const hit of child.hits) recordHit(hit);
   };
 
-  const inspectWordSubstitutions = (rawWord: string, baseDir: string) => {
+  const inspectWordSubstitutions = (rawWord: string, baseDir: string, activeVars: ReadonlyMap<string, string>) => {
     const subs = extractEmbeddedSubstitutions(rawWord);
     if (subs.unclosed) {
       for (const root of findEnclosingProjectRoots(baseDir)) {
@@ -752,24 +430,122 @@ export function inspectShellProjectProtection(
             projectRoot: root.realRoot,
             projectId: root.projectId,
             projectName: root.projectName,
-            relPath: PROJECT_METADATA_DIR,
+            relPath: '.tidehand',
           });
         }
       }
     }
     for (const sub of subs.substitutions) {
       if (depth >= MAX_GUARD_DEPTH) {
-        inspectInlinePayloadForProjectPaths(sub, baseDir);
+        inspectInlinePayload(sub, baseDir);
         continue;
       }
-      mergeReport(inspectShellProjectProtection(sub, baseDir, projectProtections, options, depth + 1, shellVars));
+      mergeReport(inspectShellProjectProtection(sub, baseDir, projectProtections, options, depth + 1, activeVars));
     }
   };
 
-  const flushSegment = () => {
-    if (segmentWords.length === 0 && segmentOutputRedirs.length === 0 && segmentInputRedirs.length === 0) {
-      pendingRedir = null;
-      segmentHasHeredoc = false;
+  const inspectFindSegment = (
+    rawArgs: readonly string[],
+    expandedArgs: readonly string[],
+    baseDir: string,
+    binOnlyReadsOperands: boolean,
+    activeVars: ReadonlyMap<string, string>,
+  ) => {
+    const hasDelete = expandedArgs.includes('-delete');
+    const execIdx = expandedArgs.findIndex((a) => FIND_EXEC_PREDICATES.has(a));
+    const execBin = execIdx >= 0 ? (expandedArgs[execIdx + 1] ?? '') : '';
+    const isDeleteFind = hasDelete || DELETE_BINS.has(posix.basename(execBin));
+    const findAction: ProjectProtectedAction = binOnlyReadsOperands ? 'read' : isDeleteFind ? 'delete' : 'unverified';
+
+    const findRoots: Array<{ raw: string; expanded: string }> = [];
+    let i = 0;
+    while (i < expandedArgs.length) {
+      const arg = expandedArgs[i]!;
+      if (arg === '--') {
+        i += 1;
+        break;
+      }
+      if (FIND_LEADING_UNARY_FLAGS.has(arg)) {
+        i += 1;
+        continue;
+      }
+      if (arg === '-f' && i + 1 < expandedArgs.length) {
+        findRoots.push({ raw: rawArgs[i + 1]!, expanded: expandedArgs[i + 1]! });
+        i += 2;
+        continue;
+      }
+      break;
+    }
+    while (i < expandedArgs.length) {
+      const arg = expandedArgs[i]!;
+      if (arg.startsWith('-') || arg === '!' || arg === '(' || arg === ')') break;
+      findRoots.push({ raw: rawArgs[i]!, expanded: arg });
+      i += 1;
+    }
+    if (findRoots.length === 0) {
+      findRoots.push({ raw: '.', expanded: '.' });
+    }
+    for (const entry of findRoots) {
+      matchPath(entry.raw, entry.expanded, baseDir, findAction, {
+        checkAncestorDeletion: isDeleteFind,
+        allowGlobMatch: !binOnlyReadsOperands,
+      });
+    }
+
+    // Scan predicate tail for file-writing predicates (`-fprint`, `-fprintf`, `-fprint0`, `-fls`)
+    // and subcommands (`-exec`, `-execdir`, `-ok`, `-okdir`).
+    while (i < expandedArgs.length) {
+      const arg = expandedArgs[i]!;
+      if (FIND_OUTPUT_PREDICATES.has(arg) && i + 1 < expandedArgs.length) {
+        matchPath(rawArgs[i + 1]!, expandedArgs[i + 1]!, baseDir, 'write', { allowGlobMatch: true });
+        i += arg === '-fprintf' ? 3 : 2;
+        continue;
+      }
+      if (FIND_EXEC_PREDICATES.has(arg)) {
+        const subTokens: string[] = [];
+        let j = i + 1;
+        while (j < expandedArgs.length && expandedArgs[j] !== ';' && expandedArgs[j] !== '+') {
+          const tok = expandedArgs[j]!;
+          subTokens.push(tok === '{}' ? findRoots[0]!.expanded : tok);
+          j += 1;
+        }
+        if (subTokens.length > 0) {
+          const subCmd = subTokens
+            .map((t) => (/[\s"'$`\\;|&()<>]/.test(t) ? `'${t.replace(/'/g, "'\\''")}'` : t))
+            .join(' ');
+          if (depth >= MAX_GUARD_DEPTH) {
+            inspectInlinePayload(subCmd, baseDir);
+          } else {
+            mergeReport(
+              inspectShellProjectProtection(subCmd, baseDir, projectProtections, options, depth + 1, activeVars),
+            );
+          }
+        }
+        i = j + 1;
+        continue;
+      }
+      i += 1;
+    }
+  };
+
+  const resetSegment = (nextReceivesPipe: boolean) => {
+    segmentWords = [];
+    segmentOutputRedirs = [];
+    segmentInputRedirs = [];
+    segmentHereStrings = [];
+    pendingRedir = null;
+    segmentHasHeredoc = false;
+    segmentReceivesPipe = nextReceivesPipe;
+  };
+
+  const flushSegment = (nextReceivesPipe = false) => {
+    if (
+      segmentWords.length === 0 &&
+      segmentOutputRedirs.length === 0 &&
+      segmentInputRedirs.length === 0 &&
+      segmentHereStrings.length === 0
+    ) {
+      resetSegment(nextReceivesPipe);
       return;
     }
 
@@ -780,51 +556,44 @@ export function inspectShellProjectProtection(
       segmentOutputRedirs.some((w) => w.hasSubstitution) ||
       segmentInputRedirs.some((w) => w.hasSubstitution);
 
-    for (const tok of [...segmentWords, ...segmentOutputRedirs, ...segmentInputRedirs]) {
-      if (tok.hasSubstitution) inspectWordSubstitutions(tok.value, baseDir);
-    }
-
-    // Check output redirections (always `write` except `/dev/null`).
-    for (const out of segmentOutputRedirs) {
-      const expanded = expandHomeAndVars(out.value, home, shellVars);
-      if (expanded !== '/dev/null' && expanded !== '/dev/stdout' && expanded !== '/dev/stderr') {
-        anyNonNullOutputRedir = true;
-      }
-      matchPathAgainstRoots(out.value, expanded, baseDir, 'write', { allowGlobMatch: true });
-    }
-
-    // Record shell variable assignments before unwrapping command.
+    // Pure assignment segment (`P=.tidehand/project.json`): persist to outer `shellVars`.
     let assignEnd = 0;
     while (assignEnd < rawValues.length && SHELL_VAR_ASSIGN_RE.test(rawValues[assignEnd]!)) {
       assignEnd += 1;
     }
-    if (assignEnd > 0) {
-      const isPureAssignment = assignEnd === rawValues.length;
+    const { segmentVars, assignedValues } = collectSegmentPrefixAssignments(rawValues, home, shellVars);
+    const isPureAssignment = assignEnd > 0 && assignEnd === rawValues.length;
+
+    for (const tok of [...segmentWords, ...segmentOutputRedirs, ...segmentInputRedirs]) {
+      if (tok.hasSubstitution) inspectWordSubstitutions(tok.value, baseDir, segmentVars);
+    }
+
+    // Check output redirections (always `write` except `/dev/null`).
+    for (const out of segmentOutputRedirs) {
+      const expanded = expandHomeAndVars(out.value, home, segmentVars);
+      if (expanded !== '/dev/null' && expanded !== '/dev/stdout' && expanded !== '/dev/stderr') {
+        anyNonNullOutputRedir = true;
+      }
+      matchPath(out.value, expanded, baseDir, 'write', { allowGlobMatch: true });
+    }
+
+    if (isPureAssignment) {
       for (let i = 0; i < assignEnd; i += 1) {
         const m = SHELL_VAR_ASSIGN_RE.exec(rawValues[i]!)!;
-        const expandedVal = expandHomeAndVars(m[2]!, home, shellVars);
-        if (isPureAssignment) {
-          shellVars.set(m[1]!, expandedVal);
-        }
+        shellVars.set(m[1]!, expandHomeAndVars(m[2]!, home, shellVars));
       }
-      if (isPureAssignment) {
-        segmentWords = [];
-        segmentOutputRedirs = [];
-        segmentInputRedirs = [];
-        pendingRedir = null;
-        segmentHasHeredoc = false;
-        return;
-      }
+      resetSegment(nextReceivesPipe);
+      return;
     }
 
     const { bin, args } = unwrapCommand(rawValues);
-    const expandedArgs = args.map((arg) => expandHomeAndVars(arg, home, shellVars));
+    const expandedArgs = args.map((arg) => expandHomeAndVars(arg, home, segmentVars));
     parsedSegments.push({
       bin,
       args: expandedArgs,
       rawWords: rawValues,
-      inputRedirections: segmentInputRedirs.map((r) => expandHomeAndVars(r.value, home, shellVars)),
-      outputRedirections: segmentOutputRedirs.map((r) => expandHomeAndVars(r.value, home, shellVars)),
+      inputRedirections: segmentInputRedirs.map((r) => expandHomeAndVars(r.value, home, segmentVars)),
+      outputRedirections: segmentOutputRedirs.map((r) => expandHomeAndVars(r.value, home, segmentVars)),
       hasSubstitution: hasSub,
       hasHeredoc: segmentHasHeredoc,
     });
@@ -836,11 +605,7 @@ export function inspectShellProjectProtection(
           shellVars.set(m[1]!, expandHomeAndVars(m[2]!, home, shellVars));
         }
       }
-      segmentWords = [];
-      segmentOutputRedirs = [];
-      segmentInputRedirs = [];
-      pendingRedir = null;
-      segmentHasHeredoc = false;
+      resetSegment(nextReceivesPipe);
       return;
     }
 
@@ -851,46 +616,78 @@ export function inspectShellProjectProtection(
     const binOnlyReadsOperands =
       !hasSub &&
       !segmentHasHeredoc &&
+      segmentHereStrings.length === 0 &&
       !segmentWords.some((w) => hasComplexParamExpansion(w.value)) &&
       isSegmentStrictlyReadOnlyBin(bin, expandedArgs);
 
     for (const inp of segmentInputRedirs) {
-      const expanded = expandHomeAndVars(inp.value, home, shellVars);
-      matchPathAgainstRoots(inp.value, expanded, baseDir, binOnlyReadsOperands ? 'read' : 'unverified');
+      const expanded = expandHomeAndVars(inp.value, home, segmentVars);
+      matchPath(inp.value, expanded, baseDir, binOnlyReadsOperands ? 'read' : 'unverified');
     }
 
     if (bin === 'cd') {
       const targetArg = expandedArgs.find((a) => !a.startsWith('-'));
       trackedCwd = !targetArg ? home : isAbsolute(targetArg) ? resolve(targetArg) : resolve(baseDir, targetArg);
-      segmentWords = [];
-      segmentOutputRedirs = [];
-      segmentInputRedirs = [];
-      pendingRedir = null;
-      segmentHasHeredoc = false;
+      resetSegment(nextReceivesPipe);
       return;
     }
 
-    // Recurse into nested `sh -c` / `bash -c` payloads.
-    if (NESTED_SHELL_BINS.has(bin)) {
+    const normScriptBin = normalizeScriptBin(bin);
+    const isNestedShell = NESTED_SHELL_BINS.has(bin);
+    const isScriptOrShell = isNestedShell || SCRIPT_EVAL_BINS.has(normScriptBin);
+
+    // Inspect prefix env assignment values passed into nested shells / scripting interpreters
+    // (catches `P=.tidehand/project.json python3 -c "open(os.environ['P'],'w')..."`).
+    if (isScriptOrShell && assignedValues.length > 0) {
+      for (const val of assignedValues) {
+        matchPath(val, val, baseDir, 'unverified', { allowGlobMatch: true });
+      }
+    }
+
+    // Recurse into nested `sh -c` / `bash -c` payloads using `segmentVars`.
+    if (isNestedShell) {
       const cIdx = expandedArgs.findIndex((a) => a === '-c' || /^-[a-zA-Z]*c$/.test(a));
       const inner = cIdx >= 0 ? expandedArgs[cIdx + 1] : undefined;
       if (inner !== undefined) {
         if (depth >= MAX_GUARD_DEPTH) {
-          inspectInlinePayloadForProjectPaths(inner, baseDir);
+          inspectInlinePayload(inner, baseDir);
         } else {
-          mergeReport(inspectShellProjectProtection(inner, baseDir, projectProtections, options, depth + 1, shellVars));
+          mergeReport(
+            inspectShellProjectProtection(inner, baseDir, projectProtections, options, depth + 1, segmentVars),
+          );
         }
       }
     }
 
-    // Inspect inline script/eval payloads (e.g. `python3 -c "open('.tidehand/project.json','w')..."`).
-    const normScriptBin = normalizeScriptBin(bin);
-    if (SCRIPT_EVAL_BINS.has(normScriptBin)) {
-      inspectInlinePayloadForProjectPaths(expandedArgs.join(' '), baseDir);
+    // Inspect here-string (`<<<`) payloads on nested shells and scripting interpreters.
+    for (const rawHere of segmentHereStrings) {
+      const expandedHere = expandHomeAndVars(rawHere, home, segmentVars);
+      if (isNestedShell) {
+        if (depth >= MAX_GUARD_DEPTH) {
+          inspectInlinePayload(expandedHere, baseDir);
+        } else {
+          mergeReport(
+            inspectShellProjectProtection(expandedHere, baseDir, projectProtections, options, depth + 1, segmentVars),
+          );
+        }
+      }
+      if (isScriptOrShell) {
+        inspectInlinePayload(expandedHere, baseDir);
+      }
     }
 
-    // If the working directory itself is inside a protected project directory, record the segment action on `baseDir`.
-    matchPathAgainstRoots(
+    // Inspect inline script/eval payloads, heredocs (`<< EOF`), and piped shell/interpreter invocations (`echo ... | sh`).
+    if (isScriptOrShell) {
+      if (expandedArgs.length > 0) {
+        inspectInlinePayload(expandedArgs.join(' '), baseDir);
+      }
+      if (segmentHasHeredoc || segmentReceivesPipe) {
+        inspectInlinePayload(command, baseDir);
+      }
+    }
+
+    // Record segment action on `baseDir` if CWD itself is inside a protected project directory.
+    matchPath(
       baseDir,
       baseDir,
       baseDir,
@@ -904,10 +701,15 @@ export function inspectShellProjectProtection(
     );
 
     if (DELETE_BINS.has(bin)) {
+      let afterDoubleDash = false;
       for (let i = 0; i < args.length; i += 1) {
         const raw = args[i]!;
-        if (raw.startsWith('-')) continue;
-        matchPathAgainstRoots(raw, expandedArgs[i]!, baseDir, 'delete', {
+        if (!afterDoubleDash && raw === '--') {
+          afterDoubleDash = true;
+          continue;
+        }
+        if (!afterDoubleDash && raw.startsWith('-')) continue;
+        matchPath(raw, expandedArgs[i]!, baseDir, 'delete', {
           checkAncestorDeletion: true,
           allowGlobMatch: true,
         });
@@ -918,45 +720,43 @@ export function inspectShellProjectProtection(
         bin === 'mv' || (bin === 'rsync' && expandedArgs.some((a) => a === '--remove-source-files'));
       const sourceAction: ProjectProtectedAction = bin === 'ln' ? 'write' : removesSource ? 'delete' : 'read';
       for (const src of sources) {
-        matchPathAgainstRoots(src, src, baseDir, sourceAction, {
+        matchPath(src, src, baseDir, sourceAction, {
           checkAncestorDeletion: removesSource,
           allowGlobMatch: removesSource || bin === 'ln',
         });
       }
       for (const dest of destinations) {
-        matchPathAgainstRoots(dest, dest, baseDir, 'write', { allowGlobMatch: true });
+        matchPath(dest, dest, baseDir, 'write', { allowGlobMatch: true });
       }
     } else if (bin === 'dd') {
       for (const arg of expandedArgs) {
         const ofMatch = DD_OF_RE.exec(arg);
         if (ofMatch?.[1]) {
-          matchPathAgainstRoots(ofMatch[1], ofMatch[1], baseDir, 'write', { allowGlobMatch: true });
+          matchPath(ofMatch[1], ofMatch[1], baseDir, 'write', { allowGlobMatch: true });
           continue;
         }
         const ifMatch = DD_IF_RE.exec(arg);
         if (ifMatch?.[1]) {
-          matchPathAgainstRoots(ifMatch[1], ifMatch[1], baseDir, 'read');
+          matchPath(ifMatch[1], ifMatch[1], baseDir, 'read');
         }
       }
     } else if (bin === 'find') {
-      const hasDelete = expandedArgs.includes('-delete');
-      const execIdx = expandedArgs.findIndex((a) => a === '-exec' || a === '-execdir' || a === '-ok' || a === '-okdir');
-      const execBin = execIdx >= 0 ? (expandedArgs[execIdx + 1] ?? '') : '';
-      const isDeleteFind = hasDelete || DELETE_BINS.has(posix.basename(execBin));
-      const findAction: ProjectProtectedAction = binOnlyReadsOperands ? 'read' : isDeleteFind ? 'delete' : 'unverified';
-      for (let i = 0; i < args.length; i += 1) {
-        const raw = args[i]!;
-        if (raw.startsWith('-') || raw === '!' || raw === '(' || raw === ')') break;
-        matchPathAgainstRoots(raw, expandedArgs[i]!, baseDir, findAction, {
-          checkAncestorDeletion: isDeleteFind,
-          allowGlobMatch: !binOnlyReadsOperands,
-        });
-      }
+      inspectFindSegment(args, expandedArgs, baseDir, binOnlyReadsOperands, segmentVars);
     } else if (bin === 'sed' && !binOnlyReadsOperands) {
+      let afterDoubleDash = false;
       for (let i = 0; i < args.length; i += 1) {
         const raw = args[i]!;
-        if (raw.startsWith('-')) continue;
-        matchPathAgainstRoots(raw, expandedArgs[i]!, baseDir, 'write', { allowGlobMatch: true });
+        if (!afterDoubleDash && raw === '--') {
+          afterDoubleDash = true;
+          continue;
+        }
+        if (!afterDoubleDash && raw.startsWith('-')) {
+          const attached = extractFlagAttachedPath(bin, raw, expandedArgs[i]!, 'write');
+          if (attached)
+            matchPath(attached.rawVal, attached.expandedVal, baseDir, attached.action, { allowGlobMatch: true });
+          continue;
+        }
+        matchPath(raw, expandedArgs[i]!, baseDir, 'write', { allowGlobMatch: true });
       }
     } else {
       const defaultAction: ProjectProtectedAction = binOnlyReadsOperands
@@ -964,28 +764,44 @@ export function inspectShellProjectProtection(
         : MUTATING_FS_BINS.has(bin)
           ? 'write'
           : 'unverified';
+      let afterDoubleDash = false;
       for (let i = 0; i < args.length; i += 1) {
         const raw = args[i]!;
-        if (raw.startsWith('-')) continue;
-        matchPathAgainstRoots(raw, expandedArgs[i]!, baseDir, defaultAction, {
+        if (!afterDoubleDash && raw === '--') {
+          afterDoubleDash = true;
+          continue;
+        }
+        if (!afterDoubleDash && raw.startsWith('-')) {
+          const attached = extractFlagAttachedPath(bin, raw, expandedArgs[i]!, defaultAction);
+          if (attached) {
+            matchPath(attached.rawVal, attached.expandedVal, baseDir, attached.action, {
+              allowGlobMatch: attached.action !== 'read',
+            });
+          }
+          continue;
+        }
+        matchPath(raw, expandedArgs[i]!, baseDir, defaultAction, {
           allowGlobMatch: !binOnlyReadsOperands,
         });
       }
     }
 
-    segmentWords = [];
-    segmentOutputRedirs = [];
-    segmentInputRedirs = [];
-    pendingRedir = null;
-    segmentHasHeredoc = false;
+    resetSegment(nextReceivesPipe);
   };
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i]!;
     if (tok.kind === 'op') {
       if (isSegmentSeparator(tok.value)) {
-        flushSegment();
-      } else if (isHeredocOp(tok.value)) {
+        flushSegment(tok.value === '|');
+      } else if (tok.value === '<<<') {
+        const target = tokens[i + 1];
+        if (target?.kind === 'word') {
+          segmentHereStrings.push(target.value);
+          if (target.hasSubstitution) inspectWordSubstitutions(target.value, trackedCwd, shellVars);
+          i += 1;
+        }
+      } else if (tok.value === '<<' || tok.value === '<<-') {
         segmentHasHeredoc = true;
         if (tokens[i + 1]?.kind === 'word') i += 1;
       } else if (isOutputRedirOp(tok.value)) {
@@ -1008,7 +824,7 @@ export function inspectShellProjectProtection(
       segmentWords.push(entry);
     }
   }
-  flushSegment();
+  flushSegment(false);
 
   // If the command reads `.tidehand/**` while ALSO having network intent, pipeline exec (`xargs`/`eval`),
   // output redirection to another file, or unclosed substitutions, escalate metadata reads to `unverified`
@@ -1052,67 +868,4 @@ export function inspectShellProjectProtection(
     mutationReasonCodes: [...mutationReasonSet],
     readReasonCodes: [...readReasonSet],
   };
-}
-
-/**
- * Determines whether a run qualifies for zero-approval read-only shell access to
- * real `<projectRoot>/.tidehand/**` metadata under interactive Owner `trusted` mode.
- * Shared / non-owner-owned / scheduled sessions, excluded-subdir scopes, ephemeral
- * subagents, delegation wakeups, and all non-interactive / non-`trusted` runs stay gated.
- */
-export function canAllowInteractiveOwnerProjectMetadataRead(params: {
-  interactiveTrustedOwner: boolean;
-  explicitNetworkRequested?: boolean;
-  excludedSubdirs?: readonly string[];
-  origin?: Record<string, unknown>;
-  session?: { visibility?: string; ownerPrincipalId?: string; purpose?: string };
-}): boolean {
-  if (!params.interactiveTrustedOwner) return false;
-  if (params.explicitNetworkRequested === true) return false;
-  if (params.excludedSubdirs && params.excludedSubdirs.length > 0) return false;
-  const rawPrincipalId = typeof params.origin?.principalId === 'string' ? params.origin.principalId.trim() : undefined;
-  if (rawPrincipalId && rawPrincipalId !== 'owner') return false;
-  if (params.origin?.ephemeralSubagent === true) return false;
-  if (params.origin?.delegationWakeup === true) return false;
-  if (params.session) {
-    if (params.session.visibility === 'shared') return false;
-    if (params.session.ownerPrincipalId && params.session.ownerPrincipalId !== 'owner') return false;
-    if (params.session.purpose === 'schedule') return false;
-  }
-  return true;
-}
-
-/**
- * Projects matched project-protected hits into concise, ACL-safe card target summaries
- * (`projectName` + `relPath`). For non-owner callers, hits from projects without an
- * explicit non-`none` grant are omitted to preserve zero path/name leakage.
- */
-export function buildVisibleProjectProtectedTargets(
-  report: ShellProjectProtectionReport | undefined,
-  options: {
-    nonOwner: boolean;
-    canSeeProjectId?: (projectId: string) => boolean;
-  },
-): ProjectProtectedTargetSummary[] | undefined {
-  if (!report || report.hits.length === 0) return undefined;
-  const relevant = report.hasMutationOrUnverified
-    ? report.hits.filter((h) => h.action !== 'read')
-    : report.hits.filter((h) => h.kind !== 'immutable_dir' && h.action === 'read');
-  if (relevant.length === 0) return undefined;
-
-  const out: ProjectProtectedTargetSummary[] = [];
-  const seen = new Set<string>();
-  for (const hit of relevant) {
-    if (options.nonOwner) {
-      if (!hit.projectId || !options.canSeeProjectId?.(hit.projectId)) continue;
-    }
-    const relPath = hit.relPath || hit.matchedImmutableDir || PROJECT_METADATA_DIR;
-    const projectName = hit.projectName?.trim() || undefined;
-    const key = `${projectName ?? ''}::${relPath.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ ...(projectName ? { projectName } : {}), relPath });
-    if (out.length >= 4) break;
-  }
-  return out.length > 0 ? out : undefined;
 }

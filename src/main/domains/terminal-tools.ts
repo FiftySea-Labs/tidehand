@@ -194,6 +194,7 @@ interface TerminalSession {
   sandboxed: boolean;
   sandboxEngine: 'macos-seatbelt' | 'none';
   allowNetwork: boolean;
+  networkRequested: boolean;
   computerUseEnabled: boolean;
   requiresWriteApproval: boolean;
   stdinLineBuffer: string;
@@ -708,6 +709,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       sandboxed: preparation.plan.sandboxed,
       sandboxEngine: preparation.plan.engine,
       allowNetwork: preparation.allowNetwork,
+      networkRequested: preparation.networkRequested === true,
       computerUseEnabled,
       requiresWriteApproval: isInteractiveShell && !preparation.trustedOwnerBypass,
       stdinLineBuffer: '',
@@ -909,6 +911,7 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
       : undefined;
     const allowMetadataReadOnly = canAllowInteractiveOwnerProjectMetadataRead({
       interactiveTrustedOwner: currentInteractiveTrustedOwner,
+      explicitNetworkRequested: session.networkRequested,
       excludedSubdirs: access.ws.excludedSubdirs,
       origin: execution.run.request.origin,
       session: currentBotSession,
@@ -977,7 +980,9 @@ export function createTerminalManager(options: TerminalManagerOptions = {}): Ter
           sandboxed: session.sandboxed,
           sandboxEngine: session.sandboxEngine,
           allowNetwork: session.allowNetwork,
+          networkRequested: session.networkRequested,
           trustedOwnerBypass: currentTrustedOwnerBypass,
+          ...(requiresProjectProtectedApproval ? { projectProtectedApproval: true } : {}),
           ...(projectProtectedTargets ? { projectProtectedTargets } : {}),
           vaultEnv: [],
           assessment: {

@@ -1181,7 +1181,7 @@ function assessShellCommandInternal(
         isPathOutsideWorkspace(candidate, workspaceRoot, extraReadOnlyDirs),
       ),
     );
-  const prefix = promptEachTime ? undefined : derivePrefix(segments);
+  const prefix = promptEachTime || projectProtection?.hasMetadataReadOnly ? undefined : derivePrefix(segments);
   const hasNetworkIntent = detectShellNetworkIntent(segments);
 
   return {
