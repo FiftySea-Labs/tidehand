@@ -130,26 +130,42 @@ test('a linked memory file is never read or injected', async (t) => {
   await assert.rejects(invoke(read), (err) => !String(err).includes('approval requested'));
 });
 
-test('mixed commands, exact output, explicit networking and unavailable tools keep approval', async (t) => {
-  const { invoke, execution } = fixture(t);
+test('mixed mutations and explicit networking keep approval while pure read-only trusted commands skip scoped conversion', async (t) => {
+  const { invoke, execution, dir } = fixture(t);
+  writeFileSync(join(dir, 'MEMORY.md'), 'hello');
+  // Mutating, redirecting, or network-mixed commands touching `.tidehand/` MUST still require approval.
   for (const command of [
     read + ' && echo sample > .tidehand/project.json',
-    read + ' | wc -c',
-    read + ' && pwd',
-    read + '; pwd',
-    read + ' && echo "$PWD"',
-    read + ' && cat .env',
     read + ' && curl https://example.invalid',
-    'cat .tidehand/project.json',
-    'cat .tidehand/memory/../project.json',
+    read + ' > /tmp/th-memory-export.txt',
   ]) {
     await assert.rejects(invoke(command), /approval requested/, command);
   }
   await assert.rejects(invoke(read, { allowNetwork: true }), /approval requested/);
-  await assert.rejects(invoke(read, { requireShell: true }), /approval requested/);
+
+  // Under interactive private Owner `trusted`, pure read-only commands outside the narrow
+  // `prepareProjectContextRead` grammar run directly via shell instead of falsely converting or blocking.
+  for (const command of [
+    read + ' | wc -c',
+    read + ' && pwd',
+    read + '; pwd',
+    read + ' && echo "$PWD"',
+    'cat .tidehand/project.json',
+    'cat .tidehand/memory/../project.json',
+  ]) {
+    const res = await invoke(command);
+    assert.equal(res.shellExecuted, undefined, command);
+    assert.equal(res.exitCode, 0, command);
+  }
+  const exactShell = await invoke(read, { requireShell: true });
+  assert.equal(exactShell.shellExecuted, undefined);
+  assert.equal(exactShell.exitCode, 0);
+
   const withoutMemory = { ...execution.prepared, tools: [] };
   Object.assign(execution, { prepared: withoutMemory });
-  await assert.rejects(invoke(read), /approval requested/);
+  const directWithoutTool = await invoke(read);
+  assert.equal(directWithoutTool.shellExecuted, undefined);
+  assert.equal(directWithoutTool.exitCode, 0);
 });
 test('an archived session during preflight cannot receive scoped data', async (t) => {
   const { invoke, store, session } = fixture(t);
@@ -334,7 +350,7 @@ test('approval cannot authorize a replacement directory at the same path', async
     executeRunShell(
       store,
       execution,
-      { command: read, requireShell: true },
+      { command: "echo '{}' > .tidehand/project.json", requireShell: true },
       () => {},
       async () => {
         asked = true;

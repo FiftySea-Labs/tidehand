@@ -22,6 +22,12 @@ import {
 import { isReadOnlySkillScriptExecution } from '../policy/skill-script-readonly-guard';
 import { shellReferencesKeychain } from '../policy/keychain-shell-guard';
 import { isPathInExcludedSubdir } from '../policy/project-scope';
+import {
+  buildVisibleProjectProtectedTargets,
+  canAllowInteractiveOwnerProjectMetadataRead,
+  collectActiveProjectProtections,
+  type ProjectProtectedTargetSummary,
+} from '../policy/project-shell-guard';
 import { RUNTIME_TOKEN_SHELL_RE, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import {
   assessShellCommand,
@@ -149,6 +155,8 @@ export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 
 export interface ShellApprovalRequest {
   networkRequested?: boolean;
+  trustedOwnerBypass?: boolean;
+  projectProtectedTargets?: readonly ProjectProtectedTargetSummary[];
   command: string;
   cwd: string;
   sandboxed: boolean;
@@ -174,6 +182,7 @@ export interface ShellAccessContext {
 export interface ShellExecutionPreparation {
   assertProjectCurrent?: () => void;
   networkRequested?: boolean;
+  projectProtectedTargets?: readonly ProjectProtectedTargetSummary[];
   command: string;
   realWorkspace: string;
   realCwd: string;
@@ -379,31 +388,6 @@ export function assertShellAccessAndWorkspace(
   };
 }
 
-export function matchesProjectProtectedShellPath(
-  command: string,
-  protectedImmutableDirs: readonly string[] | undefined,
-  ownBotSandboxPath?: string,
-  displayCwd?: string,
-): boolean {
-  const scrubbed = ownBotSandboxPath ? command.split(ownBotSandboxPath).join('__OWN_BOT_SANDBOX__') : command;
-  if (/(?:^|[\s"'`=/\\])\.tidehand(?:$|[\s"'`/\\])/i.test(scrubbed)) return true;
-  if (displayCwd && /(?:^|[/\\])\.tidehand(?:$|[/\\])/i.test(displayCwd)) return true;
-  return Boolean(
-    protectedImmutableDirs?.some((dir) => {
-      const clean = dir
-        .trim()
-        .replace(/\\/g, '/')
-        .replace(/^\/+|\/+$/g, '');
-      if (!clean) return false;
-      const lowerDir = clean.toLowerCase();
-      return (
-        command.replace(/\\/g, '/').toLowerCase().includes(lowerDir) ||
-        Boolean(displayCwd?.replace(/\\/g, '/').toLowerCase().includes(lowerDir))
-      );
-    }),
-  );
-}
-
 /**
  * Runs the complete pre-approval shell security pipeline:
  * desktop-input guard, CWD containment, command risk assessment, sandbox planning,
@@ -471,7 +455,16 @@ export async function prepareShellExecution(params: {
         verifyDirectories?.();
       }
     : undefined;
-  const assessment = assessShellCommand(command, realWorkspace, allowedSkillDirs.length ? allowedSkillDirs : undefined);
+  const projectProtections = collectActiveProjectProtections(store, realWorkspace);
+  const assessment = assessShellCommand(
+    command,
+    realWorkspace,
+    allowedSkillDirs.length ? allowedSkillDirs : undefined,
+    {
+      cwd: realCwd,
+      projectProtections,
+    },
+  );
   const shellAccess = resolveEffectiveShellAccess(principalPolicy);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
     isGroupChannel,
@@ -634,20 +627,29 @@ export async function prepareShellExecution(params: {
   // allow safe workspace-scoped non-network commands without interactive approval.
   const osOfflineSandboxActive = plan.sandboxed === true && plan.engine === 'macos-seatbelt' && !allowNetwork;
   const sandboxTempDir = resolveSandboxTempDir();
-  const allProtectedImmutableDirs = [
-    ...(ws.immutableDirs ?? []),
-    ...(ws.secondaryWorkspaces ?? []).flatMap((sec) => sec.immutableDirs ?? []),
-  ];
-  const touchesProjectProtectedPath = matchesProjectProtectedShellPath(
-    command,
-    allProtectedImmutableDirs,
-    ws.ownBotSandboxPath,
-    displayCwd,
+  const projectProtection = assessment.projectProtection;
+  const sessionId =
+    typeof execution.run.request.target?.sessionId === 'string' ? execution.run.request.target.sessionId : undefined;
+  const currentBotSession = sessionId
+    ? store.get<{ id: string; visibility?: string; ownerPrincipalId?: string; purpose?: string }>(
+        STORE_TABLES.bot_sessions,
+        sessionId,
+      )
+    : undefined;
+  const allowMetadataReadOnly = canAllowInteractiveOwnerProjectMetadataRead({
+    interactiveTrustedOwner,
+    explicitNetworkRequested: params.allowNetwork === true,
+    excludedSubdirs: ws.excludedSubdirs,
+    origin: execution.run.request.origin,
+    session: currentBotSession,
+  });
+  const touchesSensitiveProjectPath = Boolean(
+    projectProtection && (projectProtection.hasMutationOrUnverified || projectProtection.hasMetadataReadOnly),
   );
   const touchesSensitiveTarget =
     assessment.promptEachTime === true ||
     SENSITIVE_SHELL_RE.test(command) ||
-    touchesProjectProtectedPath ||
+    touchesSensitiveProjectPath ||
     shellReferencesHostStateDir(command, dataRoot, realCwd, realWorkspace, readonlyHostStateGuardOptions) ||
     shellTouchesWorkspaceSkillPath(command, realCwd) ||
     shellTouchesWorkspaceSkillPath(displayCwd);
@@ -670,8 +672,28 @@ export async function prepareShellExecution(params: {
     hasNetworkIntent: assessment.hasNetworkIntent === true,
   });
 
-  // Never let `trustedOwnerBypass` silently mutate `.tidehand/` metadata or `immutableDirs` source files.
-  const requiresProjectProtectedApproval = touchesProjectProtectedPath && assessment.risk !== 'safe_readonly';
+  // Never let `trustedOwnerBypass` silently mutate/delete/run unverified commands on real project
+  // `.tidehand/` metadata or `immutableDirs` source files; pure read-only metadata access is allowed
+  // only for verified private interactive Owner `trusted` runs.
+  const requiresProjectProtectedApproval = Boolean(
+    projectProtection &&
+      (projectProtection.hasMutationOrUnverified || (projectProtection.hasMetadataReadOnly && !allowMetadataReadOnly)),
+  );
+  if (requiresProjectProtectedApproval && projectProtection && !projectProtection.hasMutationOrUnverified) {
+    for (const code of projectProtection.readReasonCodes) {
+      if (!assessment.reasons.includes(code)) assessment.reasons.push(code);
+    }
+  }
+  const projectProtectedTargets = requiresProjectProtectedApproval
+    ? buildVisibleProjectProtectedTargets(projectProtection, {
+        nonOwner,
+        canSeeProjectId: (pid) => {
+          const explicit = principalPolicy?.projects?.grants?.[pid];
+          const mode = explicit ?? principalPolicy?.projects?.defaultMode ?? 'none';
+          return mode !== 'none';
+        },
+      })
+    : undefined;
   const mustApprove = isGroupChannel
     ? true
     : requiresProjectProtectedApproval
@@ -721,6 +743,7 @@ export async function prepareShellExecution(params: {
     allowNetwork,
     trustedOwnerBypass,
     networkRequested: params.allowNetwork === true,
+    ...(projectProtectedTargets ? { projectProtectedTargets } : {}),
     requestedVaultEnv,
     vaultEnvBindings,
     mustApprove,
@@ -747,6 +770,8 @@ export async function authorizeAndResolveShellEnv(params: {
       sandboxEngine: preparation.plan.engine,
       allowNetwork: preparation.allowNetwork,
       networkRequested: preparation.networkRequested,
+      trustedOwnerBypass: preparation.trustedOwnerBypass,
+      ...(preparation.projectProtectedTargets ? { projectProtectedTargets: preparation.projectProtectedTargets } : {}),
       vaultEnv: preparation.requestedVaultEnv,
       assessment: preparation.assessment,
     });

@@ -629,10 +629,14 @@ export function createTools(
       const approveShell = async (req: ShellApprovalRequest) => {
         const usesVault = req.vaultEnv.length > 0;
         const isUnsandboxed = !req.sandboxed;
+        const hasExplicitOrInferredNetwork =
+          req.networkRequested === true ||
+          (!req.trustedOwnerBypass && req.allowNetwork) ||
+          req.assessment.hasNetworkIntent === true;
         const isDangerous =
           req.assessment.risk === 'dangerous_blocked' ||
           req.assessment.promptEachTime === true ||
-          req.allowNetwork ||
+          hasExplicitOrInferredNetwork ||
           usesVault;
         const isHighRiskShell = isDangerous || isUnsandboxed;
         const shellRiskLevel: 'low' | 'medium' | 'high' = isHighRiskShell
@@ -677,6 +681,7 @@ export function createTools(
               hasNetworkIntent: req.assessment.hasNetworkIntent === true,
               shellCatastrophic: req.assessment.catastrophic,
               shellReasons: req.assessment.catastrophic ? req.assessment.catastrophicReasons : req.assessment.reasons,
+              ...(req.projectProtectedTargets?.length ? { projectProtectedTargets: req.projectProtectedTargets } : {}),
               sandboxed: req.sandboxed,
               sandboxEngine: req.sandboxEngine,
               ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),

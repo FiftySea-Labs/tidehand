@@ -73,8 +73,14 @@ export const enAttention = {
   'attention.reason.shellProjectConfigWrite': 'This command writes to project.json and may change project settings.',
   'attention.reason.shellProjectWrite': 'This command writes to protected project data.',
   'attention.reason.shellProjectDelete': 'This command may delete protected project data.',
+  'attention.reason.shellProjectImmutableWrite':
+    'This command may modify an AI read-only source directory in the project.',
+  'attention.reason.shellProjectImmutableDelete':
+    'This command may delete original files inside an AI read-only source directory.',
   'attention.reason.shellProjectMemory': 'This command accesses protected project memory. Review the full command.',
+  'attention.reason.shellProjectMetadataRead': 'This command reads protected project metadata (.tidehand).',
   'attention.reason.shellProjectMetadata': 'This command accesses protected project files and may modify them.',
+  'attention.reason.shellProjectTargets': 'Protected target: {targets}',
   'attention.reason.shellCredentialPath': 'This command references a credential path.',
   'attention.reason.shellProtectedWorkspacePath': 'This command references a protected workspace path.',
   'attention.reason.shellNetworkIntent': 'This command may contact a network service.',

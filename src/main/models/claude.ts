@@ -590,6 +590,9 @@ export function createClaude(
                     ...(decision.sessionScopeKey ? { sessionScopeKey: decision.sessionScopeKey } : {}),
                     ...(decision.sessionScopeLabel ? { sessionScopeLabel: decision.sessionScopeLabel } : {}),
                     ...(decision.reason ? { reason: decision.reason } : {}),
+                    ...(decision.projectProtectedTargets?.length
+                      ? { projectProtectedTargets: decision.projectProtectedTargets }
+                      : {}),
                   });
                   const allowed = answer.decision === 'allow' || answer.approved === true;
                   const denialReason =

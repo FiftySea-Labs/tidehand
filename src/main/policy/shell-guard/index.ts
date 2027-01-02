@@ -1,5 +1,10 @@
 import { homedir } from 'node:os';
 import { isAbsolute, normalize, posix, resolve } from 'node:path';
+import {
+  inspectShellProjectProtection,
+  type ProjectProtectionRoot,
+  type ShellProjectProtectionReport,
+} from '../project-shell-guard';
 import { isSensitiveCredentialPath, isSensitiveWorkspacePath, isWithinWorkspace } from '../sensitive-paths';
 import {
   basenameOf,
@@ -719,11 +724,18 @@ function checkSegmentCatastrophic(
   inspectScriptingInterpreterPayload(bin, args, workspaceRoot, catastrophicReasons, depth);
 }
 
-function isSensitiveTarget(candidate: string): boolean {
+function isSensitiveNonProjectTarget(candidate: string): boolean {
   const cleaned = candidate.replace(/^~/, '/home/user');
   if (SENSITIVE_PATH_PATTERNS.some((re) => re.test(cleaned))) return true;
-  if (isSensitiveWorkspacePath(candidate)) return true;
-  return false;
+  if (isSensitiveCredentialPath(candidate)) return true;
+  // Delegate `.tidehand/` project metadata classification strictly to `inspectShellProjectProtection`
+  // so non-project paths such as `~/.tidehand` are not misclassified as project metadata.
+  const stripped = candidate
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((seg) => seg.toLowerCase() !== '.tidehand')
+    .join('/');
+  return stripped.length > 0 && isSensitiveWorkspacePath(stripped);
 }
 
 function isPathOutsideWorkspace(
@@ -789,29 +801,12 @@ function checkSegmentDanger(seg: ShellSegment, workspaceRoot: string | undefined
     reasons.push(`Nested shell invocation "${bin} -c" requires explicit review`);
   }
 
-  // Keep project protection separate from credential detection, including mixed commands.
-  const writes = new Set(seg.outputRedirections);
-  if (['cp', 'mv', 'ln', 'install', 'rsync', 'tee', 'truncate'].includes(bin)) {
-    for (const destination of extractCopyMoveDestinations(bin, args)) writes.add(destination);
-  }
+  // Keep credential and non-project workspace sensitivity checks separate from project-root metadata guards.
   const allTargets = [...seg.rawWords, ...seg.inputRedirections, ...seg.outputRedirections];
   for (const target of allTargets) {
-    if (!isSensitiveTarget(target)) continue;
-    const path = posix.normalize(target.replace(/\\/g, '/'));
+    if (!isSensitiveNonProjectTarget(target)) continue;
     if (isSensitiveCredentialPath(target)) {
       reasons.push('SHELL_CREDENTIAL_PATH');
-    } else if (/(?:^|\/)\.tidehand(?:\/|$)/iu.test(path)) {
-      if (writes.has(target) && /(?:^|\/)\.tidehand\/project\.json$/iu.test(path)) {
-        reasons.push('SHELL_PROJECT_CONFIG_WRITE');
-      } else if (writes.has(target) || (bin === 'mv' && args.includes(target))) {
-        reasons.push('SHELL_PROJECT_WRITE');
-      } else if (['rm', 'rmdir'].includes(bin) && args.includes(target)) {
-        reasons.push('SHELL_PROJECT_DELETE');
-      } else if (/(?:^|\/)\.tidehand\/memory(?:\/|$)/iu.test(path)) {
-        reasons.push('SHELL_PROJECT_MEMORY');
-      } else {
-        reasons.push('SHELL_PROJECT_METADATA');
-      }
     } else {
       reasons.push('SHELL_PROTECTED_WORKSPACE_PATH');
     }
@@ -934,6 +929,11 @@ function derivePrefix(segments: readonly ShellSegment[]): { key: string; label: 
   return { key: `run_shell:${label.toLowerCase()}`, label };
 }
 
+export interface AssessShellCommandOptions {
+  readonly cwd?: string;
+  readonly projectProtections?: readonly ProjectProtectionRoot[];
+}
+
 /**
  * Deterministic POSIX shell lexical, pipeline, and input-redirection risk classifier.
  */
@@ -941,8 +941,17 @@ export function assessShellCommand(
   command: string,
   workspaceRoot?: string,
   extraReadOnlyDirs?: readonly string[],
+  options?: AssessShellCommandOptions,
 ): ShellRiskAssessment {
-  return assessShellCommandInternal(command, workspaceRoot, 0, undefined, false, extraReadOnlyDirs);
+  return assessShellCommandInternal(
+    command,
+    workspaceRoot,
+    0,
+    options?.cwd,
+    false,
+    extraReadOnlyDirs,
+    options?.projectProtections,
+  );
 }
 
 function assessShellCommandInternal(
@@ -952,6 +961,7 @@ function assessShellCommandInternal(
   initialCwd?: string,
   inCmdContext = false,
   extraReadOnlyDirs?: readonly string[],
+  projectProtections?: readonly ProjectProtectionRoot[],
 ): ShellRiskAssessment {
   const trimmed = command.trim();
   const reasons: string[] = [];
@@ -1131,7 +1141,23 @@ function assessShellCommandInternal(
     effectiveCwd = resolveNextCwd(effectiveCwd, seg, inCmdContext);
   }
 
+  let projectProtection: ShellProjectProtectionReport | undefined;
+  if (depth === 0) {
+    projectProtection = inspectShellProjectProtection(trimmed, initialCwd ?? workspaceRoot, projectProtections, {
+      workspaceRoot,
+    });
+    if (projectProtection.hasMutationOrUnverified) {
+      reasons.push(...projectProtection.mutationReasonCodes);
+    }
+  }
+
   const promptEachTime = segments.some((seg) => isFullEnvironmentDumpSegment(seg));
+  if (
+    projectProtection?.hasMetadataReadOnly &&
+    (reasons.length > 0 || catastrophicReasons.length > 0 || promptEachTime)
+  ) {
+    reasons.unshift(...projectProtection.readReasonCodes);
+  }
   if (promptEachTime && (reasons.length || catastrophicReasons.length)) reasons.push('ENV_DUMP_CONFIRM');
   const uniqueCatastrophic = [...new Set(catastrophicReasons)];
   const uniqueReasons = [...new Set([...reasons, ...uniqueCatastrophic])];
@@ -1143,11 +1169,13 @@ function assessShellCommandInternal(
       reasons: uniqueReasons,
       hasNetworkIntent: detectShellNetworkIntent(segments),
       segments,
+      ...(projectProtection ? { projectProtection } : {}),
     };
   }
 
   const allReadonly =
     !promptEachTime &&
+    !projectProtection?.hasMetadataReadOnly &&
     segments.every((seg) =>
       isSegmentSafeReadonly(seg, looksLikePathToken, (candidate) =>
         isPathOutsideWorkspace(candidate, workspaceRoot, extraReadOnlyDirs),
@@ -1165,5 +1193,6 @@ function assessShellCommandInternal(
     hasNetworkIntent,
     ...(promptEachTime ? { promptEachTime: true } : {}),
     ...(prefix ? { prefixKey: prefix.key, prefixLabel: prefix.label } : {}),
+    ...(projectProtection ? { projectProtection } : {}),
   };
 }
