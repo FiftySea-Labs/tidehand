@@ -11,8 +11,14 @@ import v8, { type HeapSpaceInfo } from 'node:v8';
 import { parseSentryDsn } from '@tidehand/telemetry';
 
 export const V8_CODE_SPACE_HIGH_PRESSURE_RATIO = 0.55;
+export const V8_ARM64_CODE_SPACE_LIMIT_BYTES = 256 * 1024 * 1024;
+export const V8_X64_CODE_SPACE_LIMIT_BYTES = 512 * 1024 * 1024;
 const DEFAULT_MONITOR_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_MIN_WARN_USED_BYTES = 16 * 1024 * 1024;
+
+export function resolveDefaultV8CodeSpaceLimitBytes(arch: string = process.arch): number {
+  return arch === 'arm64' ? V8_ARM64_CODE_SPACE_LIMIT_BYTES : V8_X64_CODE_SPACE_LIMIT_BYTES;
+}
 
 export interface EarlyCommandLineAppLike {
   readonly commandLine: {
@@ -33,6 +39,7 @@ export interface EarlyCrashReporterLike {
 
 export interface V8CodeSpaceStats {
   readonly usedBytes: number;
+  readonly committedBytes: number;
   readonly capacityBytes: number;
   readonly availableBytes: number;
   readonly codeSpaceUsedBytes: number;
@@ -121,36 +128,47 @@ export function startEarlyDesktopCrashReporter(params: {
 }
 
 /**
- * Samples V8 `code_space` and `code_large_object_space` executable heap utilization.
+ * Samples V8 `code_space` and `code_large_object_space` executable heap utilization
+ * against the architectural V8 executable code range ceiling (256 MiB on ARM64,
+ * 512 MiB on x64) rather than only currently committed pages (`space_size`), which
+ * V8 grows on demand tightly around `space_used_size`.
  */
 export function sampleV8CodeSpaceStats(
   getHeapSpaces: () => readonly HeapSpaceInfo[] = () => v8.getHeapSpaceStatistics(),
+  options: { arch?: string; codeSpaceLimitBytes?: number } = {},
 ): V8CodeSpaceStats {
   let codeSpaceUsedBytes = 0;
   let codeLargeObjectUsedBytes = 0;
   let committedCapacityBytes = 0;
-  let availableBytes = 0;
+  let committedAvailableBytes = 0;
 
   for (const space of getHeapSpaces()) {
     if (space.space_name === 'code_space') {
       codeSpaceUsedBytes += Math.max(0, space.space_used_size);
       committedCapacityBytes += Math.max(0, space.space_size);
-      availableBytes += Math.max(0, space.space_available_size);
+      committedAvailableBytes += Math.max(0, space.space_available_size);
     } else if (space.space_name === 'code_large_object_space') {
       codeLargeObjectUsedBytes += Math.max(0, space.space_used_size);
       committedCapacityBytes += Math.max(0, space.space_size);
-      availableBytes += Math.max(0, space.space_available_size);
+      committedAvailableBytes += Math.max(0, space.space_available_size);
     }
   }
 
   const usedBytes = codeSpaceUsedBytes + codeLargeObjectUsedBytes;
-  const capacityBytes = Math.max(committedCapacityBytes, usedBytes + availableBytes);
+  const committedBytes = Math.max(committedCapacityBytes, usedBytes + committedAvailableBytes);
+  const configuredLimit =
+    options.codeSpaceLimitBytes && options.codeSpaceLimitBytes > 0
+      ? options.codeSpaceLimitBytes
+      : resolveDefaultV8CodeSpaceLimitBytes(options.arch);
+  const capacityBytes = Math.max(configuredLimit, committedBytes);
+  const availableBytes = Math.max(0, capacityBytes - usedBytes);
   const rawRatio = capacityBytes > 0 ? usedBytes / capacityBytes : 0;
   const usageRatio = Math.round(rawRatio * 10_000) / 10_000;
   const highPressure = rawRatio >= V8_CODE_SPACE_HIGH_PRESSURE_RATIO;
 
   return {
     usedBytes,
+    committedBytes,
     capacityBytes,
     availableBytes,
     codeSpaceUsedBytes,

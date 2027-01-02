@@ -136,7 +136,9 @@ class TideHandKeepaliveService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    lastStartId = startId
+    synchronized(stateLock) {
+      lastStartId = startId
+    }
     when (intent?.action) {
       ACTION_STOP -> {
         val mustSatisfyForegroundFirst = synchronized(stateLock) {
@@ -146,7 +148,13 @@ class TideHandKeepaliveService : Service() {
         if (mustSatisfyForegroundFirst) {
           promoteToForeground(intent)
         }
-        teardownForeground(startId)
+        synchronized(stateLock) {
+          isRunning.set(false)
+          startRequested = false
+          hasPromotedForeground = false
+          activeServiceRef.compareAndSet(this, null)
+        }
+        stopForegroundAndSelf(startId)
         return START_NOT_STICKY
       }
       else -> {
@@ -155,18 +163,28 @@ class TideHandKeepaliveService : Service() {
             startRequested = false
             hasPromotedForeground = false
             isRunning.set(false)
+            activeServiceRef.compareAndSet(this, null)
           }
           stopSelf(startId)
           return START_NOT_STICKY
         }
         val shouldTeardownNow = synchronized(stateLock) {
-          hasPromotedForeground = true
-          isRunning.set(true)
-          !desiredForeground
+          if (!desiredForeground) {
+            isRunning.set(false)
+            startRequested = false
+            hasPromotedForeground = false
+            activeServiceRef.compareAndSet(this, null)
+            true
+          } else {
+            activeServiceRef.set(this)
+            hasPromotedForeground = true
+            isRunning.set(true)
+            false
+          }
         }
         if (shouldTeardownNow) {
           // stop() was requested while startForegroundService() was queued in flight.
-          teardownForeground(startId)
+          stopForegroundAndSelf(startId)
           return START_NOT_STICKY
         }
         return START_STICKY
@@ -176,10 +194,14 @@ class TideHandKeepaliveService : Service() {
 
   override fun onDestroy() {
     synchronized(stateLock) {
-      isRunning.set(false)
-      startRequested = false
-      hasPromotedForeground = false
-      activeServiceRef.compareAndSet(this, null)
+      val wasActiveInstance = activeServiceRef.compareAndSet(this, null)
+      if (wasActiveInstance) {
+        isRunning.set(false)
+        hasPromotedForeground = false
+        if (!desiredForeground) {
+          startRequested = false
+        }
+      }
     }
     super.onDestroy()
   }
@@ -214,20 +236,20 @@ class TideHandKeepaliveService : Service() {
   }
 
   private fun teardownIfNotDesired() {
-    val shouldStop = synchronized(stateLock) {
-      !desiredForeground && hasPromotedForeground
-    }
-    if (shouldStop) {
-      teardownForeground(lastStartId)
-    }
-  }
-
-  private fun teardownForeground(stopStartId: Int? = null) {
-    synchronized(stateLock) {
+    val stopStartId: Int? = synchronized(stateLock) {
+      if (desiredForeground || !hasPromotedForeground) {
+        return
+      }
       isRunning.set(false)
       startRequested = false
       hasPromotedForeground = false
+      activeServiceRef.compareAndSet(this, null)
+      lastStartId
     }
+    stopForegroundAndSelf(stopStartId)
+  }
+
+  private fun stopForegroundAndSelf(stopStartId: Int? = null) {
     runCatching {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         stopForeground(STOP_FOREGROUND_REMOVE)

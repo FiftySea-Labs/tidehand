@@ -907,3 +907,49 @@ rl.on('line', (line) => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('CR regression: shell-tool win32 WSL_UTF8=1, bare minimax preset, and guardedRefreshCredentials abort wakeup', async () => {
+  const { buildSanitizedEnv } = await import('../domains/shell-tool');
+  const { createPiSessionCompactionCoordinator } = await import('./pi-direct-sdk-helpers');
+
+  // 1. buildSanitizedEnv injects WSL_UTF8=1 on win32 without leaking it on darwin/linux
+  const winShellEnv = buildSanitizedEnv('C:\\workspace', { platform: 'win32' });
+  assert.equal(winShellEnv.WSL_UTF8, '1');
+  const macShellEnv = buildSanitizedEnv('/tmp/workspace', { platform: 'darwin' });
+  assert.equal(macShellEnv.WSL_UTF8, undefined);
+
+  // 2. Bare preset === 'minimax' matches MiniMax reasoning compatibility in applyOpenAiChatCompat
+  const minimaxCompat = resolveProviderCompat({
+    protocol: 'openai-chat',
+    baseUrl: 'https://custom-gateway.example.com/v1',
+    presetId: 'minimax',
+    modelId: 'MiniMax-M2.5',
+  });
+  assert.equal(minimaxCompat.thinkingPatchMode, 'minimax_reasoning_split');
+  const minimaxPatched = applyOpenAiChatCompat(
+    {
+      model: 'MiniMax-M2.5',
+      messages: [{ role: 'user', content: 'hi' }],
+      reasoning_effort: 'none',
+    },
+    minimaxCompat,
+    'none',
+  );
+  assert.equal(minimaxPatched.reasoning_effort, undefined);
+  assert.equal(minimaxPatched.reasoning_split, false);
+
+  // 3. guardedRefreshCredentials wakes immediately when signal aborts during mid-turn compaction
+  const tracker = createPiSessionCompactionCoordinator();
+  const ac = new AbortController();
+  let refreshCalled = 0;
+  const guard = tracker.createTurnCompactionGuard(ac.signal, async () => {
+    refreshCalled += 1;
+    return { apiKey: 'sk-refreshed' };
+  });
+  guard.setCompacting(true, 'pi-handle-abort-test');
+  const refreshPromise = guard.guardedRefreshCredentials!();
+  ac.abort(new Error('turn_aborted'));
+  await assert.rejects(refreshPromise, /turn_aborted|AbortError/u);
+  assert.equal(refreshCalled, 0);
+  guard.setCompacting(false, 'pi-handle-abort-test');
+});

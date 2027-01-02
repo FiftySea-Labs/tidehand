@@ -246,6 +246,7 @@ export function createSpreadsheetProcessClient(
 
   interface ActiveCall {
     readonly id: string;
+    readonly worker: SpreadsheetTransportHandle;
     readonly timer: ReturnType<typeof setTimeout>;
     readonly resolve: (res: SpreadsheetWorkerResponse) => void;
     readonly reject: (err: Error) => void;
@@ -254,7 +255,7 @@ export function createSpreadsheetProcessClient(
   let activeWorker: SpreadsheetTransportHandle | null = null;
   let activeCall: ActiveCall | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
-  let intentionalKillWorker: SpreadsheetTransportHandle | null = null;
+  const intentionalKillWorkers = new WeakSet<SpreadsheetTransportHandle>();
   let dispatchTail: Promise<void> = Promise.resolve();
 
   function clearIdleTimer(): void {
@@ -276,13 +277,14 @@ export function createSpreadsheetProcessClient(
     idleTimer.unref?.();
   }
 
-  function terminateWorker(intentional: boolean): void {
-    clearIdleTimer();
-    const target = activeWorker;
+  function terminateWorker(intentional: boolean, target: SpreadsheetTransportHandle | null = activeWorker): void {
     if (!target) return;
-    activeWorker = null;
+    if (activeWorker === target) {
+      clearIdleTimer();
+      activeWorker = null;
+    }
     if (intentional) {
-      intentionalKillWorker = target;
+      intentionalKillWorkers.add(target);
     }
     target.kill();
   }
@@ -299,7 +301,7 @@ export function createSpreadsheetProcessClient(
 
     let spawned: SpreadsheetTransportHandle | null = null;
     const onMessage = (raw: unknown) => {
-      if (!activeCall || !raw || typeof raw !== 'object') return;
+      if (!activeCall || activeCall.worker !== spawned || !raw || typeof raw !== 'object') return;
       const msg = raw as SpreadsheetWorkerResponse;
       if (msg.id !== activeCall.id) return;
       const current = activeCall;
@@ -321,15 +323,15 @@ export function createSpreadsheetProcessClient(
     };
 
     const onExit = (_code: number | null, _signal: NodeJS.Signals | null) => {
-      const wasIntentional = spawned !== null && intentionalKillWorker === spawned;
-      if (wasIntentional) {
-        intentionalKillWorker = null;
+      const wasIntentional = spawned !== null && intentionalKillWorkers.has(spawned);
+      if (spawned !== null && wasIntentional) {
+        intentionalKillWorkers.delete(spawned);
       }
       if (activeWorker === spawned) {
         activeWorker = null;
         clearIdleTimer();
       }
-      if (activeCall && !wasIntentional) {
+      if (activeCall && activeCall.worker === spawned && !wasIntentional) {
         const current = activeCall;
         activeCall = null;
         clearTimeout(current.timer);
@@ -373,7 +375,7 @@ export function createSpreadsheetProcessClient(
         if (!activeCall || activeCall.id !== id) return;
         const timedOut = activeCall;
         activeCall = null;
-        terminateWorker(true);
+        terminateWorker(true, worker);
         timedOut.reject(
           new HostError('SPREADSHEET_TIMEOUT', {
             reason: `Spreadsheet operation timed out after ${requestTimeoutMs}ms.`,
@@ -381,7 +383,7 @@ export function createSpreadsheetProcessClient(
         );
       }, requestTimeoutMs);
 
-      activeCall = { id, timer, resolve, reject };
+      activeCall = { id, worker, timer, resolve, reject };
       const payload = { ...input, id } as SpreadsheetWorkerRequest;
       try {
         worker.send(payload);
@@ -390,7 +392,7 @@ export function createSpreadsheetProcessClient(
           activeCall = null;
           clearTimeout(timer);
         }
-        terminateWorker(true);
+        terminateWorker(true, worker);
         reject(
           new HostError('FILE_TOO_LARGE', {
             reason: 'Spreadsheet engine exceeded memory limits.',

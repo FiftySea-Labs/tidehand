@@ -327,6 +327,88 @@ describe('Isolated .xlsx WASM Process Client & Fault Recovery', () => {
     }
   });
 
+  it('ignores delayed exit events from a previously timed-out worker so a newly spawned worker activeCall is never killed', async () => {
+    const delayedExitCallbacks: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = [];
+    let spawnCount = 0;
+
+    const client = createSpreadsheetProcessClient({
+      requestTimeoutMs: 40,
+      spawnTransport({ onMessage, onExit }) {
+        spawnCount += 1;
+        const workerIdx = spawnCount;
+        return {
+          pid: 80_000 + workerIdx,
+          kind: 'childProcess',
+          send(req) {
+            if (workerIdx === 1) {
+              // Worker 1 hangs and delays its OS exit notification until after Worker 2 is active.
+              return;
+            }
+            // Worker 2 waits slightly until Worker 1's delayed exit fires mid-flight, then succeeds.
+            setTimeout(() => {
+              onMessage({
+                id: req.id,
+                op: 'readSheet',
+                result: {
+                  status: 'ok',
+                  sheetNames: ['Sheet1'],
+                  activeSheetIndex: 0,
+                  activeSheetName: 'Sheet1',
+                  rowCount: 1,
+                  colCount: 1,
+                  truncatedRows: false,
+                  truncatedCols: false,
+                  rows: [[{ v: 'healthy-worker-2' }]],
+                },
+              });
+            }, 25);
+          },
+          kill() {
+            // Defer exit notification instead of firing synchronously.
+            delayedExitCallbacks.push(onExit);
+          },
+          ref() {},
+          unref() {},
+        };
+      },
+    });
+
+    try {
+      const dummyRead = {
+        op: 'readSheet' as const,
+        bytes: new Uint8Array([1]),
+        params: {
+          requestedMaxRows: 10,
+          requestedMaxCols: 5,
+          maxWindowCells: 50,
+          rowOffset: 0,
+          colOffset: 0,
+          editable: true,
+        },
+      };
+
+      await assert.rejects(
+        () => client.request(dummyRead),
+        (err: unknown) => err instanceof HostError && err.code === 'SPREADSHEET_TIMEOUT',
+      );
+      assert.equal(delayedExitCallbacks.length, 1);
+
+      const secondReqPromise = client.request(dummyRead);
+      // real-wait: allows Worker 2 request timer to arm before firing Worker 1 delayed exit
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      delayedExitCallbacks[0]!(137, 'SIGKILL');
+
+      const secondRes = await secondReqPromise;
+      assert.equal(secondRes.result.status, 'ok');
+      if (secondRes.result.status === 'ok') {
+        assert.equal(secondRes.result.rows[0]?.[0]?.v, 'healthy-worker-2');
+      }
+      assert.equal(spawnCount, 2);
+    } finally {
+      client.shutdown();
+    }
+  });
+
   it('executes compiled out/main/spreadsheet-worker.cjs and out/server/spreadsheet-worker.cjs bundles when present', async () => {
     const repoRoot = resolve(import.meta.dirname, '../../../..');
     const candidates = [

@@ -381,7 +381,17 @@ export function createPiSessionCompactionCoordinator() {
                   resolve();
                   return;
                 }
-                waiters.push(resolve);
+                const onDone = () => {
+                  signal.removeEventListener('abort', onAbort);
+                  resolve();
+                };
+                const onAbort = () => {
+                  const idx = waiters.indexOf(onDone);
+                  if (idx >= 0) waiters.splice(idx, 1);
+                  resolve();
+                };
+                signal.addEventListener('abort', onAbort, { once: true });
+                waiters.push(onDone);
               });
             }
             signal.throwIfAborted();

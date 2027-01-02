@@ -90,7 +90,11 @@ export function resolveProviderCompat(input: {
     host === 'api.minimaxi.com' ||
     host.endsWith('.minimaxi.com');
   const isMiniMax =
-    isMiniMaxCn || preset.startsWith('minimax-') || host === 'api.minimax.io' || host.endsWith('.minimax.io');
+    isMiniMaxCn ||
+    preset === 'minimax' ||
+    preset.startsWith('minimax-') ||
+    host === 'api.minimax.io' ||
+    host.endsWith('.minimax.io');
   const isMiniMaxM4 = /(?:^|\/)minimax-m4(?:$|[.-])/u.test(model);
   const isMiniMaxAdaptive = isMiniMaxM4 || /(?:^|\/)minimax-m3\.1(?:$|[.-])/u.test(model);
   const isXai = preset === 'xai-api' || host === 'api.x.ai';

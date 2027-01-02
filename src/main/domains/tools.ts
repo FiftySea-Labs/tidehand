@@ -88,6 +88,8 @@ import {
   normalizeDomainPrefixedToolName,
   normalizeToolCallInput,
   parseToolArguments,
+  sanitizeToolExecutionOutput,
+  stripNulChars,
   TOOL_CALL_NAME,
   TOOL_DESCRIBE_NAME,
   TOOL_SEARCH_NAME,
@@ -994,18 +996,20 @@ export function createTools(
       try {
         let rawResult: unknown;
         try {
-          rawResult = await perform(
-            scopedExecution,
-            key,
-            name,
-            input,
-            () => {
-              intentMarked = true;
-              receipt.markIntent();
-            },
-            tccBeforeExecute,
-            execution.signal,
-            startStep,
+          rawResult = sanitizeToolExecutionOutput(
+            await perform(
+              scopedExecution,
+              key,
+              name,
+              input,
+              () => {
+                intentMarked = true;
+                receipt.markIntent();
+              },
+              tccBeforeExecute,
+              execution.signal,
+              startStep,
+            ),
           );
         } finally {
           stopTccWatchdog?.();
@@ -1127,7 +1131,7 @@ export function createTools(
 
   function spillToolOutput(runId: string, toolName: string, rawText: string): { resultId: string } | undefined {
     if (isProjectMemoryTool(toolName)) return undefined;
-    return toolResultCache.cacheRawText(runId, toolName, rawText);
+    return toolResultCache.cacheRawText(runId, toolName, stripNulChars(rawText));
   }
 
   function consumeSubagentStepLimitFlag(runId: string): boolean {

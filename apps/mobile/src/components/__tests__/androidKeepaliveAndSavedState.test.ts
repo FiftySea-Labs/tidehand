@@ -78,8 +78,17 @@ test('TideHandKeepaliveService.kt enforces synchronized desiredForeground + star
 
   // onStartCommand must call startForeground first and immediately tear down with stopSelf(startId) if !desiredForeground.
   assert.match(source, /if \(!promoteToForeground\(intent\)\)/u);
-  assert.match(source, /if \(shouldTeardownNow\) \{\s*\/\/[^\n]*\n\s*teardownForeground\(startId\)/u);
+  assert.match(source, /if \(shouldTeardownNow\) \{\s*\/\/[^\n]*\n\s*stopForegroundAndSelf\(startId\)/u);
   assert.match(source, /stopSelf\(stopStartId\)/u);
+
+  // teardownIfNotDesired() must check desiredForeground and reset flags atomically in one synchronized(stateLock) block,
+  // and onDestroy() must guard startRequested reset via activeServiceRef.compareAndSet(this, null) && !desiredForeground.
+  assert.match(
+    source,
+    /private fun teardownIfNotDesired\(\) \{\s*val stopStartId: Int\? = synchronized\(stateLock\) \{\s*if \(desiredForeground \|\| !hasPromotedForeground\)/u,
+  );
+  assert.match(source, /val wasActiveInstance = activeServiceRef\.compareAndSet\(this, null\)/u);
+  assert.match(source, /if \(!desiredForeground\) \{\s*startRequested = false\s*\}/u);
 });
 
 test('Mobile attentionSwapGuard allows immediate initial tap on single card while guarding 500ms after card swap or prior decision', () => {

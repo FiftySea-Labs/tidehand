@@ -118,7 +118,28 @@ function escapeIdentifierToAscii(raw) {
 
 function escapeGapTriviaToAscii(segment) {
   if (!NON_ASCII_RE.test(segment)) return segment;
-  return segment.replace(NON_ASCII_GLOBAL_RE, (ch) => hex4(ch.charCodeAt(0)));
+  return segment.replace(NON_ASCII_GLOBAL_RE, (ch) => {
+    const code = ch.charCodeAt(0);
+    // Preserve ECMAScript LineTerminator semantics (\u2028 LS / \u2029 PS) as ASCII newline,
+    // and normalize non-ASCII WhiteSpace (\u00A0 NBSP, \uFEFF BOM, \u3000, etc.) to ASCII space
+    // so inter-token whitespace outside comments never turns into an invalid \uXXXX token.
+    if (code === 0x2028 || code === 0x2029) return '\n';
+    if (/\s/u.test(ch)) return ' ';
+    return hex4(code);
+  });
+}
+
+function isStringRawTag(tag) {
+  return (
+    ts.isPropertyAccessExpression(tag) &&
+    ts.isIdentifier(tag.expression) &&
+    tag.expression.text === 'String' &&
+    tag.name.text === 'raw'
+  );
+}
+
+function toAsciiJsonStringLiteral(str) {
+  return escapeStringInteriorToAscii(JSON.stringify(str));
 }
 
 /**
@@ -132,6 +153,42 @@ export function escapeNonAsciiJs(code, chunkName = 'chunk.cjs') {
   const replacements = [];
 
   function visit(node) {
+    if (ts.isTaggedTemplateExpression(node) && isStringRawTag(node.tag)) {
+      const tplStart = node.template.getStart(sf);
+      const tplEnd = node.template.getEnd();
+      const rawTpl = code.slice(tplStart, tplEnd);
+      if (NON_ASCII_RE.test(rawTpl)) {
+        if (ts.isNoSubstitutionTemplateLiteral(node.template)) {
+          // String.raw`...` with no substitutions evaluates identically to a JSON string of rawText.
+          const rawVal = node.template.rawText ?? rawTpl.slice(1, -1);
+          replacements.push({
+            start: node.getStart(sf),
+            end: node.getEnd(),
+            text: toAsciiJsonStringLiteral(rawVal),
+          });
+          return;
+        }
+        if (ts.isTemplateExpression(node.template)) {
+          // Transform String.raw`head${e1}mid${e2}tail` into String.raw({ raw: [...] }, e1, e2)
+          // so `.raw` preserves unescaped backslashes while containing zero non-ASCII bytes.
+          const rawSegments = [
+            toAsciiJsonStringLiteral(node.template.head.rawText ?? ''),
+            ...node.template.templateSpans.map((span) => toAsciiJsonStringLiteral(span.literal.rawText ?? '')),
+          ];
+          const exprTexts = node.template.templateSpans.map((span) => {
+            const exprCode = code.slice(span.expression.getStart(sf), span.expression.getEnd());
+            return escapeNonAsciiJs(exprCode, chunkName);
+          });
+          replacements.push({
+            start: node.getStart(sf),
+            end: node.getEnd(),
+            text: `String.raw({ raw: [${rawSegments.join(', ')}] }, ${exprTexts.join(', ')})`,
+          });
+          return;
+        }
+      }
+    }
+
     if (ts.isStringLiteral(node)) {
       const start = node.getStart(sf);
       const end = node.getEnd();

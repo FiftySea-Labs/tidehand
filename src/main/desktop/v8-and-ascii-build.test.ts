@@ -12,6 +12,7 @@ import {
   applyEarlyV8CodeSpaceFlags,
   sampleV8CodeSpaceStats,
   startV8CodeSpaceMonitor,
+  V8_ARM64_CODE_SPACE_LIMIT_BYTES,
   V8_CODE_SPACE_HIGH_PRESSURE_RATIO,
 } from './v8-code-space';
 
@@ -28,7 +29,9 @@ describe('V8 code_space guard & CJS pure-ASCII bundle transformer', () => {
       const reUnicode = /^[中文😀]+$/u;
       const reUnicodeSets = /^[\\p{Script=Han}😀]+$/v;
       const divAfterIdent = 变量_α / 2; // 确保除法不被误判为正则
-      module.exports = { single, double, nestedTpl, val: 变量_α, divAfterIdent, rePlain, reUnicode, reUnicodeSets };
+      \uFEFFconst\u00A0rawPlain = String.raw\`中文\\n原样\`;
+      const rawSubst = String.raw\`前缀\\n\${1 + 2}\\t🚀中文\`;
+      module.exports = { single, double, nestedTpl, val: 变量_α, divAfterIdent, rePlain, reUnicode, reUnicodeSets, rawPlain, rawSubst };
     `;
 
     const ascii = escapeNonAsciiJs(source, 'test-bundle.cjs');
@@ -45,6 +48,8 @@ describe('V8 code_space guard & CJS pure-ASCII bundle transformer', () => {
       rePlain: RegExp;
       reUnicode: RegExp;
       reUnicodeSets: RegExp;
+      rawPlain: string;
+      rawSubst: string;
     };
 
     assert.equal(exported.single, '第一季度营收 — €99');
@@ -56,6 +61,8 @@ describe('V8 code_space guard & CJS pure-ASCII bundle transformer', () => {
     assert.equal(exported.reUnicode.test('中文😀'), true);
     assert.equal(exported.reUnicode.test('abc'), false);
     assert.equal(exported.reUnicodeSets.test('汉字😀'), true);
+    assert.equal(exported.rawPlain, String.raw`中文\n原样`);
+    assert.equal(exported.rawSubst, String.raw`前缀\n${3}\t🚀中文`);
 
     const plugin = viteAsciiPlugin();
     assert.equal(plugin.renderChunk(source, { fileName: 'renderer.js' }), null);
@@ -126,19 +133,42 @@ describe('V8 code_space guard & CJS pure-ASCII bundle transformer', () => {
       physical_space_size: size,
     });
 
-    const low = sampleV8CodeSpaceStats(() => [
-      mkSpace('code_space', 40 * 1024 * 1024, 100 * 1024 * 1024),
-      mkSpace('code_large_object_space', 10 * 1024 * 1024, 0),
-    ]);
-    // used = 50 MiB, capacity = max(100 MiB, 50 + 60 = 110 MiB) = 110 MiB -> 0.4545 < 0.55
+    // Realistic tight-committed V8 pages on ARM64 (24 MiB used out of 25 MiB committed pages,
+    // >16 MiB minWarnUsedBytes, but well under the 256 MiB ARM64 executable code range ceiling):
+    // must NOT false-trigger highPressure!
+    const arm64TightCommitted = sampleV8CodeSpaceStats(
+      () => [
+        mkSpace('code_space', 22 * 1024 * 1024, 23 * 1024 * 1024),
+        mkSpace('code_large_object_space', 2 * 1024 * 1024, 2 * 1024 * 1024),
+      ],
+      { arch: 'arm64' },
+    );
+    assert.equal(arm64TightCommitted.usedBytes, 24 * 1024 * 1024);
+    assert.equal(arm64TightCommitted.committedBytes, 25 * 1024 * 1024);
+    assert.equal(arm64TightCommitted.capacityBytes, V8_ARM64_CODE_SPACE_LIMIT_BYTES);
+    assert.equal(arm64TightCommitted.usageRatio, 0.0938);
+    assert.equal(arm64TightCommitted.highPressure, false);
+
+    const low = sampleV8CodeSpaceStats(
+      () => [
+        mkSpace('code_space', 40 * 1024 * 1024, 100 * 1024 * 1024),
+        mkSpace('code_large_object_space', 10 * 1024 * 1024, 0),
+      ],
+      { codeSpaceLimitBytes: 110 * 1024 * 1024 },
+    );
+    // used = 50 MiB, limit = 110 MiB -> 0.4545 < 0.55
     assert.equal(low.usedBytes, 50 * 1024 * 1024);
     assert.equal(low.highPressure, false);
 
-    const exactBoundary = sampleV8CodeSpaceStats(() => [
-      mkSpace('code_space', 50 * 1024 * 1024, 90 * 1024 * 1024),
-      mkSpace('code_large_object_space', 5 * 1024 * 1024, 10 * 1024 * 1024),
-    ]);
+    const exactBoundary = sampleV8CodeSpaceStats(
+      () => [
+        mkSpace('code_space', 50 * 1024 * 1024, 90 * 1024 * 1024),
+        mkSpace('code_large_object_space', 5 * 1024 * 1024, 10 * 1024 * 1024),
+      ],
+      { codeSpaceLimitBytes: 100 * 1024 * 1024 },
+    );
     assert.equal(exactBoundary.usedBytes, 55 * 1024 * 1024);
+    assert.equal(exactBoundary.committedBytes, 100 * 1024 * 1024);
     assert.equal(exactBoundary.capacityBytes, 100 * 1024 * 1024);
     assert.equal(exactBoundary.usageRatio, 0.55);
     assert.equal(exactBoundary.highPressure, true);
