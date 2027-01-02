@@ -17,7 +17,7 @@ function makeFile(relPath: string): MobileProjectFileReadResult {
   };
 }
 
-test('projectStudioStore isolates buckets by host/ACL/demo scope and purges on final release', () => {
+test('projectStudioStore isolates buckets by scope, consumes preloaded handoffs once, refuses orphan writes, and purges on release/clearAll', () => {
   useProjectStudioStore.getState().clearAll();
 
   const scopeA = buildProjectStudioScopeKey({
@@ -36,9 +36,19 @@ test('projectStudioStore isolates buckets by host/ACL/demo scope and purges on f
   });
   assert.notEqual(scopeA, scopeB);
 
+  // Writes to an unacquired scope must not create refCount=0 orphan buckets.
+  useProjectStudioStore.getState().cacheFile(scopeA, {
+    file: makeFile('orphan.md'),
+    offline: false,
+    relatedConvs: [],
+    backlinks: [],
+  });
+  useProjectStudioStore.getState().emitIntent(scopeA, { kind: 'open_folder', relDir: 'docs' });
+  assert.equal(useProjectStudioStore.getState().buckets[scopeA], undefined);
+
   useProjectStudioStore.getState().acquireScope(scopeA);
   useProjectStudioStore.getState().acquireScope(scopeA); // workbench + file screen both mounted
-  useProjectStudioStore.getState().cacheFile(scopeA, {
+  useProjectStudioStore.getState().cachePreloadedFile(scopeA, {
     file: makeFile('risk-assessments/2026-12-26.md'),
     offline: false,
     relatedConvs: [],
@@ -52,6 +62,12 @@ test('projectStudioStore isolates buckets by host/ACL/demo scope and purges on f
   assert.equal(bucketA.pendingIntent?.kind, 'ask_ai');
   assert.equal(useProjectStudioStore.getState().buckets[scopeB], undefined);
 
+  // One-shot preloaded handoff is consumed once, while optimistic display cache remains.
+  const firstConsume = useProjectStudioStore.getState().consumePreloadedFile(scopeA, 'risk-assessments/2026-12-26.md');
+  assert.equal(firstConsume?.file.relPath, 'risk-assessments/2026-12-26.md');
+  assert.equal(useProjectStudioStore.getState().consumePreloadedFile(scopeA, 'risk-assessments/2026-12-26.md'), null);
+  assert.ok(useProjectStudioStore.getState().buckets[scopeA]?.filesByRelPath['risk-assessments/2026-12-26.md']);
+
   // Consuming intent clears it once.
   useProjectStudioStore.getState().consumeIntent(scopeA, bucketA.pendingIntent!.seq);
   assert.equal(useProjectStudioStore.getState().buckets[scopeA]?.pendingIntent, null);
@@ -59,8 +75,11 @@ test('projectStudioStore isolates buckets by host/ACL/demo scope and purges on f
   // Releasing file screen keeps workbench bucket alive; releasing workbench purges scope completely.
   useProjectStudioStore.getState().releaseScope(scopeA);
   assert.equal(useProjectStudioStore.getState().buckets[scopeA]?.refCount, 1);
-  assert.ok(useProjectStudioStore.getState().buckets[scopeA]?.filesByRelPath['risk-assessments/2026-12-26.md']);
 
   useProjectStudioStore.getState().releaseScope(scopeA);
+  assert.equal(useProjectStudioStore.getState().buckets[scopeA], undefined);
+
+  // Post-release late async write must not resurrect an orphan bucket.
+  useProjectStudioStore.getState().bumpRefreshDir(scopeA);
   assert.equal(useProjectStudioStore.getState().buckets[scopeA], undefined);
 });

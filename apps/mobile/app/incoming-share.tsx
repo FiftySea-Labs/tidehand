@@ -161,31 +161,38 @@ export default function IncomingShareScreen() {
     };
   }, [releaseUnclaimedBatch]);
 
-  // Run cleanup on iOS swipe-back and Android system back before screen removal completes.
   useEffect(() => {
-    const unsubscribe = navigation.addListener('beforeRemove', () => {
-      releaseUnclaimedBatch();
-    });
-    return unsubscribe;
-  }, [navigation, releaseUnclaimedBatch]);
+    if (!selectedProjectId && !submitting) {
+      bypassPreventRemoveRef.current = false;
+    }
+  }, [selectedProjectId, submitting]);
 
   // Step back from project confirmation card before discarding the shared batch, and confirm
   // before aborting an in-flight upload on iOS swipe-back or Android hardware back.
-  usePreventRemove((Boolean(selectedProjectId) || submitting) && !bypassPreventRemoveRef.current, ({ data }) => {
+  // First arg stays strictly reactive; synchronous bypasses (completed handoff/cancel) check the ref inside the callback.
+  usePreventRemove(Boolean(selectedProjectId) || submitting, ({ data }) => {
+    if (bypassPreventRemoveRef.current) {
+      bypassPreventRemoveRef.current = false;
+      navigation.dispatch(data.action);
+      return;
+    }
     if (submitting) {
-      Alert.alert(tMobile(language, 'mobile.workspace.shareTitle'), tMobile(language, 'mobile.projects.unsavedDesc'), [
-        { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
-        {
-          text: tMobile(language, 'mobile.projects.discard'),
-          style: 'destructive',
-          onPress: () => {
-            bypassPreventRemoveRef.current = true;
-            abortControllerRef.current?.abort();
-            abortControllerRef.current = null;
-            navigation.dispatch(data.action);
+      Alert.alert(
+        tMobile(language, 'mobile.workspace.shareTitle'),
+        tMobile(language, 'mobile.workspace.shareCancelUploadDesc'),
+        [
+          { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+          {
+            text: tMobile(language, 'mobile.workspace.shareCancelUploadAction'),
+            style: 'destructive',
+            onPress: () => {
+              abortControllerRef.current?.abort();
+              abortControllerRef.current = null;
+              navigation.dispatch(data.action);
+            },
           },
-        },
-      ]);
+        ],
+      );
       return;
     }
     if (selectedProjectId) {
@@ -193,8 +200,18 @@ export default function IncomingShareScreen() {
     }
   });
 
+  // Run cleanup on committed iOS swipe-back and Android system back only when removal was NOT prevented.
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('beforeRemove', (event) => {
+      if (event.defaultPrevented) return;
+      releaseUnclaimedBatch();
+    });
+    return unsubscribe;
+  }, [navigation, releaseUnclaimedBatch]);
+
   // Reset transient selection whenever a new share batch supersedes in-place or host switches.
   useEffect(() => {
+    bypassPreventRemoveRef.current = false;
     setSelectedProjectId(null);
     setDropNote('');
     setAppendDaily(false);

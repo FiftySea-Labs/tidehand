@@ -11,20 +11,33 @@ function readRepoFile(relPath: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
 }
 
-test('P0-1: phone project document route uses native stack edge-swipe with fullScreenGestureEnabled=false and usePreventRemove', () => {
+test('P0-1: phone project document route uses native stack edge-swipe with fullScreenGestureEnabled=false and reactive usePreventRemove', () => {
   const fileScreen = readRepoFile('apps/mobile/app/projects/[projectId]/file.tsx');
   assert.ok(fileScreen.includes('gestureEnabled: true'));
   assert.ok(fileScreen.includes('fullScreenGestureEnabled: false'));
   assert.ok(fileScreen.includes('keyboardHandlingEnabled: true'));
-  assert.ok(fileScreen.includes('usePreventRemove('));
+  assert.ok(fileScreen.includes('usePreventRemove(isDirty,'));
+  assert.ok(!fileScreen.includes('usePreventRemove(isDirty && !bypassPreventRemoveRef.current'));
+  assert.ok(fileScreen.includes('consumePreloadedFile('));
   assert.ok(fileScreen.includes('useSafeBack('));
   assert.ok(fileScreen.includes('useGuardedPush('));
 
   const projectScreen = readRepoFile('apps/mobile/app/projects/[projectId]/index.tsx');
   assert.ok(projectScreen.includes('useSplitDetailRoot()'));
   assert.ok(projectScreen.includes('useProjectPhoneFileBridge('));
-  assert.ok(projectScreen.includes('usePreventRemove('));
+  assert.ok(projectScreen.includes('useWideProjectPreventRemove('));
   assert.ok(!projectScreen.includes('onBack={() => router.back()}'));
+
+  const clearWorkspace = readRepoFile('apps/mobile/src/context/remote-app/clearWorkspaceView.ts');
+  assert.ok(clearWorkspace.includes('useProjectStudioStore.getState().clearAll()'));
+
+  const incomingShare = readRepoFile('apps/mobile/app/incoming-share.tsx');
+  assert.ok(incomingShare.includes('usePreventRemove(Boolean(selectedProjectId) || submitting,'));
+  assert.ok(incomingShare.includes('if (event.defaultPrevented) return;'));
+  assert.ok(
+    incomingShare.indexOf('usePreventRemove(') < incomingShare.indexOf("addListener('beforeRemove'"),
+    'usePreventRemove must register before beforeRemove cleanup listener',
+  );
 });
 
 test('P0-2: core detail routes guard back navigation against cold-start stack depth 1', () => {

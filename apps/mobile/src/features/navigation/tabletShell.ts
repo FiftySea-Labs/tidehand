@@ -405,11 +405,13 @@ export function isCrossDomainDetailPush(
         ? state.index
         : state.routes.length - 1;
   if (activeIdx <= 0) return false;
+  const selfName = typeof state.routes[activeIdx]?.name === 'string' ? (state.routes[activeIdx]!.name as string) : '';
+  const selfDomain = selfName ? resolveTabletRouteContext(`/${selfName}`).domain : currentDomain;
   const prev = state.routes[activeIdx - 1];
   const prevName = typeof prev?.name === 'string' ? prev.name : '';
   if (!prevName || prevName === '(tabs)' || prevName.startsWith('(tabs)/')) return false;
   const prevCtx = resolveTabletRouteContext(`/${prevName}`);
-  return prevCtx.domain !== currentDomain;
+  return prevCtx.domain !== selfDomain;
 }
 
 /**
@@ -555,9 +557,10 @@ export function serializeTabletShellPrefs(prefs: PersistedTabletShellPrefs): str
  * 1. Modal scope / compact phone: passthrough to modal / native stack
  * 2. Inline offline session preview: close preview overlay
  * 3. Medium overlay drawer: close drawer
- * 4. Sub-details (`/projects/:id/file`, `/flows/:id/runs/:runId`), cross-domain detail pushes,
- *    and full-canvas pushed details (`/projects/:id`, `/settings/:section`): passthrough to native stack
- * 5. Other non-BOT domains (top-level roots or docked-sidebar split panes): navigate back to BOTs
+ * 4. Sub-details, cross-domain detail pushes, and non-BOT detail screens
+ *    (`/projects/:id`, `/flows/:id`, `/schedules/:id`, `/runs/:id`, `/settings/:section`):
+ *    passthrough to native stack so Back pops cleanly to the real parent instead of hijacking to BOTs
+ * 5. Top-level non-BOT roots: navigate back to BOTs root
  * 6. Medium BOT detail (`!showDockedMaster`): navigate back to BOTs root
  * 7. BOTs root: passthrough to OS
  */
@@ -574,7 +577,7 @@ export function resolveTabletAndroidBackAction(input: {
   if (input.offlinePreviewOpen) return 'closeOfflinePreview';
   if (input.overlayDrawerOpen) return 'closeDrawer';
   if (input.routeContext.isSubDetail || input.isCrossDomainPush) return 'passthrough';
-  if (!input.routeContext.supportsSplitMaster && input.routeContext.isDetail) return 'passthrough';
+  if (input.routeContext.isDetail && input.routeContext.domain !== 'bots') return 'passthrough';
   if (input.routeContext.domain !== 'bots') return 'navigateBots';
   if (input.routeContext.isDetail && !input.showDockedMaster) return 'navigateBotsRoot';
   return 'passthrough';

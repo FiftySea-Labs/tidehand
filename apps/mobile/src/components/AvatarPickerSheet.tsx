@@ -87,8 +87,8 @@ export interface AvatarPickerContentProps {
 
 /**
  * Reusable Avatar picker body supporting Preset packs, Emoji/Initials, and Custom Photo upload.
- * Embedded directly inside full-height sheets (such as `BotEditorModal`) to avoid nested `<Modal>` stacks,
- * and wrapped by `AvatarPickerSheet` for standalone callers.
+ * Embedded directly inside full-height sheets (such as `BotEditorModal` and `FlowEditorModal`)
+ * as an inline sub-view to avoid nested `<Modal>` stacks.
  */
 export function AvatarPickerContent(props: AvatarPickerContentProps) {
   const { theme } = useMobileTheme();

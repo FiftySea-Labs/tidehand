@@ -1,4 +1,4 @@
-import { useIsFocused, useNavigation, usePreventRemove } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused, useNavigation, usePreventRemove } from '@react-navigation/native';
 import { type Href, Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -204,6 +204,7 @@ function ProjectFileVisit(props: { scopeKey: string }) {
   const [backlinks, setBacklinks] = useState<MobileProjectBacklinkEntry[]>(() => cachedEntry?.backlinks ?? []);
   const [loadingFile, setLoadingFile] = useState<boolean>(() => !cachedEntry?.file && Boolean(relPath));
   const [loadFailed, setLoadFailed] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
   const [savingFile, setSavingFile] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [entryDialog, setEntryDialog] = useState<MobileProjectEntryDialogState>(null);
@@ -290,37 +291,66 @@ function ProjectFileVisit(props: { scopeKey: string }) {
     setBacklinks,
   });
 
-  // Load (or refresh) the requested `relPath` whenever route params change.
+  useFocusEffect(
+    useCallback(() => {
+      bypassPreventRemoveRef.current = false;
+      return () => {};
+    }, []),
+  );
+
+  useEffect(() => {
+    if (!isDirty) {
+      bypassPreventRemoveRef.current = false;
+    }
+  }, [isDirty]);
+
+  // Load (or refresh) the requested `relPath` whenever route params, connectivity, or retry changes.
   const loadedKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!projectId || !relPath) return;
-    const loadKey = `${relPath}|${createNotes ? '1' : '0'}|${focusNew ? '1' : '0'}`;
+    const loadKey = `${relPath}|${createNotes ? '1' : '0'}|${focusNew ? '1' : '0'}|${canLoadProject ? '1' : '0'}|${retrySeq}`;
     if (loadedKeyRef.current === loadKey) return;
     loadedKeyRef.current = loadKey;
     bypassPreventRemoveRef.current = false;
     setIsDirty(false);
 
-    const cached = useProjectStudioStore.getState().buckets[scopeKey]?.filesByRelPath[relPath];
-    if (cached && !createNotes) {
-      setOpenedFile(focusNew ? { ...cached.file, focusNewMarkdown: true } : cached.file);
-      setOpenedOffline(cached.offline);
-      setRelatedConvs(cached.relatedConvs);
-      setBacklinks(cached.backlinks);
+    const store = useProjectStudioStore.getState();
+    const preloaded = !createNotes ? store.consumePreloadedFile(scopeKey, relPath) : null;
+    if (preloaded && !preloaded.offline) {
+      setOpenedFile(focusNew ? { ...preloaded.file, focusNewMarkdown: true } : preloaded.file);
+      setOpenedOffline(false);
+      setRelatedConvs(preloaded.relatedConvs);
+      setBacklinks(preloaded.backlinks);
       setLoadingFile(false);
       setLoadFailed(false);
       return;
     }
 
-    setLoadingFile(true);
-    setLoadFailed(false);
+    // Show optimistic cached snapshot immediately while still refreshing latest disk version.
+    const optimistic = preloaded ?? (!createNotes ? store.buckets[scopeKey]?.filesByRelPath[relPath] : undefined);
+    if (optimistic) {
+      setOpenedFile(focusNew ? { ...optimistic.file, focusNewMarkdown: true } : optimistic.file);
+      setOpenedOffline(optimistic.offline);
+      setRelatedConvs(optimistic.relatedConvs);
+      setBacklinks(optimistic.backlinks);
+      setLoadingFile(false);
+      setLoadFailed(false);
+    } else {
+      setLoadingFile(true);
+      setLoadFailed(false);
+    }
+
     void rawOpenFileRelPath(relPath, createNotes, focusNew).then((ok) => {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || loadedKeyRef.current !== loadKey) return;
       setLoadingFile(false);
       if (!ok) {
-        setLoadFailed(true);
+        loadedKeyRef.current = null;
+        if (!optimistic) setLoadFailed(true);
+      } else {
+        setLoadFailed(false);
       }
     });
-  }, [createNotes, focusNew, projectId, rawOpenFileRelPath, relPath, scopeKey]);
+  }, [canLoadProject, createNotes, focusNew, projectId, rawOpenFileRelPath, relPath, retrySeq, scopeKey]);
 
   // Synchronize line/page jump params when `router.replace` updates params in place.
   useEffect(() => {
@@ -450,18 +480,25 @@ function ProjectFileVisit(props: { scopeKey: string }) {
   });
 
   // Unify native iOS edge-swipe, Android hardware back, and header `<` unsaved-edit protection.
-  usePreventRemove(isDirty && !bypassPreventRemoveRef.current, ({ data }) => {
+  // First arg stays strictly reactive (`isDirty`); synchronous bypasses check the ref inside the callback.
+  usePreventRemove(isDirty, ({ data }) => {
+    if (bypassPreventRemoveRef.current) {
+      bypassPreventRemoveRef.current = false;
+      navigation.dispatch(data.action);
+      return;
+    }
     fileEditing.confirmLeaveIfDirty(() => {
-      bypassPreventRemoveRef.current = true;
       navigation.dispatch(data.action);
     });
   });
+
+  const cachePreloadedFile = useProjectStudioStore((s) => s.cachePreloadedFile);
 
   // Seamless compact -> wide handoff on iPad rotation / Stage Manager resize without dropping drafts.
   useEffect(() => {
     if (!useWideSplit || !isFocused || !relPath) return;
     if (openedFile) {
-      cacheFileInStore(scopeKey, {
+      cachePreloadedFile(scopeKey, {
         file: openedFile,
         offline: openedOffline,
         relatedConvs,
@@ -477,7 +514,7 @@ function ProjectFileVisit(props: { scopeKey: string }) {
     }
   }, [
     backlinks,
-    cacheFileInStore,
+    cachePreloadedFile,
     isFocused,
     openedFile,
     openedOffline,
@@ -734,17 +771,33 @@ function ProjectFileVisit(props: { scopeKey: string }) {
                   <Text style={[styles.errorText, { color: theme.colors.muted }]}>
                     {tMobile(language, 'mobile.projects.offlineUnavailable')}
                   </Text>
-                  <Pressable
-                    onPress={safeBack}
-                    style={[
-                      styles.retryBtn,
-                      { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
-                      {tMobile(language, 'common.action.back')}
-                    </Text>
-                  </Pressable>
+                  <View style={styles.errorActions}>
+                    <Pressable
+                      onPress={() => {
+                        loadedKeyRef.current = null;
+                        setRetrySeq((n) => n + 1);
+                      }}
+                      style={[
+                        styles.retryBtn,
+                        { backgroundColor: theme.colors.ctaNeutral, borderColor: theme.colors.ctaNeutral },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13.5, fontWeight: '600' }}>
+                        {tMobile(language, 'common.action.retry')}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={safeBack}
+                      style={[
+                        styles.retryBtn,
+                        { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
+                        {tMobile(language, 'common.action.back')}
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
               ) : null}
             </View>
@@ -827,6 +880,11 @@ const styles = StyleSheet.create({
   errorWrap: {
     alignItems: 'center',
     gap: 12,
+  },
+  errorActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
   errorText: {
     fontSize: 13.5,

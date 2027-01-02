@@ -3,12 +3,15 @@ import { ProjectDraftEditor } from '../../../src/features/projects/quick-capture
 import { ProjectSyncAction } from '../../../src/features/projects/quick-capture/OfflineProjectItems';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { useProjectTopic } from '../../../src/features/projects/useProjectTopic';
-import { useIsFocused, useNavigation, usePreventRemove } from '@react-navigation/native';
+import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useSplitDetailRoot } from '../../../src/components/AdaptiveTabletShell';
 import { useSafeBack } from '../../../src/features/navigation/safeNavigation';
 import { buildProjectStudioScopeKey } from '../../../src/features/projects/projectStudioStore';
-import { useProjectPhoneFileBridge } from '../../../src/features/projects/useProjectPhoneFileBridge';
+import {
+  useProjectPhoneFileBridge,
+  useWideProjectPreventRemove,
+} from '../../../src/features/projects/useProjectPhoneFileBridge';
 import { useMobileProjectLocalLinkPreview } from '../../../src/features/projects/MobileProjectLocalPreviewHost';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -106,7 +109,6 @@ function ProjectVisit(props: { scopeKey: string }) {
     sessionId: initialSessionIdParam,
   } = useLocalSearchParams<{ projectId: string; file?: string; sessionId?: string }>();
   const router = useRouter();
-  const navigation = useNavigation();
   const safeBack = useSafeBack('/(tabs)/projects' as Href);
   const isFocused = useIsFocused();
   const { theme } = useMobileTheme();
@@ -216,7 +218,6 @@ function ProjectVisit(props: { scopeKey: string }) {
   const [rolledOverHint, setRolledOverHint] = useState<{ sessionId: string; fromSessionId: string } | null>(null);
   const [savingFile, setSavingFile] = useState(false);
   const [wideDocDirty, setWideDocDirty] = useState(false);
-  const bypassWidePreventRemoveRef = useRef(false);
   const [loading, setLoading] = useState(() => !rosterSummary);
   const draftSetterRef = useRef<((value: string) => void) | null>(null);
   const metaSeqRef = useRef(0);
@@ -477,11 +478,9 @@ function ProjectVisit(props: { scopeKey: string }) {
   });
   fileEditingRef.current = fileEditing;
 
-  usePreventRemove(useWideSplit && wideDocDirty && !bypassWidePreventRemoveRef.current, ({ data }) => {
-    fileEditing.confirmLeaveIfDirty(() => {
-      bypassWidePreventRemoveRef.current = true;
-      navigation.dispatch(data.action);
-    });
+  const markBypassWidePreventRemove = useWideProjectPreventRemove({
+    enabled: useWideSplit && wideDocDirty,
+    confirmLeaveIfDirty: fileEditing.confirmLeaveIfDirty,
   });
 
   const treeSync = useMobileProjectTreeAndTabsSync({
@@ -1019,7 +1018,7 @@ function ProjectVisit(props: { scopeKey: string }) {
           activeName={activeName}
           onBack={() =>
             fileEditing.confirmLeaveIfDirty(() => {
-              bypassWidePreventRemoveRef.current = true;
+              markBypassWidePreventRemove();
               safeBack();
             })
           }
@@ -1150,7 +1149,7 @@ function ProjectVisit(props: { scopeKey: string }) {
           onCloseProjectSwitcher={() => setProjectSwitcherOpen(false)}
           onSelectProject={(nextId) =>
             fileEditing.confirmLeaveIfDirty(() => {
-              bypassWidePreventRemoveRef.current = true;
+              markBypassWidePreventRemove();
               router.replace(`/projects/${encodeURIComponent(nextId)}` as Href);
             })
           }
@@ -1186,7 +1185,7 @@ function ProjectVisit(props: { scopeKey: string }) {
           onRefreshMetadata={refreshMetadata}
           onRefreshDir={treeSync.refreshDirAndTree}
           onNavigateBack={() => {
-            bypassWidePreventRemoveRef.current = true;
+            markBypassWidePreventRemove();
             safeBack();
           }}
           onPushRoute={(href) => router.push(href)}

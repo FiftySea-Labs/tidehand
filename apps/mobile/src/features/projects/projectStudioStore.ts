@@ -28,7 +28,10 @@ export interface ProjectStudioScopeBucket {
   detail: MobileProjectDetail | null;
   activeEntity: { kind: 'bot' | 'group'; id: string } | null;
   activeRelPath: string | null;
+  /** Optimistic display snapshots for instant Frame-0 rendering while fresh network reads run. */
   filesByRelPath: Record<string, ProjectStudioCachedFile>;
+  /** One-shot fresh handoff payloads (e.g. local link open or wide<->compact resize) consumed once on entry. */
+  preloadedByRelPath: Record<string, ProjectStudioCachedFile>;
   pendingIntent: ProjectStudioHandoffIntent | null;
   refreshDirSeq: number;
 }
@@ -38,13 +41,14 @@ interface ProjectStudioStoreState {
   activeScopeKey: string | null;
   acquireScope: (scopeKey: string) => void;
   releaseScope: (scopeKey: string) => void;
-  purgeOtherScopes: (keepScopeKey: string) => void;
   clearScope: (scopeKey: string) => void;
   clearAll: () => void;
   setDetail: (scopeKey: string, detail: MobileProjectDetail | null) => void;
   setActiveEntity: (scopeKey: string, entity: { kind: 'bot' | 'group'; id: string } | null) => void;
   setActiveRelPath: (scopeKey: string, relPath: string | null) => void;
   cacheFile: (scopeKey: string, entry: ProjectStudioCachedFile) => void;
+  cachePreloadedFile: (scopeKey: string, entry: ProjectStudioCachedFile) => void;
+  consumePreloadedFile: (scopeKey: string, relPath: string) => ProjectStudioCachedFile | null;
   removeCachedFile: (scopeKey: string, relPath: string) => void;
   emitIntent: (scopeKey: string, intent: ProjectStudioHandoffIntentInput) => void;
   consumeIntent: (scopeKey: string, seq: number) => void;
@@ -61,27 +65,35 @@ function createBucket(scopeKey: string): ProjectStudioScopeBucket {
     activeEntity: null,
     activeRelPath: null,
     filesByRelPath: {},
+    preloadedByRelPath: {},
     pendingIntent: null,
     refreshDirSeq: 0,
   };
+}
+
+function getActiveBucket(
+  buckets: Record<string, ProjectStudioScopeBucket>,
+  scopeKey: string,
+): ProjectStudioScopeBucket | null {
+  const bucket = buckets[scopeKey];
+  return bucket && bucket.refCount > 0 ? bucket : null;
 }
 
 /**
  * Scope-fenced bridge store shared between `/projects/[projectId]` and the phone
  * immersive `/projects/[projectId]/file` native stack screen.
  *
- * Every bucket is strictly keyed by `[demoMode, hostId, principalId, aclVersion, projectId]`
- * and purged synchronously on host/ACL transitions or when all screens for a scope unmount,
- * preventing any cross-host or cross-ACL data leakage.
+ * Every bucket is strictly keyed by `[demoMode, hostId, principalId, aclVersion, projectId]`,
+ * refuses writes to unacquired/released scopes (preventing orphan buckets), and is purged
+ * synchronously on workspace resets or when all screens for a scope unmount.
  */
-export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
+export const useProjectStudioStore = create<ProjectStudioStoreState>((set, get) => ({
   buckets: {},
   activeScopeKey: null,
 
   acquireScope: (scopeKey) =>
     set((state) => {
       const existing = state.buckets[scopeKey] ?? createBucket(scopeKey);
-      // Purge any inactive stale buckets from different scopes immediately.
       const nextBuckets: Record<string, ProjectStudioScopeBucket> = {};
       for (const [key, bucket] of Object.entries(state.buckets)) {
         if (key === scopeKey || bucket.refCount > 0) {
@@ -116,15 +128,6 @@ export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
       };
     }),
 
-  purgeOtherScopes: (keepScopeKey) =>
-    set((state) => {
-      const keep = state.buckets[keepScopeKey];
-      return {
-        buckets: keep ? { [keepScopeKey]: keep } : {},
-        activeScopeKey: keep ? keepScopeKey : null,
-      };
-    }),
-
   clearScope: (scopeKey) =>
     set((state) => {
       if (!state.buckets[scopeKey]) return state;
@@ -140,7 +143,8 @@ export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
 
   setDetail: (scopeKey, detail) =>
     set((state) => {
-      const existing = state.buckets[scopeKey] ?? createBucket(scopeKey);
+      const existing = getActiveBucket(state.buckets, scopeKey);
+      if (!existing) return state;
       return {
         buckets: {
           ...state.buckets,
@@ -151,7 +155,8 @@ export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
 
   setActiveEntity: (scopeKey, activeEntity) =>
     set((state) => {
-      const existing = state.buckets[scopeKey] ?? createBucket(scopeKey);
+      const existing = getActiveBucket(state.buckets, scopeKey);
+      if (!existing) return state;
       return {
         buckets: {
           ...state.buckets,
@@ -162,8 +167,8 @@ export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
 
   setActiveRelPath: (scopeKey, activeRelPath) =>
     set((state) => {
-      const existing = state.buckets[scopeKey] ?? createBucket(scopeKey);
-      if (existing.activeRelPath === activeRelPath) return state;
+      const existing = getActiveBucket(state.buckets, scopeKey);
+      if (!existing || existing.activeRelPath === activeRelPath) return state;
       return {
         buckets: {
           ...state.buckets,
@@ -174,7 +179,8 @@ export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
 
   cacheFile: (scopeKey, entry) =>
     set((state) => {
-      const existing = state.buckets[scopeKey] ?? createBucket(scopeKey);
+      const existing = getActiveBucket(state.buckets, scopeKey);
+      if (!existing) return state;
       return {
         buckets: {
           ...state.buckets,
@@ -189,18 +195,65 @@ export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
       };
     }),
 
+  cachePreloadedFile: (scopeKey, entry) =>
+    set((state) => {
+      const existing = getActiveBucket(state.buckets, scopeKey);
+      if (!existing) return state;
+      return {
+        buckets: {
+          ...state.buckets,
+          [scopeKey]: {
+            ...existing,
+            filesByRelPath: {
+              ...existing.filesByRelPath,
+              [entry.file.relPath]: entry,
+            },
+            preloadedByRelPath: {
+              ...existing.preloadedByRelPath,
+              [entry.file.relPath]: entry,
+            },
+          },
+        },
+      };
+    }),
+
+  consumePreloadedFile: (scopeKey, relPath) => {
+    const existing = getActiveBucket(get().buckets, scopeKey);
+    const hit = existing?.preloadedByRelPath[relPath] ?? null;
+    if (!hit) return null;
+    set((state) => {
+      const live = getActiveBucket(state.buckets, scopeKey);
+      if (!live?.preloadedByRelPath[relPath]) return state;
+      const nextPreloaded = { ...live.preloadedByRelPath };
+      delete nextPreloaded[relPath];
+      return {
+        buckets: {
+          ...state.buckets,
+          [scopeKey]: {
+            ...live,
+            preloadedByRelPath: nextPreloaded,
+          },
+        },
+      };
+    });
+    return hit;
+  },
+
   removeCachedFile: (scopeKey, relPath) =>
     set((state) => {
-      const existing = state.buckets[scopeKey];
-      if (!existing?.filesByRelPath[relPath]) return state;
+      const existing = getActiveBucket(state.buckets, scopeKey);
+      if (!existing?.filesByRelPath[relPath] && !existing?.preloadedByRelPath[relPath]) return state;
       const nextFiles = { ...existing.filesByRelPath };
+      const nextPreloaded = { ...existing.preloadedByRelPath };
       delete nextFiles[relPath];
+      delete nextPreloaded[relPath];
       return {
         buckets: {
           ...state.buckets,
           [scopeKey]: {
             ...existing,
             filesByRelPath: nextFiles,
+            preloadedByRelPath: nextPreloaded,
             activeRelPath: existing.activeRelPath === relPath ? null : existing.activeRelPath,
           },
         },
@@ -209,7 +262,8 @@ export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
 
   emitIntent: (scopeKey, intent) =>
     set((state) => {
-      const existing = state.buckets[scopeKey] ?? createBucket(scopeKey);
+      const existing = getActiveBucket(state.buckets, scopeKey);
+      if (!existing) return state;
       const seq = ++intentSeqCounter;
       return {
         buckets: {
@@ -224,7 +278,7 @@ export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
 
   consumeIntent: (scopeKey, seq) =>
     set((state) => {
-      const existing = state.buckets[scopeKey];
+      const existing = getActiveBucket(state.buckets, scopeKey);
       if (!existing?.pendingIntent || existing.pendingIntent.seq !== seq) return state;
       return {
         buckets: {
@@ -236,7 +290,8 @@ export const useProjectStudioStore = create<ProjectStudioStoreState>((set) => ({
 
   bumpRefreshDir: (scopeKey) =>
     set((state) => {
-      const existing = state.buckets[scopeKey] ?? createBucket(scopeKey);
+      const existing = getActiveBucket(state.buckets, scopeKey);
+      if (!existing) return state;
       return {
         buckets: {
           ...state.buckets,

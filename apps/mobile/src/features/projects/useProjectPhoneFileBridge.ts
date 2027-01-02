@@ -1,3 +1,4 @@
+import { useFocusEffect, useNavigation, usePreventRemove } from '@react-navigation/native';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { buildProjectFileHref, useGuardedPush } from '../navigation/safeNavigation';
 import type {
@@ -64,7 +65,7 @@ export function useProjectPhoneFileBridge(params: {
   const setStoreDetail = useProjectStudioStore((s) => s.setDetail);
   const setStoreActiveEntity = useProjectStudioStore((s) => s.setActiveEntity);
   const setStoreActiveRelPath = useProjectStudioStore((s) => s.setActiveRelPath);
-  const cacheFileInStore = useProjectStudioStore((s) => s.cacheFile);
+  const cachePreloadedFile = useProjectStudioStore((s) => s.cachePreloadedFile);
   const consumeIntent = useProjectStudioStore((s) => s.consumeIntent);
   const bucket = useProjectStudioStore((s) => s.buckets[scopeKey]);
 
@@ -104,7 +105,7 @@ export function useProjectPhoneFileBridge(params: {
     ): boolean => {
       if (!projectId || !relPath) return false;
       if (options?.preloaded) {
-        cacheFileInStore(scopeKey, {
+        cachePreloadedFile(scopeKey, {
           file: options.preloaded.file,
           offline: Boolean(options.preloaded.offline),
           relatedConvs: options.preloaded.relatedConvs ?? [],
@@ -124,7 +125,7 @@ export function useProjectPhoneFileBridge(params: {
         }),
       );
     },
-    [cacheFileInStore, guardedPush, projectId, scopeKey],
+    [cachePreloadedFile, guardedPush, projectId, scopeKey],
   );
 
   const openFileForViewport = useCallback(
@@ -204,13 +205,15 @@ export function useProjectPhoneFileBridge(params: {
     if (!useWideSplit || !isFocused || openedFile || !bucket?.activeRelPath) return;
     const targetRelPath = bucket.activeRelPath;
     setStoreActiveRelPath(scopeKey, null);
-    const cached = bucket.filesByRelPath[targetRelPath];
+    const preloaded = useProjectStudioStore.getState().consumePreloadedFile(scopeKey, targetRelPath);
+    const cached = preloaded ?? bucket.filesByRelPath[targetRelPath];
     if (cached) {
       setOpenedFile(cached.file);
       setOpenedOffline(cached.offline);
       setRelatedConvs(cached.relatedConvs);
       setBacklinks(cached.backlinks);
-    } else {
+    }
+    if (!preloaded || preloaded.offline) {
       void rawOpenFileRelPath(targetRelPath, false);
     }
   }, [
@@ -234,4 +237,45 @@ export function useProjectPhoneFileBridge(params: {
     phoneChatFocusRelPath,
     clearPhoneChatFocus: useCallback(() => setPhoneChatFocusRelPath(undefined), []),
   };
+}
+
+/**
+ * Guards leaving the wide-split project workbench when an open document has unsaved edits.
+ * Keeps `usePreventRemove`'s first argument strictly reactive while allowing synchronous
+ * programmatic exits (after explicit confirmation or project archival/deletion) to bypass
+ * via `bypassRef`.
+ */
+export function useWideProjectPreventRemove(params: {
+  enabled: boolean;
+  confirmLeaveIfDirty: (proceed: () => void) => void;
+}) {
+  const { enabled, confirmLeaveIfDirty } = params;
+  const navigation = useNavigation();
+  const bypassRef = useRef(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      bypassRef.current = false;
+      return () => {};
+    }, []),
+  );
+
+  useEffect(() => {
+    if (!enabled) bypassRef.current = false;
+  }, [enabled]);
+
+  usePreventRemove(enabled, ({ data }) => {
+    if (bypassRef.current) {
+      bypassRef.current = false;
+      navigation.dispatch(data.action);
+      return;
+    }
+    confirmLeaveIfDirty(() => {
+      navigation.dispatch(data.action);
+    });
+  });
+
+  return useCallback(() => {
+    bypassRef.current = true;
+  }, []);
 }

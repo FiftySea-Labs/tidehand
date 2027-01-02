@@ -424,11 +424,14 @@ export function MobileProjectSettingsSheet(props: {
 
   const handleHardwareBackOrEscape = () => {
     Keyboard.dismiss();
-    const hasSubStep = subOverlay !== null || (!isSplit && activeSection !== null);
+    if (subOverlay !== null) {
+      handleBack();
+      return;
+    }
     if (props.onSubSectionBack?.()) {
       return;
     }
-    const action = resolveModalBackAction({ canStepBack: hasSubStep, isIosPageSheet: false });
+    const action = resolveModalBackAction({ canStepBack: !isSplit && activeSection !== null, isIosPageSheet: false });
     if (action === 'step_back') {
       handleBack();
       return;

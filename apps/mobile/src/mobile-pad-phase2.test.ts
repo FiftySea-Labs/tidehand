@@ -266,7 +266,8 @@ test('Pad Phase 2 (AC-P2-5): resolveTabletAndroidBackAction enforces determinist
     'passthrough',
   );
 
-  // Non-bots domains return to BOTs instead of exiting the app abruptly.
+  // Non-bots top-level roots return to BOTs instead of exiting the app abruptly;
+  // non-BOT detail screens (flows, schedules, runs, projects) pass through to native stack.
   assert.equal(
     resolveTabletAndroidBackAction({
       showRail: true,
@@ -277,16 +278,24 @@ test('Pad Phase 2 (AC-P2-5): resolveTabletAndroidBackAction enforces determinist
     }),
     'navigateBots',
   );
-  assert.equal(
-    resolveTabletAndroidBackAction({
-      showRail: true,
-      hasModalScope: false,
-      overlayDrawerOpen: false,
-      routeContext: flowDetail,
-      showDockedMaster: true,
-    }),
-    'navigateBots',
-  );
+  for (const detailCtx of [
+    flowDetail,
+    resolveTabletRouteContext('/schedules/sched-1'),
+    resolveTabletRouteContext('/runs/run-1'),
+  ]) {
+    for (const showDockedMaster of [false, true]) {
+      assert.equal(
+        resolveTabletAndroidBackAction({
+          showRail: true,
+          hasModalScope: false,
+          overlayDrawerOpen: false,
+          routeContext: detailCtx,
+          showDockedMaster,
+        }),
+        'passthrough',
+      );
+    }
+  }
 
   // Medium BOT detail returns to BOTs root; BOTs root hands back to Android OS.
   assert.equal(
@@ -396,19 +405,37 @@ test('Pad Phase 2 (AC-P2-5): resolveTabletAndroidBackAction enforces determinist
     ),
     false,
   );
+  // Multi-layer stack: underlying screen checks its OWN domain (`bots`), not the top screen's pathname (`runs`).
   assert.equal(
     isCrossDomainDetailPush(
       {
-        index: 1,
+        index: 2,
         routes: [
           { key: 't', name: '(tabs)' },
+          { key: 'b', name: 'bots/[botId]/index' },
           { key: 'r', name: 'runs/[runId]' },
         ],
       },
       'runs',
-      'r',
+      'b',
     ),
     false,
+  );
+  assert.equal(
+    isCrossDomainDetailPush(
+      {
+        index: 3,
+        routes: [
+          { key: 't', name: '(tabs)' },
+          { key: 'p', name: 'projects/[projectId]/index' },
+          { key: 'f', name: 'flows/[flowId]/index' },
+          { key: 'r', name: 'runs/[runId]' },
+        ],
+      },
+      'runs',
+      'f',
+    ),
+    true,
   );
 });
 
