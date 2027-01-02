@@ -1,4 +1,4 @@
-import { Show } from 'solid-js';
+import { onCleanup, Show } from 'solid-js';
 import { resolveRailIconOpticalScale } from '../../app/activity-rail-config';
 import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -16,6 +16,9 @@ export function SidebarUpdateBadge(props: { desktop: boolean; variant?: 'pill' |
   const { t } = usePreferences();
   const railTip = useRailTooltip();
   const tooltipKey = 'rail-updates';
+  onCleanup(() => {
+    if (railTip?.activeKey() === tooltipKey) railTip.dismiss(true);
+  });
   const updates = createHostQuery<UpdateStateData>('updates.getState', () => (props.desktop ? {} : undefined), true);
 
   const visible = () => isSidebarUpdateBadgeVisible(updates.data());

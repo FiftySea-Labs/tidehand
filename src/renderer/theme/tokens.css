@@ -444,12 +444,16 @@
   --inline-code-bg: var(--quiet);
   --rim-l3: none;
   --shadow-tooltip: none;
-  --tooltip-border: var(--field-line-focus);
+  --tooltip-border: rgba(255, 255, 255, 0.5);
   --island-glass-bg: var(--surface-l3);
   --island-glass-bg-hover: var(--hover);
   --island-glass-panel-bg: var(--surface-l3);
   --island-glass-border: var(--field-line-focus);
   --island-backdrop: none;
+}
+
+:root[data-theme="dark"][data-contrast="high"] {
+  --tooltip-border: rgba(255, 255, 255, 0.44);
 }
 
 :root[data-contrast="high"] :focus-visible {

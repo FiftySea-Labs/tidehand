@@ -1,5 +1,5 @@
 import type { InboxNavBadgeState } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from 'solid-js';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { SidebarUpdateBadge } from '../features/updates/SidebarUpdateBadge';
 import { usePreferences } from '../i18n/preferences';
@@ -74,6 +74,25 @@ export interface ActivityRailProps {
   onNavigate: () => void;
 }
 
+function RailBotFilledGlyph() {
+  const maskId = `rail-bot-eyes-${createUniqueId()}`;
+  return (
+    <span class="icon icon--xl" aria-hidden="true">
+      <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none">
+        <defs>
+          <mask id={maskId}>
+            <rect width="24" height="24" fill="white" />
+            <circle class="bot-eye" cx="8.9" cy="13.75" r="1.35" fill="black" />
+            <circle class="bot-eye" cx="15.1" cy="13.75" r="1.35" fill="black" />
+          </mask>
+        </defs>
+        <path d="M12 3v3.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+        <rect x="2" y="6" width="20" height="15.5" rx="4.75" fill="currentColor" mask={`url(#${maskId})`} />
+      </svg>
+    </span>
+  );
+}
+
 function RailGlyph(props: { name: IconName; filled?: boolean }) {
   return (
     <span class="rail-item-glyph" aria-hidden="true">
@@ -81,7 +100,12 @@ function RailGlyph(props: { name: IconName; filled?: boolean }) {
         class="rail-item-glyph-scale"
         style={{ '--rail-glyph-scale': String(resolveRailIconOpticalScale(props.name)) }}
       >
-        <Icon name={props.name} size="xl" filled={props.filled} />
+        <Show
+          when={props.name === 'bot' && props.filled}
+          fallback={<Icon name={props.name} size="xl" filled={props.filled} />}
+        >
+          <RailBotFilledGlyph />
+        </Show>
       </span>
     </span>
   );
@@ -192,12 +216,19 @@ function ActivityRailInner(props: ActivityRailProps & { onSuppressedChange: (sup
     });
   }
 
+  let prevVisibleOrderKey = untrack(() => props.visibleDomains.join(','));
+
   createEffect(
     () => [activeDomain(), props.visibleDomains.join(','), activeInOverflow(), Boolean(draggingDomain())] as const,
-    () => {
-      measureActivePill(false);
+    ([, visibleOrderKey]) => {
+      const orderChanged = visibleOrderKey !== prevVisibleOrderKey;
+      prevVisibleOrderKey = visibleOrderKey;
+      if (orderChanged) railTip?.pruneDisconnected();
+      measureActivePill(orderChanged);
       const raf =
-        typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => measureActivePill(false)) : undefined;
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => measureActivePill(orderChanged))
+          : undefined;
       return () => {
         if (raf !== undefined) cancelAnimationFrame(raf);
       };
@@ -372,7 +403,11 @@ function ActivityRailInner(props: ActivityRailProps & { onSuppressedChange: (sup
     setMoreOpen(false);
     setItemContextMenu(undefined);
     setSettingsMenu(undefined);
-    if (activeDomain() === domain) {
+    const inOverflow = overflowDomains().includes(domain);
+    if (inOverflow) {
+      lastClickActivation = { domain, at: Date.now() };
+      triggerIconAnim('more', 'pulse');
+    } else if (activeDomain() === domain) {
       triggerIconAnim(domain, 'pulse');
     } else {
       lastClickActivation = { domain, at: Date.now() };

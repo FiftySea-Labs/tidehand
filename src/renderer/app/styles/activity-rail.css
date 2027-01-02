@@ -169,8 +169,8 @@
     transform: scale(1);
   }
 }
-.rail-bottom > .rail-item.is-active {
-  animation: railSettingsBloom var(--motion-base) var(--ease-spring-calm) both;
+.rail-bottom > .rail-item.is-active[data-rail-anim="settings"] {
+  animation: railSettingsBloom var(--motion-base) var(--ease-spring-calm) backwards;
 }
 :root[data-contrast="high"] .rail-item.is-active,
 :root[data-contrast="high"] .rail-item[aria-current="page"] {

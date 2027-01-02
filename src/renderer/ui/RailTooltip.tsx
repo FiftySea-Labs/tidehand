@@ -16,6 +16,7 @@ import { createPresence } from './motion/createPresence';
 import { isReducedMotion } from './motion/reduced-motion';
 
 export const RAIL_TOOLTIP_OPEN_DELAY_MS = 180;
+export const RAIL_TOOLTIP_LEAVE_GRACE_MS = 70;
 export const RAIL_TOOLTIP_COOLDOWN_MS = 300;
 const DEFAULT_TOOLTIP_HEIGHT_PX = 30;
 
@@ -42,6 +43,7 @@ export interface RailTooltipContextValue {
   onTriggerFocus: (key: string, el: HTMLElement, readContent: () => RailTooltipContent | undefined) => void;
   onTriggerBlur: (key: string) => void;
   setOverlayOpen: (overlayKey: string, open: boolean) => void;
+  pruneDisconnected: () => void;
   dismiss: (resetWarm?: boolean) => void;
 }
 
@@ -84,6 +86,7 @@ function retainInputModalityTracker(): () => void {
   return () => {
     modalityRefCount = Math.max(0, modalityRefCount - 1);
     if (modalityRefCount === 0) {
+      lastInputWasKeyboard = false;
       document.removeEventListener('pointerdown', handleModalityPointerDown, true);
       document.removeEventListener('keydown', handleModalityKeyDown, true);
     }
@@ -116,6 +119,7 @@ export function RailTooltipProvider(props: ParentProps<{ suppressed?: boolean }>
 
   let cardRef: HTMLDivElement | undefined;
   let openTimer: ReturnType<typeof setTimeout> | undefined;
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let cooldownTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingKey: string | undefined;
   let warm = false;
@@ -139,6 +143,13 @@ export function RailTooltipProvider(props: ParentProps<{ suppressed?: boolean }>
       openTimer = undefined;
     }
     pendingKey = undefined;
+  }
+
+  function clearLeaveTimer(): void {
+    if (leaveTimer !== undefined) {
+      clearTimeout(leaveTimer);
+      leaveTimer = undefined;
+    }
   }
 
   function clearCooldownTimer(): void {
@@ -166,6 +177,7 @@ export function RailTooltipProvider(props: ParentProps<{ suppressed?: boolean }>
 
   function activateEntry(entry: ActiveTooltipEntry): void {
     clearOpenTimer();
+    clearLeaveTimer();
     clearCooldownTimer();
     if (isSuppressed() || !entry.el.isConnected) return;
     const content = entry.readContent();
@@ -180,6 +192,7 @@ export function RailTooltipProvider(props: ParentProps<{ suppressed?: boolean }>
 
   function dismiss(resetWarm = true): void {
     clearOpenTimer();
+    clearLeaveTimer();
     clearCooldownTimer();
     setActiveEntry(undefined);
     if (resetWarm) {
@@ -193,6 +206,14 @@ export function RailTooltipProvider(props: ParentProps<{ suppressed?: boolean }>
       }, RAIL_TOOLTIP_COOLDOWN_MS);
     }
   }
+
+  // Clear stale DOM reference once the presence exit settles and Portal unmounts.
+  createEffect(
+    () => presence.mounted(),
+    (isMounted) => {
+      if (!isMounted) cardRef = undefined;
+    },
+  );
 
   // Keep snapshot and vertical alignment synchronized with reactive content updates.
   createEffect(
@@ -245,7 +266,9 @@ export function RailTooltipProvider(props: ParentProps<{ suppressed?: boolean }>
 
   onCleanup(() => {
     clearOpenTimer();
+    clearLeaveTimer();
     clearCooldownTimer();
+    cardRef = undefined;
     releaseModality();
   });
 
@@ -255,6 +278,7 @@ export function RailTooltipProvider(props: ParentProps<{ suppressed?: boolean }>
     onTriggerPointerEnter(key, el, readContent, event) {
       if (event.pointerType === 'touch' || isSuppressed()) return;
       clearOpenTimer();
+      clearLeaveTimer();
       clearCooldownTimer();
       if (warm) {
         activateEntry({ key, el, readContent });
@@ -270,7 +294,13 @@ export function RailTooltipProvider(props: ParentProps<{ suppressed?: boolean }>
     onTriggerPointerLeave(key) {
       if (pendingKey === key) clearOpenTimer();
       if (untrack(activeEntry)?.key === key) {
-        dismiss(false);
+        clearLeaveTimer();
+        leaveTimer = setTimeout(() => {
+          leaveTimer = undefined;
+          if (untrack(activeEntry)?.key === key) {
+            dismiss(false);
+          }
+        }, RAIL_TOOLTIP_LEAVE_GRACE_MS);
       }
     },
     onTriggerPointerDown() {
@@ -290,6 +320,12 @@ export function RailTooltipProvider(props: ParentProps<{ suppressed?: boolean }>
       if (open) openOverlays.add(overlayKey);
       else openOverlays.delete(overlayKey);
       setOverlayCount(openOverlays.size);
+    },
+    pruneDisconnected() {
+      const entry = untrack(activeEntry);
+      if (entry && !entry.el.isConnected) {
+        dismiss(true);
+      }
     },
     dismiss,
   };

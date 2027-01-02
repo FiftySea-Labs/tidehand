@@ -363,10 +363,10 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
         botsBtn.querySelector<HTMLElement>('.rail-item-glyph-scale')?.style.getPropertyValue('--rail-glyph-scale'),
       ).toBe('1.02');
 
-      // Active `bots` uses Filled glyph (fill-rule="evenodd" cutout head), inactive `projects` uses Outline.
+      // Active `bots` uses Filled glyph with unique `<mask>` and 2 animatable `.bot-eye` nodes; inactive `projects` uses Outline.
       const botsActiveSvg = botsBtn.querySelector('svg')?.innerHTML ?? '';
       const projectsInactiveSvg = projectsBtn.querySelector('svg')?.innerHTML ?? '';
-      expect(botsActiveSvg).toContain('fill-rule="evenodd"');
+      expect(botsBtn.querySelectorAll('mask .bot-eye')).toHaveLength(2);
 
       // Hover opens warm-group Portal tooltip after 180ms (not earlier).
       projectsBtn.dispatchEvent(new MouseEvent('pointerenter', { bubbles: false }));
@@ -378,17 +378,46 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
       expect(tooltipEl?.textContent).toContain('项目');
       expect(projectsBtn.getAttribute('aria-describedby')).toBe(tooltipEl?.id);
 
-      // Moving to a sibling icon while warm updates immediately (0ms) with live badge + shortcut keycap.
+      // Crossing the 6px inter-button gap within leave grace (<70ms) keeps tooltip continuously mounted without exiting flicker,
+      // and entering a sibling switches immediately (0ms) with live badge + shortcut keycap.
       projectsBtn.dispatchEvent(new MouseEvent('pointerleave', { bubbles: false }));
+      await tick(40);
+      expect(document.querySelector('[data-testid="rail-tooltip"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="rail-tooltip"]')?.getAttribute('data-state')).not.toBe('exiting');
       inboxBtn.dispatchEvent(new MouseEvent('pointerenter', { bubbles: false }));
       await tick();
       expect(document.querySelector('[data-testid="rail-tooltip"]')?.textContent).toContain('待处理 3');
       expect(document.querySelector('[data-testid="rail-tooltip"] .rail-tooltip-kbd')).not.toBeNull();
 
+      // Leaving past the 70ms grace + 300ms cooldown closes the tooltip and restores the 180ms cold open delay.
+      inboxBtn.dispatchEvent(new MouseEvent('pointerleave', { bubbles: false }));
+      await tick(80);
+      expect(document.querySelector('[data-testid="rail-tooltip"]')).toBeNull();
+      await tick(320);
+      projectsBtn.dispatchEvent(new MouseEvent('pointerenter', { bubbles: false }));
+      await tick(100);
+      expect(document.querySelector('[data-testid="rail-tooltip"]')).toBeNull();
+      await tick(90);
+      expect(document.querySelector('[data-testid="rail-tooltip"]')?.textContent).toContain('项目');
+
       // Window blur clears tooltip immediately.
       window.dispatchEvent(new Event('blur'));
       await tick();
       expect(document.querySelector('[data-testid="rail-tooltip"]')).toBeNull();
+
+      // HostSwitcher popover open suppresses tooltips until closed.
+      const hostPopover = view.container.querySelector<HTMLElement>('#host-switcher-popover')!;
+      const openEvt = new Event('toggle') as Event & { newState?: string };
+      openEvt.newState = 'open';
+      hostPopover.dispatchEvent(openEvt);
+      await tick();
+      projectsBtn.dispatchEvent(new MouseEvent('pointerenter', { bubbles: false }));
+      await tick(250);
+      expect(document.querySelector('[data-testid="rail-tooltip"]')).toBeNull();
+      const closeEvt = new Event('toggle') as Event & { newState?: string };
+      closeEvt.newState = 'closed';
+      hostPopover.dispatchEvent(closeEvt);
+      await tick();
 
       // Opening `···` menu suppresses tooltips; programmatic focus after pointerdown does not resurrect ghost tooltip.
       document.dispatchEvent(new Event('pointerdown', { bubbles: true }));
@@ -397,8 +426,12 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
       projectsBtn.dispatchEvent(new MouseEvent('pointerenter', { bubbles: false }));
       await tick(250);
       expect(document.querySelector('[data-testid="rail-tooltip"]')).toBeNull();
-      moreBtn.click(); // close menu
-      await tick();
+      // Clicking an overflow menu destination triggers `pulse` animation on the `···` button.
+      const runsLink = document.querySelector<HTMLAnchorElement>('[data-testid="rail-overflow-item-runs"] a')!;
+      runsLink.click();
+      await tick(20);
+      expect(moreBtn.getAttribute('data-rail-anim')).toBe('pulse');
+      await tick(450);
       moreBtn.dispatchEvent(new FocusEvent('focus', { bubbles: false }));
       await tick();
       expect(document.querySelector('[data-testid="rail-tooltip"]')).toBeNull();
@@ -437,8 +470,9 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
     }
   });
 
-  it('glides the shared .rail-active-pill across middle nav domains and hides cleanly when navigating to bottom Settings', async () => {
+  it('glides the shared .rail-active-pill across middle nav domains, snaps on reorder/reduced-motion, and hides cleanly when navigating to bottom Settings', async () => {
     const [page, setPage] = createSignal('bots');
+    const [visible, setVisible] = createSignal<CustomizableRailDomain[]>([...DEFAULT_VISIBLE_RAIL_DOMAINS]);
     view = renderWithProviders(
       () => (
         <ActivityRail
@@ -451,7 +485,7 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
           inboxBadge={{ count: 0, dot: false, actionable: 0, unread: 0 }}
           inboxAriaLabel="待处理"
           botsHasSignal={false}
-          visibleDomains={DEFAULT_VISIBLE_RAIL_DOMAINS}
+          visibleDomains={visible()}
           listOpen
           listSupported
           sidebarToggleLabel="收起侧栏"
@@ -472,13 +506,16 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
     await flushUi();
 
     // Stub non-zero geometry on rail buttons to simulate real browser layout.
-    const buttons = Array.from(view.container.querySelectorAll<HTMLElement>('.rail-nav > .rail-item'));
-    buttons.forEach((btn, idx) => {
-      Object.defineProperty(btn, 'offsetLeft', { configurable: true, value: 15 });
-      Object.defineProperty(btn, 'offsetTop', { configurable: true, value: 2 + idx * 48 });
-      Object.defineProperty(btn, 'offsetWidth', { configurable: true, value: 42 });
-      Object.defineProperty(btn, 'offsetHeight', { configurable: true, value: 42 });
-    });
+    const stubGeometry = () => {
+      const buttons = Array.from(view!.container.querySelectorAll<HTMLElement>('.rail-nav > .rail-item'));
+      buttons.forEach((btn, idx) => {
+        Object.defineProperty(btn, 'offsetLeft', { configurable: true, value: 15 });
+        Object.defineProperty(btn, 'offsetTop', { configurable: true, value: 2 + idx * 48 });
+        Object.defineProperty(btn, 'offsetWidth', { configurable: true, value: 42 });
+        Object.defineProperty(btn, 'offsetHeight', { configurable: true, value: 42 });
+      });
+    };
+    stubGeometry();
 
     // Trigger measurement on route change to `projects` (index 2 -> y = 98).
     setPage('projects');
@@ -493,6 +530,24 @@ describe('Desktop Activity Rail & streamlined Context List', () => {
     await flushUi();
     expect(pill?.style.translate).toBe('15px 242px');
     expect(pill?.getAttribute('data-instant')).toBeNull();
+
+    // Reordering visible domains snaps the active pill instantaneously (`data-instant="true"`).
+    setVisible(['inbox', 'bots', 'flows', 'projects', 'sessions', 'schedules']);
+    stubGeometry();
+    await flushUi();
+    expect(pill?.getAttribute('data-instant')).toBe('true');
+
+    // Under Reduce Motion, clicking skips micro-animation and keeps pill instant.
+    document.documentElement.dataset.motion = 'reduce';
+    try {
+      const flowsBtn = view.container.querySelector<HTMLButtonElement>('[data-rail-domain="flows"]')!;
+      flowsBtn.click();
+      await flushUi();
+      expect(flowsBtn.getAttribute('data-rail-anim')).toBeNull();
+      expect(pill?.getAttribute('data-instant')).toBe('true');
+    } finally {
+      delete document.documentElement.dataset.motion;
+    }
 
     // Navigating to bottom `settings` hides the middle gliding pill in place.
     setPage('settings');
