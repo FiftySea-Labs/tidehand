@@ -164,6 +164,7 @@ export function resolveProjectPadWorkbenchGeometry(params: {
   viewportWidth: number;
   topTab: ProjectPadTopTab;
   zenMode: boolean;
+  canChatInProject?: boolean;
   hasActiveStageTarget: boolean;
   hasSecondaryDoc: boolean;
   requestedChatMode: ProjectPadChatMode;
@@ -172,6 +173,7 @@ export function resolveProjectPadWorkbenchGeometry(params: {
 }): ResolvedProjectPadWorkbenchGeometry {
   const tier = resolveProjectPadViewportTier(params.viewportWidth);
   const isPadWorkbench = tier !== 'compact';
+  const allowChat = params.canChatInProject !== false;
   const onHome = params.topTab === 'home';
   const canDockRail = isPadWorkbench && params.viewportWidth >= PAD_DOCKED_RAIL_MIN_WIDTH && onHome && !params.zenMode;
   const showDockedRail = canDockRail && !params.prefs.railCollapsed;
@@ -185,13 +187,16 @@ export function resolveProjectPadWorkbenchGeometry(params: {
   const maxSplit = computeMaxSplitChatWidth(params.viewportWidth, effectiveRailWidth);
   const canSplitChat =
     isPadWorkbench &&
+    allowChat &&
     params.viewportWidth >= PAD_DOCKED_RAIL_MIN_WIDTH &&
     !effectiveSecondaryDoc &&
     !params.zenMode &&
     maxSplit >= PAD_SPLIT_CHAT_MIN_WIDTH;
 
   let displayedChatMode: ProjectPadChatMode = params.requestedChatMode;
-  if (params.zenMode && params.hasActiveStageTarget) {
+  if (!allowChat && params.hasActiveStageTarget) {
+    displayedChatMode = 'minimized';
+  } else if (params.zenMode && params.hasActiveStageTarget) {
     displayedChatMode = 'minimized';
   } else if (!params.hasActiveStageTarget) {
     displayedChatMode = 'full';

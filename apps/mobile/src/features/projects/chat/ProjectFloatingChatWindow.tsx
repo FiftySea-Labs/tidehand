@@ -7,6 +7,7 @@ import { useKeyboardHeight } from '../../../components/KeyboardAwareBottomSheet'
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../../theme/tokens';
 import {
   clampFloatingChatSize,
+  computeFloatingAnchorOrigin,
   resolveFloatingWindowPosition,
   settleFloatingDragRect,
 } from '../layout/projectPadLayoutGeometry';
@@ -15,6 +16,10 @@ import {
   PAD_FLOATING_DEFAULT_WIDTH,
   PAD_FLOATING_EDGE_SAFE_X,
   PAD_FLOATING_EDGE_SAFE_Y,
+  PAD_FLOATING_MAX_HEIGHT,
+  PAD_FLOATING_MAX_WIDTH,
+  PAD_FLOATING_MIN_HEIGHT,
+  PAD_FLOATING_MIN_WIDTH,
   type ProjectPadFloatingRect,
 } from '../layout/projectPadLayoutTypes';
 
@@ -32,7 +37,7 @@ export interface ProjectFloatingChatWindowProps {
 }
 
 /**
- * UI-thread 120Hz draggable, 4-corner magnetic-snapping, and corner-resizable
+ * UI-thread 120Hz draggable, 4-corner magnetic-snapping, and inner-corner-resizable
  * L3 floating assistant window for Pad reading sessions, with automatic upward
  * avoidance when the software keyboard is open.
  */
@@ -40,6 +45,9 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
   const { theme, rect, stageWidth, stageHeight, contextRailWidth = 0 } = props;
   const c = theme.colors;
   const keyboardHeight = useKeyboardHeight();
+
+  const isLeftAnchored = rect.anchor === 'bottom-left' || rect.anchor === 'top-left';
+  const isBottomAnchored = rect.anchor === 'bottom-right' || rect.anchor === 'bottom-left';
 
   const resolved = useMemo(
     () =>
@@ -58,15 +66,49 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
   const wSV = useSharedValue(resolved.width);
   const hSV = useSharedValue(resolved.height);
 
-  const dragStartRef = useRef({ x: resolved.x, y: resolved.y });
-  const resizeStartRef = useRef({ x: resolved.x, w: resolved.width, h: resolved.height });
+  // Pure UI-thread gesture start & stage bound SharedValues (zero React ref capture in worklets).
+  const dragStartXSV = useSharedValue(resolved.x);
+  const dragStartYSV = useSharedValue(resolved.y);
+  const resizeStartXSV = useSharedValue(resolved.x);
+  const resizeStartYSV = useSharedValue(resolved.y);
+  const resizeStartWSV = useSharedValue(resolved.width);
+  const resizeStartHSV = useSharedValue(resolved.height);
+
+  const stageWSV = useSharedValue(stageWidth);
+  const stageHSV = useSharedValue(stageHeight);
+  const railWSV = useSharedValue(contextRailWidth);
+  const kbHSV = useSharedValue(keyboardHeight);
+  const leftAnchorSV = useSharedValue(isLeftAnchored ? 1 : 0);
+  const bottomAnchorSV = useSharedValue(isBottomAnchored ? 1 : 0);
+
+  useEffect(() => {
+    stageWSV.value = stageWidth;
+    stageHSV.value = stageHeight;
+    railWSV.value = contextRailWidth;
+    kbHSV.value = keyboardHeight;
+    leftAnchorSV.value = isLeftAnchored ? 1 : 0;
+    bottomAnchorSV.value = isBottomAnchored ? 1 : 0;
+  }, [
+    bottomAnchorSV,
+    contextRailWidth,
+    isBottomAnchored,
+    isLeftAnchored,
+    kbHSV,
+    keyboardHeight,
+    leftAnchorSV,
+    railWSV,
+    stageHSV,
+    stageHeight,
+    stageWSV,
+    stageWidth,
+  ]);
+
   const latestRef = useRef({
     rect,
     stageWidth,
     stageHeight,
     contextRailWidth,
     keyboardHeight,
-    resolved,
     onChangeRect: props.onChangeRect,
   });
   latestRef.current = {
@@ -75,7 +117,6 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
     stageHeight,
     contextRailWidth,
     keyboardHeight,
-    resolved,
     onChangeRect: props.onChangeRect,
   };
 
@@ -91,34 +132,33 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
       wSV.value = resolved.width;
       hSV.value = resolved.height;
     }
-  }, [resolved.height, resolved.width, resolved.x, resolved.y, theme.reduceMotion, hSV, wSV, xSV, ySV]);
+  }, [hSV, resolved.height, resolved.width, resolved.x, resolved.y, theme.reduceMotion, wSV, xSV, ySV]);
 
-  const beginDrag = useCallback(() => {
-    dragStartRef.current = { x: xSV.value, y: ySV.value };
-  }, [xSV, ySV]);
-
-  const finishDrag = useCallback((dx: number, dy: number, vx: number, vy: number) => {
-    const cur = latestRef.current;
-    const kb = Math.max(0, Math.round(cur.keyboardHeight));
-    const availH = kb > 0 ? Math.max(260, cur.stageHeight - kb - 12) : cur.stageHeight;
-    const nextRect = settleFloatingDragRect({
-      rawX: dragStartRef.current.x + dx,
-      rawY: dragStartRef.current.y + dy,
-      velocityX: vx,
-      velocityY: vy,
-      winWidth: cur.resolved.width,
-      winHeight: cur.resolved.height,
-      stageWidth: cur.stageWidth,
-      stageHeight: availH,
-      contextRailWidth: cur.contextRailWidth,
-    });
-    cur.onChangeRect(nextRect);
-    if (nextRect.offsetX === 0 && nextRect.offsetY === 0) {
-      void Haptics.selectionAsync().catch(() => {
-        // Ignore haptics errors.
+  const commitDragEnd = useCallback(
+    (finalX: number, finalY: number, vx: number, vy: number, winW: number, winH: number) => {
+      const cur = latestRef.current;
+      const kb = Math.max(0, Math.round(cur.keyboardHeight));
+      const availH = kb > 0 ? Math.max(260, cur.stageHeight - kb - 12) : cur.stageHeight;
+      const nextRect = settleFloatingDragRect({
+        rawX: finalX,
+        rawY: finalY,
+        velocityX: vx,
+        velocityY: vy,
+        winWidth: Math.round(winW),
+        winHeight: Math.round(winH),
+        stageWidth: cur.stageWidth,
+        stageHeight: availH,
+        contextRailWidth: cur.contextRailWidth,
       });
-    }
-  }, []);
+      cur.onChangeRect(nextRect);
+      if (nextRect.offsetX === 0 && nextRect.offsetY === 0) {
+        void Haptics.selectionAsync().catch(() => {
+          // Ignore haptics errors.
+        });
+      }
+    },
+    [],
+  );
 
   const dragGesture = useMemo(
     () =>
@@ -126,68 +166,63 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
         .minDistance(5)
         .onStart(() => {
           'worklet';
-          runOnJS(beginDrag)();
+          dragStartXSV.value = xSV.value;
+          dragStartYSV.value = ySV.value;
         })
         .onUpdate((e) => {
           'worklet';
           const minX = PAD_FLOATING_EDGE_SAFE_X;
-          const maxX = Math.max(minX, stageWidth - wSV.value - PAD_FLOATING_EDGE_SAFE_X - contextRailWidth);
+          const maxX = Math.max(minX, stageWSV.value - wSV.value - PAD_FLOATING_EDGE_SAFE_X - railWSV.value);
           const minY = PAD_FLOATING_EDGE_SAFE_Y;
-          const availH = keyboardHeight > 0 ? Math.max(260, stageHeight - keyboardHeight - 12) : stageHeight;
+          const availH = kbHSV.value > 0 ? Math.max(260, stageHSV.value - kbHSV.value - 12) : stageHSV.value;
           const maxY = Math.max(minY, availH - hSV.value - PAD_FLOATING_EDGE_SAFE_Y);
-          xSV.value = Math.max(minX, Math.min(maxX, dragStartRef.current.x + e.translationX));
-          ySV.value = Math.max(minY, Math.min(maxY, dragStartRef.current.y + e.translationY));
+          xSV.value = Math.max(minX, Math.min(maxX, dragStartXSV.value + e.translationX));
+          ySV.value = Math.max(minY, Math.min(maxY, dragStartYSV.value + e.translationY));
         })
         .onEnd((e) => {
           'worklet';
-          runOnJS(finishDrag)(e.translationX, e.translationY, e.velocityX, e.velocityY);
+          runOnJS(commitDragEnd)(xSV.value, ySV.value, e.velocityX, e.velocityY, wSV.value, hSV.value);
         }),
-    [beginDrag, contextRailWidth, finishDrag, hSV, keyboardHeight, stageHeight, stageWidth, wSV, xSV, ySV],
+    [commitDragEnd, dragStartXSV, dragStartYSV, hSV, kbHSV, railWSV, stageHSV, stageWSV, wSV, xSV, ySV],
   );
 
-  const isLeftAnchored = rect.anchor === 'bottom-left' || rect.anchor === 'top-left';
-
-  const beginResize = useCallback(() => {
-    resizeStartRef.current = { x: xSV.value, w: wSV.value, h: hSV.value };
+  const notifyResizeStart = useCallback(() => {
     void Haptics.selectionAsync().catch(() => {
       // Ignore haptics errors.
     });
-  }, [hSV, wSV, xSV]);
+  }, []);
 
-  const updateResize = useCallback(
-    (dx: number, dy: number, commit: boolean) => {
-      const cur = latestRef.current;
-      const leftSide = cur.rect.anchor === 'bottom-left' || cur.rect.anchor === 'top-left';
-      const rawW = leftSide ? resizeStartRef.current.w + dx : resizeStartRef.current.w - dx;
-      const rawH = resizeStartRef.current.h + dy;
-      const clamped = clampFloatingChatSize(rawW, rawH, cur.stageWidth, cur.stageHeight);
-      const nextX = leftSide
-        ? resizeStartRef.current.x
-        : Math.max(PAD_FLOATING_EDGE_SAFE_X, resizeStartRef.current.x + (resizeStartRef.current.w - clamped.width));
-      wSV.value = clamped.width;
-      hSV.value = clamped.height;
-      xSV.value = nextX;
-      if (commit) {
-        cur.onChangeRect({
-          ...cur.rect,
-          width: clamped.width,
-          height: clamped.height,
-        });
-      }
-    },
-    [hSV, wSV, xSV],
-  );
+  const commitResizeEnd = useCallback((finalX: number, finalY: number, finalW: number, finalH: number) => {
+    const cur = latestRef.current;
+    const kb = Math.max(0, Math.round(cur.keyboardHeight));
+    const availH = kb > 0 ? Math.max(260, cur.stageHeight - kb - 12) : cur.stageHeight;
+    const clamped = clampFloatingChatSize(finalW, finalH, cur.stageWidth, availH);
+    const origin = computeFloatingAnchorOrigin({
+      anchor: cur.rect.anchor,
+      winWidth: clamped.width,
+      winHeight: clamped.height,
+      stageWidth: cur.stageWidth,
+      stageHeight: availH,
+      contextRailWidth: cur.contextRailWidth,
+    });
+    cur.onChangeRect({
+      anchor: cur.rect.anchor,
+      offsetX: Math.round(finalX - origin.x),
+      offsetY: Math.round(finalY - origin.y),
+      width: clamped.width,
+      height: clamped.height,
+    });
+  }, []);
 
   const resetSize = useCallback(() => {
     const cur = latestRef.current;
-    const def = clampFloatingChatSize(
-      PAD_FLOATING_DEFAULT_WIDTH,
-      PAD_FLOATING_DEFAULT_HEIGHT,
-      cur.stageWidth,
-      cur.stageHeight,
-    );
+    const kb = Math.max(0, Math.round(cur.keyboardHeight));
+    const availH = kb > 0 ? Math.max(260, cur.stageHeight - kb - 12) : cur.stageHeight;
+    const def = clampFloatingChatSize(PAD_FLOATING_DEFAULT_WIDTH, PAD_FLOATING_DEFAULT_HEIGHT, cur.stageWidth, availH);
     cur.onChangeRect({
-      ...cur.rect,
+      anchor: cur.rect.anchor,
+      offsetX: 0,
+      offsetY: 0,
       width: def.width,
       height: def.height,
     });
@@ -201,16 +236,50 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
       .minDistance(4)
       .onStart(() => {
         'worklet';
-        runOnJS(beginResize)();
+        resizeStartXSV.value = xSV.value;
+        resizeStartYSV.value = ySV.value;
+        resizeStartWSV.value = wSV.value;
+        resizeStartHSV.value = hSV.value;
+        runOnJS(notifyResizeStart)();
       })
       .onUpdate((e) => {
         'worklet';
-        runOnJS(updateResize)(e.translationX, e.translationY, false);
+        const leftSide = leftAnchorSV.value > 0;
+        const bottomSide = bottomAnchorSV.value > 0;
+        const stW = stageWSV.value;
+        const availH = kbHSV.value > 0 ? Math.max(260, stageHSV.value - kbHSV.value - 12) : stageHSV.value;
+        const rightAvoid = railWSV.value;
+
+        // Horizontal bounds keeping the anchored outer edge stationary
+        const maxWByStage = leftSide
+          ? Math.max(280, stW - resizeStartXSV.value - PAD_FLOATING_EDGE_SAFE_X - rightAvoid)
+          : Math.max(280, resizeStartXSV.value + resizeStartWSV.value - PAD_FLOATING_EDGE_SAFE_X);
+        const maxW = Math.min(PAD_FLOATING_MAX_WIDTH, Math.floor(maxWByStage));
+        const minW = Math.min(PAD_FLOATING_MIN_WIDTH, maxW);
+        const rawW = leftSide ? resizeStartWSV.value + e.translationX : resizeStartWSV.value - e.translationX;
+        const nextW = Math.round(Math.max(minW, Math.min(maxW, rawW)));
+        const nextX = leftSide ? resizeStartXSV.value : resizeStartXSV.value + (resizeStartWSV.value - nextW);
+
+        // Vertical bounds keeping the anchored outer edge stationary (top handle pulls upward when bottom-anchored)
+        const maxHByStage = bottomSide
+          ? Math.max(300, resizeStartYSV.value + resizeStartHSV.value - PAD_FLOATING_EDGE_SAFE_Y)
+          : Math.max(300, availH - resizeStartYSV.value - PAD_FLOATING_EDGE_SAFE_Y);
+        const maxH = Math.min(PAD_FLOATING_MAX_HEIGHT, Math.floor(maxHByStage));
+        const minH = Math.min(PAD_FLOATING_MIN_HEIGHT, maxH);
+        const rawH = bottomSide ? resizeStartHSV.value - e.translationY : resizeStartHSV.value + e.translationY;
+        const nextH = Math.round(Math.max(minH, Math.min(maxH, rawH)));
+        const nextY = bottomSide ? resizeStartYSV.value + (resizeStartHSV.value - nextH) : resizeStartYSV.value;
+
+        wSV.value = nextW;
+        hSV.value = nextH;
+        xSV.value = nextX;
+        ySV.value = nextY;
       })
-      .onEnd((e) => {
+      .onEnd(() => {
         'worklet';
-        runOnJS(updateResize)(e.translationX, e.translationY, true);
+        runOnJS(commitResizeEnd)(xSV.value, ySV.value, wSV.value, hSV.value);
       });
+
     const dblTap = Gesture.Tap()
       .numberOfTaps(2)
       .maxDuration(260)
@@ -218,8 +287,27 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
         'worklet';
         if (ok) runOnJS(resetSize)();
       });
+
     return Gesture.Race(dblTap, pan);
-  }, [beginResize, resetSize, updateResize]);
+  }, [
+    bottomAnchorSV,
+    commitResizeEnd,
+    hSV,
+    kbHSV,
+    leftAnchorSV,
+    notifyResizeStart,
+    railWSV,
+    resetSize,
+    resizeStartHSV,
+    resizeStartWSV,
+    resizeStartXSV,
+    resizeStartYSV,
+    stageHSV,
+    stageWSV,
+    wSV,
+    xSV,
+    ySV,
+  ]);
 
   const windowAnimStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: xSV.value }, { translateY: ySV.value }],
@@ -256,12 +344,22 @@ export function ProjectFloatingChatWindow(props: ProjectFloatingChatWindowProps)
       <GestureDetector gesture={resizeGesture}>
         <View
           testID="projectChat.floatingResizeHandle"
-          style={[styles.resizeHit, isLeftAnchored ? styles.resizeRight : styles.resizeLeft]}
+          style={[
+            styles.resizeHit,
+            isBottomAnchored ? styles.resizeTop : styles.resizeBottom,
+            isLeftAnchored ? styles.resizeRight : styles.resizeLeft,
+          ]}
         >
           <View
             style={[
               styles.resizeGlyph,
-              isLeftAnchored ? styles.resizeGlyphRight : styles.resizeGlyphLeft,
+              isBottomAnchored
+                ? isLeftAnchored
+                  ? styles.resizeGlyphTopRight
+                  : styles.resizeGlyphTopLeft
+                : isLeftAnchored
+                  ? styles.resizeGlyphBottomRight
+                  : styles.resizeGlyphBottomLeft,
               { borderColor: c.muted },
             ]}
           />
@@ -301,12 +399,18 @@ const styles = StyleSheet.create({
   },
   resizeHit: {
     position: 'absolute',
+    width: 24,
+    height: 24,
+    zIndex: 8,
+    padding: 5,
+  },
+  resizeTop: {
+    top: 0,
+    justifyContent: 'flex-start',
+  },
+  resizeBottom: {
     bottom: 0,
-    width: 28,
-    height: 28,
-    zIndex: 5,
     justifyContent: 'flex-end',
-    padding: 6,
   },
   resizeLeft: {
     left: 0,
@@ -317,16 +421,26 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   resizeGlyph: {
-    width: 10,
-    height: 10,
+    width: 9,
+    height: 9,
     opacity: 0.55,
   },
-  resizeGlyphLeft: {
+  resizeGlyphTopLeft: {
+    borderLeftWidth: 1.8,
+    borderTopWidth: 1.8,
+    borderTopLeftRadius: 3,
+  },
+  resizeGlyphTopRight: {
+    borderRightWidth: 1.8,
+    borderTopWidth: 1.8,
+    borderTopRightRadius: 3,
+  },
+  resizeGlyphBottomLeft: {
     borderLeftWidth: 1.8,
     borderBottomWidth: 1.8,
     borderBottomLeftRadius: 3,
   },
-  resizeGlyphRight: {
+  resizeGlyphBottomRight: {
     borderRightWidth: 1.8,
     borderBottomWidth: 1.8,
     borderBottomRightRadius: 3,

@@ -85,16 +85,16 @@ export function MobileProjectPdfView(props: {
   const [autoSavePrefEnabled] = useMobileProjectAutoSavePref();
   const [internalPdfMode, setInternalPdfMode] = useState<MobilePdfViewMode>('source');
   const pdfMode = props.externalPdfMode ?? internalPdfMode;
-  const setPdfMode = useCallback(
-    (next: MobilePdfViewMode | ((cur: MobilePdfViewMode) => MobilePdfViewMode)) => {
-      setInternalPdfMode((cur) => {
-        const resolved = typeof next === 'function' ? next(props.externalPdfMode ?? cur) : next;
-        props.onExternalPdfModeChange?.(resolved);
-        return resolved;
-      });
-    },
-    [props.externalPdfMode, props.onExternalPdfModeChange],
-  );
+  const pdfModeRef = useRef<MobilePdfViewMode>(pdfMode);
+  pdfModeRef.current = pdfMode;
+  const onExternalPdfModeChangeRef = useRef(props.onExternalPdfModeChange);
+  onExternalPdfModeChangeRef.current = props.onExternalPdfModeChange;
+  const setPdfMode = useCallback((next: MobilePdfViewMode | ((cur: MobilePdfViewMode) => MobilePdfViewMode)) => {
+    const resolved = typeof next === 'function' ? next(pdfModeRef.current) : next;
+    pdfModeRef.current = resolved;
+    setInternalPdfMode(resolved);
+    onExternalPdfModeChangeRef.current?.(resolved);
+  }, []);
   const [pdfLocalUri, setPdfLocalUri] = useState<string | null>(null);
   const [pdfDownloadPct, setPdfDownloadPct] = useState(0);
   const [pdfDownloading, setPdfDownloading] = useState(false);
@@ -134,6 +134,7 @@ export function MobileProjectPdfView(props: {
       />
     ) : null;
   const [companionNotes, setCompanionNotes] = useState<MobileProjectFileReadResult | null>(null);
+  const [notesProbeSettledFor, setNotesProbeSettledFor] = useState<string | null>(null);
   const [notesEditing, setNotesEditing] = useState(false);
   const [notesDraft, setNotesDraft] = useState('');
   const [notesSaving, setNotesSaving] = useState(false);
@@ -240,28 +241,41 @@ export function MobileProjectPdfView(props: {
     }
   }, [file.relPath, metrics.canSplit]);
 
-  // Silently probe `${stem}.notes.md` on mount so existing companion notes auto-load immediately.
+  // Unified companion-notes loader/prober: loads explicit `companionNotesRelPath` or silently probes
+  // `${stem}.notes.md` once per opened PDF, settling `notesProbeSettledFor` before locking initial mode.
   useEffect(() => {
-    if (companionNotes || notesEditing || !onReadCompanionNotes) return;
+    setCompanionNotes(null);
+    if (!onReadCompanionNotes) {
+      setNotesProbeSettledFor(file.relPath);
+      return;
+    }
+    setNotesProbeSettledFor(null);
     let cancelled = false;
     void onReadCompanionNotes(companionRelPath)
       .then((res) => {
-        if (!cancelled && res && mountedRef.current) setCompanionNotes(res);
+        if (!cancelled && mountedRef.current) {
+          companionNotesRef.current = res ?? null;
+          setCompanionNotes(res ?? null);
+          setNotesProbeSettledFor(file.relPath);
+        }
       })
       .catch(() => {
-        // Notes file does not exist yet.
+        if (!cancelled && mountedRef.current) {
+          companionNotesRef.current = null;
+          setCompanionNotes(null);
+          setNotesProbeSettledFor(file.relPath);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [companionNotes, companionRelPath, notesEditing, onReadCompanionNotes]);
+  }, [companionRelPath, file.relPath, onReadCompanionNotes]);
 
-  // Smart default mode once container width is measured for each opened PDF:
+  // Smart default mode once container width is measured AND companion-notes probe has settled:
   // iPad with existing notes -> PDF-first asymmetric split; otherwise clean full-width PDF.
-  // Also auto-upgrade to Split when the iPad container widens across the 720pt threshold
-  // (e.g., tapping "Full document" or rotating to landscape) unless the user manually picked a mode.
   useEffect(() => {
-    if (containerWidth <= 0) return;
+    const probeReady = Boolean(file.capability.companionNotesRelPath) || notesProbeSettledFor === file.relPath;
+    if (containerWidth <= 0 || !probeReady) return;
     const wasCanSplit = prevCanSplitRef.current;
     prevCanSplitRef.current = metrics.canSplit;
     if (modeInitializedForRef.current !== file.relPath) {
@@ -277,7 +291,15 @@ export function MobileProjectPdfView(props: {
     if (!userPickedModeRef.current && !wasCanSplit && metrics.canSplit && notesExists) {
       setPdfMode((cur) => (cur === 'source' ? 'split' : cur));
     }
-  }, [containerWidth, file.relPath, metrics.canSplit, notesExists]);
+  }, [
+    containerWidth,
+    file.capability.companionNotesRelPath,
+    file.relPath,
+    metrics.canSplit,
+    notesExists,
+    notesProbeSettledFor,
+    setPdfMode,
+  ]);
 
   useEffect(() => {
     if (!onLoadPdfInfo) return;
@@ -335,24 +357,6 @@ export function MobileProjectPdfView(props: {
       cancelled = true;
     };
   }, [file.relPath, language, onDownloadProjectPdf]);
-
-  useEffect(() => {
-    if (!file.capability.companionNotesRelPath || !onReadCompanionNotes) {
-      setCompanionNotes(null);
-      return;
-    }
-    let cancelled = false;
-    void onReadCompanionNotes(companionRelPath)
-      .then((res) => {
-        if (!cancelled) setCompanionNotes(res);
-      })
-      .catch(() => {
-        if (!cancelled) setCompanionNotes(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [companionRelPath, file.capability.companionNotesRelPath, onReadCompanionNotes]);
 
   const onOpenPdfCitationRef = useRef(props.onOpenPdfCitation);
   onOpenPdfCitationRef.current = props.onOpenPdfCitation;

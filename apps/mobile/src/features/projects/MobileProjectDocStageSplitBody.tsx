@@ -9,12 +9,14 @@ import {
   PAD_DUAL_DOC_MIN_RATIO,
 } from './layout/projectPadLayoutTypes';
 import { ProjectPaneResizer } from './layout/ProjectPaneResizer';
+import type { ProjectCacheSecurityFence } from './projectOfflineCache';
 import { MobileProjectSecondaryDocPane } from './workbench/MobileProjectSecondaryDocPane';
 
 export function MobileProjectDocStageSplitBody(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   projectId?: string;
+  cacheFence?: ProjectCacheSecurityFence | null;
   secondaryRelPath?: string | null;
   canDualDocSplit?: boolean;
   dualDocRatio?: number;
@@ -29,6 +31,7 @@ export function MobileProjectDocStageSplitBody(props: {
   onCloseSecondary?: () => void;
   onOpenWikiLink?: (target: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onDownloadProjectPdf?: (relPath: string, onProgress: (pct: number) => void) => Promise<{ localUri: string }>;
 }) {
   const [stageWidth, setStageWidth] = useState(0);
   const showDual = Boolean(props.canDualDocSplit && props.projectId && props.secondaryRelPath);
@@ -71,6 +74,7 @@ export function MobileProjectDocStageSplitBody(props: {
             theme={props.theme}
             language={props.language}
             projectId={props.projectId}
+            cacheFence={props.cacheFence}
             relPath={props.secondaryRelPath}
             isOnline={props.isOnline}
             supportsV2={props.supportsV2}
@@ -80,6 +84,7 @@ export function MobileProjectDocStageSplitBody(props: {
             onClose={() => props.onCloseSecondary?.()}
             onOpenWikiLink={props.onOpenWikiLink}
             onOpenPdfCitation={props.onOpenPdfCitation}
+            onDownloadProjectPdf={props.onDownloadProjectPdf}
           />
         </>
       ) : null}

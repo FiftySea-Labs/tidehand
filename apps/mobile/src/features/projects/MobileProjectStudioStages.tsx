@@ -50,6 +50,7 @@ export function MobileProjectStudioViewerStage(props: {
   projectId?: string;
   projectName?: string;
   file: MobileProjectFileReadResult;
+  zenMode?: boolean;
   tabs?: readonly MobileProjectDocTab[];
   closedTabs?: readonly string[];
   secondaryRelPath?: string | null;
@@ -354,9 +355,11 @@ export function MobileProjectStudioViewerStage(props: {
         language={language}
         scopeKey={props.scopeKey}
         hostId={activeHostId}
+        cacheFence={cacheFence}
         projectId={projectId}
         projectName={props.projectName}
         file={file}
+        zenMode={props.zenMode}
         tabs={props.tabs}
         closedTabs={props.closedTabs}
         secondaryRelPath={props.secondaryRelPath}

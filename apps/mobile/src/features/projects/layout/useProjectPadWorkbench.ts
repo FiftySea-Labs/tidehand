@@ -27,6 +27,7 @@ export function useProjectPadWorkbench(params: {
   isProjectUnarchived: boolean;
   isFocused: boolean;
   viewportWidth: number;
+  canChatInProject: boolean;
   hasActiveStageTarget: boolean;
   hasSecondaryDoc: boolean;
   enrichedConvs: readonly MobileProjectConversationSummary[];
@@ -92,6 +93,7 @@ export function useProjectPadWorkbench(params: {
         viewportWidth: params.viewportWidth,
         topTab: padTopTab,
         zenMode,
+        canChatInProject: params.canChatInProject,
         hasActiveStageTarget: params.hasActiveStageTarget,
         hasSecondaryDoc: params.hasSecondaryDoc,
         requestedChatMode,
@@ -101,6 +103,7 @@ export function useProjectPadWorkbench(params: {
     [
       layoutPrefs,
       padTopTab,
+      params.canChatInProject,
       params.hasActiveStageTarget,
       params.hasSecondaryDoc,
       params.viewportWidth,

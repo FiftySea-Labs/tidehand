@@ -23,7 +23,9 @@ import {
 import {
   buildMobileProjectHostPrincipalScope,
   clearMobileProjectPadWorkbenchForHost,
+  clearMobileProjectPersistedTabsForHost,
   isMobileProjectAutoResumeSuppressed,
+  isSafeProjectRelPath,
   markMobileProjectRemovedForAutoResume,
   patchProjectPadLayoutPrefs,
   readLastActiveMobileProjectId,
@@ -164,6 +166,22 @@ test('draggable pane geometry enforces bounds and 400pt reading stage floor whil
   assert.equal(zenGeo.showDockedRail, false);
   assert.equal(zenGeo.showDockedContextRail, false);
   assert.equal(zenGeo.displayedChatMode, 'minimized');
+
+  // Live view_only / offline downgrade (canChatInProject=false) disables split chat and unmounts reading chat pane
+  const viewOnlyGeo = resolveProjectPadWorkbenchGeometry({
+    viewportWidth: 1366,
+    topTab: 'home',
+    zenMode: false,
+    canChatInProject: false,
+    hasActiveStageTarget: true,
+    hasSecondaryDoc: false,
+    requestedChatMode: 'split',
+    prefs,
+    contextRailRequested: false,
+  });
+  assert.equal(viewOnlyGeo.canSplitChat, false);
+  assert.equal(viewOnlyGeo.displayedChatMode, 'minimized');
+  assert.equal(viewOnlyGeo.effectiveSplitChatWidth, 0);
 });
 
 test('4-state reading BOT lifecycle preserves floating/split/minimized across sibling file switches', () => {
@@ -277,11 +295,15 @@ test('scope-fenced Pad workbench store persists layout, open/closed tabs, and au
     contextRailOpen: true,
   });
   writePersistedProjectTabs(scopeA, {
-    tabs: ['notes/thesis.md', '../secret.md', 'papers/attention.pdf'],
-    closedTabs: ['notes/draft.md', 'notes/thesis.md'],
+    tabs: ['notes/thesis.md', 'notes/2026..2027-roadmap.md', '../secret.md', 'papers/attention.pdf'],
+    closedTabs: ['notes/draft.md', 'notes/thesis.md', 'notes\\bad.md'],
     activeRelPath: 'notes/thesis.md',
     secondaryRelPath: 'papers/attention.pdf',
   });
+  assert.equal(isSafeProjectRelPath('notes/2026..2027-roadmap.md'), 'notes/2026..2027-roadmap.md');
+  assert.equal(isSafeProjectRelPath('../secret.md'), null);
+  assert.equal(isSafeProjectRelPath('notes/../../secret.md'), null);
+  assert.equal(isSafeProjectRelPath('notes\\win.md'), null);
   toggleMobilePinnedProjectDir(scopeA, 'notes');
   toggleMobilePinnedProjectDir(scopeB, 'docs');
   patchProjectPadLayoutPrefs(scopeB, { railWidth: 312 });
@@ -294,10 +316,21 @@ test('scope-fenced Pad workbench store persists layout, open/closed tabs, and au
   assert.equal(readA.contextRailOpen, true);
 
   const tabsA = readPersistedProjectTabs(scopeA);
-  assert.deepEqual(tabsA?.tabs, ['notes/thesis.md', 'papers/attention.pdf']);
+  assert.deepEqual(tabsA?.tabs, ['notes/thesis.md', 'notes/2026..2027-roadmap.md', 'papers/attention.pdf']);
   assert.deepEqual(tabsA?.closedTabs, ['notes/draft.md']);
   assert.equal(tabsA?.activeRelPath, 'notes/thesis.md');
   assert.equal(tabsA?.secondaryRelPath, 'papers/attention.pdf');
+
+  // Bumping aclVersion preserves dragged layout widths while acl.updated wipes persisted tab file paths
+  const scopeANextAcl = buildMobileProjectPinScopeKey({
+    hostId: 'host-alpha',
+    fenceKey: 'host-alpha:owner:2',
+    projectId: 'proj-research',
+  });
+  assert.equal(readProjectPadLayoutPrefs(scopeANextAcl).railWidth, 296);
+  clearMobileProjectPersistedTabsForHost('host-alpha');
+  assert.equal(readPersistedProjectTabs(scopeA), null);
+  assert.equal(readProjectPadLayoutPrefs(scopeANextAcl).railWidth, 296);
 
   // Auto-resume remembers last active project per host:principal, honors overview suppression, and evicts archived/deleted projects
   const hostScopeAlpha = buildMobileProjectHostPrincipalScope({ hostId: 'host-alpha', principalId: 'owner' });
@@ -315,6 +348,7 @@ test('scope-fenced Pad workbench store persists layout, open/closed tabs, and au
 
   markMobileProjectRemovedForAutoResume(hostScopeAlpha, 'proj-research');
   assert.equal(readLastActiveMobileProjectId(hostScopeAlpha), null);
+  assert.equal(isMobileProjectAutoResumeSuppressed(hostScopeAlpha), true);
 
   // Host unpair/revocation wipes pinned dirs, layout prefs, persisted tabs, and last-active project for host-alpha only
   writeLastActiveMobileProjectId(hostScopeAlpha, 'proj-2');

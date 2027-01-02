@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
@@ -31,21 +31,48 @@ export interface ProjectPaneResizerProps {
 
 /**
  * UI-thread 120Hz draggable split divider with a 28pt invisible touch band,
- * strict horizontal axis locking (`activeOffsetX` / `failOffsetY`), double-tap
- * reset to `defaultValue`, optional snap-to-collapse, and VoiceOver `adjustable` actions.
+ * strict horizontal axis locking (`activeOffsetX` / `failOffsetY`), zero-jank
+ * UI-thread preview guide line during drag (committing React layout + MMKV once on
+ * release), double-tap reset to `defaultValue`, optional snap-to-collapse, and
+ * VoiceOver `adjustable` actions.
  */
 export function ProjectPaneResizer(props: ProjectPaneResizerProps) {
   const { theme } = props;
   const c = theme.colors;
-  const [dragging, setDragging] = useState(false);
   const [hovered, setHovered] = useState(false);
+
   const activeSV = useSharedValue(0);
+  const previewDeltaSV = useSharedValue(0);
+  const baseValSV = useSharedValue(props.value);
+  const minSV = useSharedValue(Math.min(props.min, props.max));
+  const maxSV = useSharedValue(Math.max(props.min, props.max));
+  const isLeftSV = useSharedValue(props.side === 'left' ? 1 : 0);
+  const snapCollapseSV = useSharedValue(
+    props.side === 'left' && typeof props.snapCollapseThreshold === 'number' ? props.snapCollapseThreshold : -1,
+  );
+
+  useEffect(() => {
+    baseValSV.value = props.value;
+    minSV.value = Math.min(props.min, props.max);
+    maxSV.value = Math.max(props.min, props.max);
+    isLeftSV.value = props.side === 'left' ? 1 : 0;
+    snapCollapseSV.value =
+      props.side === 'left' && typeof props.snapCollapseThreshold === 'number' ? props.snapCollapseThreshold : -1;
+  }, [
+    baseValSV,
+    isLeftSV,
+    maxSV,
+    minSV,
+    props.max,
+    props.min,
+    props.side,
+    props.snapCollapseThreshold,
+    props.value,
+    snapCollapseSV,
+  ]);
 
   const latestRef = useRef(props);
   latestRef.current = props;
-  const startWidthRef = useRef(props.value);
-  const lastReportedRef = useRef(props.value);
-  const collapsedDuringDragRef = useRef(false);
 
   const clampValue = useCallback((raw: number) => {
     const p = latestRef.current;
@@ -54,65 +81,36 @@ export function ProjectPaneResizer(props: ProjectPaneResizerProps) {
     return Math.round(Math.max(lo, Math.min(hi, raw)));
   }, []);
 
-  const handleDragStart = useCallback(() => {
-    startWidthRef.current = latestRef.current.value;
-    lastReportedRef.current = latestRef.current.value;
-    collapsedDuringDragRef.current = false;
-    setDragging(true);
+  const notifyDragStart = useCallback(() => {
     void Haptics.selectionAsync().catch(() => {
       // Haptics unavailable on simulator or unsupported device.
     });
   }, []);
 
-  const handleDragMove = useCallback(
+  const commitDragEnd = useCallback(
     (dx: number) => {
-      if (collapsedDuringDragRef.current) return;
       const p = latestRef.current;
-      const rawNext = p.side === 'left' ? startWidthRef.current + dx : startWidthRef.current - dx;
+      const rawNext = p.side === 'left' ? p.value + dx : p.value - dx;
       if (
         p.side === 'left' &&
         typeof p.snapCollapseThreshold === 'number' &&
         rawNext < p.snapCollapseThreshold &&
         p.onSnapCollapse
       ) {
-        collapsedDuringDragRef.current = true;
         p.onSnapCollapse();
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
           // Ignore haptics errors.
         });
         return;
       }
-      const next = clampValue(rawNext);
-      if (next !== lastReportedRef.current) {
-        lastReportedRef.current = next;
-        p.onResize(next);
-      }
-    },
-    [clampValue],
-  );
-
-  const handleDragEnd = useCallback(
-    (dx: number) => {
-      setDragging(false);
-      if (collapsedDuringDragRef.current) {
-        collapsedDuringDragRef.current = false;
-        return;
-      }
-      const p = latestRef.current;
-      const rawNext = p.side === 'left' ? startWidthRef.current + dx : startWidthRef.current - dx;
       const finalWidth = clampValue(rawNext);
-      if (finalWidth !== lastReportedRef.current) {
+      if (finalWidth !== p.value) {
         p.onResize(finalWidth);
       }
       p.onResizeEnd?.(finalWidth);
     },
     [clampValue],
   );
-
-  const handleDragCancel = useCallback(() => {
-    setDragging(false);
-    collapsedDuringDragRef.current = false;
-  }, []);
 
   const handleDoubleTap = useCallback(() => {
     const p = latestRef.current;
@@ -135,21 +133,30 @@ export function ProjectPaneResizer(props: ProjectPaneResizerProps) {
       .onStart(() => {
         'worklet';
         activeSV.value = 1;
-        runOnJS(handleDragStart)();
+        previewDeltaSV.value = 0;
+        runOnJS(notifyDragStart)();
       })
       .onUpdate((e) => {
         'worklet';
-        runOnJS(handleDragMove)(e.translationX);
+        const base = baseValSV.value;
+        const raw = isLeftSV.value > 0 ? base + e.translationX : base - e.translationX;
+        if (snapCollapseSV.value > 0 && raw < snapCollapseSV.value) {
+          previewDeltaSV.value = snapCollapseSV.value - base;
+          return;
+        }
+        const clamped = Math.max(minSV.value, Math.min(maxSV.value, raw));
+        previewDeltaSV.value = isLeftSV.value > 0 ? clamped - base : base - clamped;
       })
       .onEnd((e) => {
         'worklet';
         activeSV.value = 0;
-        runOnJS(handleDragEnd)(e.translationX);
+        previewDeltaSV.value = 0;
+        runOnJS(commitDragEnd)(e.translationX);
       })
-      .onFinalize((_, success) => {
+      .onFinalize(() => {
         'worklet';
         activeSV.value = 0;
-        if (!success) runOnJS(handleDragCancel)();
+        previewDeltaSV.value = 0;
       });
 
     const doubleTap = Gesture.Tap()
@@ -161,14 +168,28 @@ export function ProjectPaneResizer(props: ProjectPaneResizerProps) {
       });
 
     return Gesture.Race(doubleTap, pan);
-  }, [activeSV, handleDoubleTap, handleDragCancel, handleDragEnd, handleDragMove, handleDragStart]);
+  }, [
+    activeSV,
+    baseValSV,
+    commitDragEnd,
+    handleDoubleTap,
+    isLeftSV,
+    maxSV,
+    minSV,
+    notifyDragStart,
+    previewDeltaSV,
+    snapCollapseSV,
+  ]);
+
+  const guideAnimStyle = useAnimatedStyle(() => ({
+    opacity: activeSV.value > 0 ? 1 : 0,
+    transform: [{ translateX: previewDeltaSV.value }],
+  }));
 
   const pillAnimStyle = useAnimatedStyle(() => ({
     opacity: activeSV.value > 0 ? 1 : 0,
-    transform: [{ scaleY: activeSV.value > 0 ? 1 : 0.8 }],
+    transform: [{ translateX: previewDeltaSV.value }, { scaleY: activeSV.value > 0 ? 1 : 0.8 }],
   }));
-
-  const showHighlight = dragging || hovered;
 
   return (
     <GestureDetector gesture={composedGesture}>
@@ -200,9 +221,19 @@ export function ProjectPaneResizer(props: ProjectPaneResizerProps) {
           style={[
             styles.hairline,
             {
-              backgroundColor: showHighlight ? c.accent : c.border,
-              width: showHighlight ? 2 : StyleSheet.hairlineWidth,
+              backgroundColor: hovered ? c.accent : c.border,
+              width: hovered ? 2 : StyleSheet.hairlineWidth,
             },
+          ]}
+        />
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.previewGuide,
+            {
+              backgroundColor: c.accent,
+            },
+            guideAnimStyle,
           ]}
         />
         <Animated.View
@@ -212,7 +243,7 @@ export function ProjectPaneResizer(props: ProjectPaneResizerProps) {
             {
               backgroundColor: c.accent,
             },
-            hovered && !dragging ? { opacity: 0.72 } : pillAnimStyle,
+            pillAnimStyle,
           ]}
         />
       </View>
@@ -227,14 +258,21 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 30,
+    zIndex: 25,
   },
   hairline: {
-    height: '100%',
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+  },
+  previewGuide: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 2,
   },
   handlePill: {
-    position: 'absolute',
-    width: 5,
+    width: 4,
     height: 36,
     borderRadius: 999,
   },

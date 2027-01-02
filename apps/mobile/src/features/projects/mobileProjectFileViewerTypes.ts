@@ -11,6 +11,7 @@ import type {
   MobileProjectFileReadResult,
   MobileProjectFrontmatterValue,
 } from './projectClient';
+import type { ProjectCacheSecurityFence } from './projectOfflineCache';
 import type {
   MobileProjectHtmlRenderResult,
   MobileProjectOcrPdfPagesResult,
@@ -29,9 +30,11 @@ export interface MobileProjectFileViewerProps {
   language: MobileLanguage;
   scopeKey?: string;
   hostId?: string;
+  cacheFence?: ProjectCacheSecurityFence | null;
   projectId?: string;
   projectName?: string;
   file: MobileProjectFileReadResult;
+  zenMode?: boolean;
   tabs?: readonly MobileProjectDocTab[];
   closedTabs?: readonly string[];
   secondaryRelPath?: string | null;

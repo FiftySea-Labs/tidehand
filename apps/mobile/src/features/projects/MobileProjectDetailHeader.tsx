@@ -22,6 +22,7 @@ export function MobileProjectDetailHeader(props: {
   detail: MobileProjectDetail | null;
   pendingConsentCount: number;
   useWideSplit: boolean;
+  viewportWidth?: number;
   padTopTab?: ProjectPadTopTab;
   padTopTabOptions?: Array<{ value: ProjectPadTopTab; label: string; dot?: boolean }>;
   padRailOpen?: boolean;
@@ -87,8 +88,10 @@ export function MobileProjectDetailHeader(props: {
     );
   }
   const compactJournalHeader = !useWideSplit && Boolean(props.showTodayJournal && props.onOpenTodayJournal);
+  const compactWideHeader = useWideSplit && (props.viewportWidth ?? 1024) < 840;
   const compactBtnStyle = compactJournalHeader ? { width: 31, height: 31, borderRadius: 16 } : undefined;
   const showSubFolder =
+    !compactWideHeader &&
     Boolean(detail?.folderLabel) &&
     detail!.folderLabel.toLowerCase().replace(/[-_\s]+/g, '') !==
       detail!.project.name.toLowerCase().replace(/[-_\s]+/g, '');
@@ -97,7 +100,7 @@ export function MobileProjectDetailHeader(props: {
     <View
       style={[
         styles.header,
-        compactJournalHeader ? { paddingHorizontal: 10, gap: 5 } : undefined,
+        compactJournalHeader || compactWideHeader ? { paddingHorizontal: 10, gap: 5 } : undefined,
         { borderBottomColor: theme.colors.border },
       ]}
     >
@@ -164,7 +167,7 @@ export function MobileProjectDetailHeader(props: {
       </Pressable>
 
       {useWideSplit && props.padTopTab && props.padTopTabOptions && props.onChangePadTopTab ? (
-        <View style={{ minWidth: 220, maxWidth: 280 }}>
+        <View style={compactWideHeader ? { minWidth: 168, maxWidth: 214 } : { minWidth: 220, maxWidth: 280 }}>
           <MobileSlidingSegmentedControl
             theme={theme}
             options={props.padTopTabOptions}

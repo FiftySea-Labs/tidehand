@@ -38,6 +38,7 @@ export function MobileProjectChecklistPane(props: {
   const [items, setItems] = useState<MobileProjectTaskItem[]>([]);
   const [counts, setCounts] = useState({ totalOpen: 0, totalDone: 0 });
   const [fetchedTags, setFetchedTags] = useState<Array<{ tag: string; count: number }>>([]);
+  const [collapsedTagPrefixes, setCollapsedTagPrefixes] = useState<Set<string>>(() => new Set());
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -46,6 +47,7 @@ export function MobileProjectChecklistPane(props: {
     setItems([]);
     setCounts({ totalOpen: 0, totalDone: 0 });
     setFetchedTags([]);
+    setCollapsedTagPrefixes(new Set());
   }, [props.scopeKey]);
 
   const loadTasks = useCallback(async () => {
@@ -92,9 +94,39 @@ export function MobileProjectChecklistPane(props: {
 
   const filteredTags = useMemo(() => {
     const cleanQ = q.replace(/^#/, '');
-    if (!cleanQ) return effectiveTags;
-    return effectiveTags.filter((item) => item.tag.toLowerCase().includes(cleanQ));
+    const matched = cleanQ
+      ? effectiveTags.filter((item) => item.tag.toLowerCase().includes(cleanQ))
+      : [...effectiveTags];
+    // Build complete parent-child hierarchy sorted lexicographically so nested sub-tags always group under their parent.
+    const countsByTag = new Map<string, number>();
+    for (const item of matched) {
+      countsByTag.set(item.tag, item.count);
+      const parts = item.tag.split('/');
+      for (let i = 1; i < parts.length; i += 1) {
+        const prefix = parts.slice(0, i).join('/');
+        if (!countsByTag.has(prefix)) {
+          countsByTag.set(prefix, 0);
+        }
+      }
+    }
+    const allTags = [...countsByTag.keys()].sort((a, b) => a.localeCompare(b));
+    return allTags.map((tag) => ({
+      tag,
+      count: countsByTag.get(tag) ?? 0,
+      depth: Math.max(0, tag.split('/').length - 1),
+      hasChildren: allTags.some((other) => other.startsWith(`${tag}/`)),
+    }));
   }, [effectiveTags, q]);
+
+  const visibleTags = useMemo(() => {
+    if (q.length > 0 || collapsedTagPrefixes.size === 0) return filteredTags;
+    return filteredTags.filter((entry) => {
+      for (const collapsed of collapsedTagPrefixes) {
+        if (entry.tag.startsWith(`${collapsed}/`)) return false;
+      }
+      return true;
+    });
+  }, [collapsedTagPrefixes, filteredTags, q.length]);
 
   const handleToggleItem = async (item: MobileProjectTaskItem) => {
     if (!projectId || !canEdit || !isOnline || togglingKey) return;
@@ -186,28 +218,41 @@ export function MobileProjectChecklistPane(props: {
         {loading && items.length === 0 ? (
           <ActivityIndicator style={{ marginTop: 22 }} color={c.muted} />
         ) : subTab === 'tags' ? (
-          filteredTags.length === 0 ? (
+          visibleTags.length === 0 ? (
             <Text style={[styles.emptyText, { color: c.muted }]}>{t('mobile.projects.checklistEmptyTags')}</Text>
           ) : (
-            filteredTags.map((entry) => {
-              const depth = Math.max(0, entry.tag.split('/').length - 1);
+            visibleTags.map((entry) => {
+              const isCollapsed = collapsedTagPrefixes.has(entry.tag);
               return (
-                <Pressable
-                  key={entry.tag}
-                  onPress={() => props.onSelectTagSearch(entry.tag)}
-                  style={({ pressed }) => [
-                    styles.tagRow,
-                    { paddingLeft: 10 + depth * 12, backgroundColor: pressed ? c.quiet : 'transparent' },
-                  ]}
-                >
-                  <View style={styles.tagLeft}>
+                <View key={entry.tag} style={[styles.tagRow, { paddingLeft: 10 + entry.depth * 12 }]}>
+                  {entry.hasChildren ? (
+                    <Pressable
+                      hitSlop={6}
+                      onPress={() =>
+                        setCollapsedTagPrefixes((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(entry.tag)) next.delete(entry.tag);
+                          else next.add(entry.tag);
+                          return next;
+                        })
+                      }
+                    >
+                      <Reicon
+                        name={isCollapsed ? 'chevronRight' : 'chevronDown'}
+                        color={c.muted}
+                        size={12}
+                        boxSize={15}
+                      />
+                    </Pressable>
+                  ) : null}
+                  <Pressable onPress={() => props.onSelectTagSearch(entry.tag)} style={styles.tagLeft}>
                     <Reicon name="tag" color={c.textSecondary} size={13} boxSize={16} />
                     <Text style={[styles.tagLabel, { color: c.text }]} numberOfLines={1}>
                       #{entry.tag}
                     </Text>
-                  </View>
-                  <Text style={[styles.tagCount, { color: c.muted }]}>{entry.count}</Text>
-                </Pressable>
+                  </Pressable>
+                  {entry.count > 0 ? <Text style={[styles.tagCount, { color: c.muted }]}>{entry.count}</Text> : null}
+                </View>
               );
             })
           )

@@ -1,5 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
 import { HighlightedCodeText } from '../../components/rich-content/HighlightedCodeText';
@@ -60,7 +60,7 @@ export function MobileProjectCsvView(props: {
   language: MobileLanguage;
   file: MobileProjectFileReadResult;
   editable?: boolean;
-  onSaveCsvContent?: (nextCsvText: string) => void;
+  onSaveCsvContent?: (nextCsvText: string) => Promise<boolean>;
 }) {
   const { theme, language, file } = props;
   const c = theme.colors;
@@ -70,41 +70,98 @@ export function MobileProjectCsvView(props: {
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
   const [undoSnapshot, setUndoSnapshot] = useState<{ headers: string[]; rows: string[][] } | null>(null);
+  const pendingLocalCommitsRef = useRef(0);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Clear undo snapshot only when switching to a different CSV file (never when our own save updates sha256).
+  useEffect(() => {
+    setUndoSnapshot(null);
+    pendingLocalCommitsRef.current = 0;
+  }, [file.relPath]);
+
+  // Auto-expire row-delete Undo button after 8 seconds so stale snapshots don't linger indefinitely.
+  useEffect(() => {
+    if (!undoSnapshot) return;
+    const timer = setTimeout(() => {
+      setUndoSnapshot(null);
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [undoSnapshot]);
+
+  useEffect(() => {
+    if (pendingLocalCommitsRef.current > 0) {
+      pendingLocalCommitsRef.current -= 1;
+      return;
+    }
     setHeaders([...(file.csvPreview?.headers ?? [])]);
     setRawRows((file.csvPreview?.rows ?? []).map((r) => [...r]));
-    setUndoSnapshot(null);
-  }, [file.relPath, file.sha256]);
+  }, [file.csvPreview?.headers, file.csvPreview?.rows, file.relPath, file.sha256]);
 
   const canStructureEdit = Boolean(props.editable && !file.csvPreview?.truncated && props.onSaveCsvContent);
 
-  const commitTable = (nextHeaders: string[], nextRows: string[][]) => {
+  const commitTable = (
+    nextHeaders: string[],
+    nextRows: string[][],
+    prevSnapshot: { headers: string[]; rows: string[][] },
+    options?: { clearUndoOnFail?: boolean },
+  ) => {
     setHeaders(nextHeaders);
     setRawRows(nextRows);
-    props.onSaveCsvContent?.(serializeCsvCells(nextHeaders, nextRows));
+    const saveFn = props.onSaveCsvContent;
+    if (!saveFn) return;
+    pendingLocalCommitsRef.current += 1;
+    void Promise.resolve(saveFn(serializeCsvCells(nextHeaders, nextRows)))
+      .then((ok) => {
+        if (ok === false) {
+          pendingLocalCommitsRef.current = Math.max(0, pendingLocalCommitsRef.current - 1);
+          if (mountedRef.current) {
+            setHeaders(prevSnapshot.headers);
+            setRawRows(prevSnapshot.rows);
+            if (options?.clearUndoOnFail) setUndoSnapshot(null);
+          }
+        }
+      })
+      .catch(() => {
+        pendingLocalCommitsRef.current = Math.max(0, pendingLocalCommitsRef.current - 1);
+        if (mountedRef.current) {
+          setHeaders(prevSnapshot.headers);
+          setRawRows(prevSnapshot.rows);
+          if (options?.clearUndoOnFail) setUndoSnapshot(null);
+        }
+      });
   };
 
   const handleAddRow = () => {
     if (!canStructureEdit) return;
+    const prev = { headers: [...headers], rows: rawRows.map((r) => [...r]) };
     const blank = headers.map(() => '');
-    commitTable(headers, [...rawRows, blank]);
+    commitTable(headers, [...rawRows, blank], prev);
   };
 
   const handleAddColumn = () => {
     if (!canStructureEdit) return;
+    const prev = { headers: [...headers], rows: rawRows.map((r) => [...r]) };
     const nextColName = `Col ${headers.length + 1}`;
     commitTable(
       [...headers, nextColName],
       rawRows.map((r) => [...r, '']),
+      prev,
     );
   };
 
   const handleDeleteRow = (rowIndex: number) => {
     if (!canStructureEdit) return;
-    setUndoSnapshot({ headers: [...headers], rows: rawRows.map((r) => [...r]) });
+    const prev = { headers: [...headers], rows: rawRows.map((r) => [...r]) };
+    setUndoSnapshot(prev);
     const nextRows = rawRows.filter((_, idx) => idx !== rowIndex);
-    commitTable(headers, nextRows);
+    commitTable(headers, nextRows, prev, { clearUndoOnFail: true });
     mobileToast.info(tMobile(language, 'mobile.projects.csvRowDeletedUndo'));
   };
 
@@ -187,8 +244,9 @@ export function MobileProjectCsvView(props: {
               <Pressable
                 onPress={() => {
                   const snap = undoSnapshot;
+                  const current = { headers: [...headers], rows: rawRows.map((r) => [...r]) };
                   setUndoSnapshot(null);
-                  commitTable(snap.headers, snap.rows);
+                  commitTable(snap.headers, snap.rows, current);
                 }}
                 style={[styles.ghostBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
               >

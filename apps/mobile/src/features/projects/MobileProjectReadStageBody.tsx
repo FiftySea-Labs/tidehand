@@ -59,7 +59,7 @@ export function MobileProjectReadStageBody(props: {
   dailyNavNode?: ReactNode;
   frontmatterNode: ReactNode;
   backlinksFooterNode: ReactNode;
-  onSaveCsvContent?: (nextCsvText: string) => void;
+  onSaveCsvContent?: (nextCsvText: string) => Promise<boolean>;
   onSelectConversation: (conv: MobileProjectConversationSummary) => void;
   onRenderHtml?: (relPath: string, draftHtml?: string) => Promise<MobileProjectHtmlRenderResult>;
   onBundledHtmlChange: (bundled: string | null) => void;

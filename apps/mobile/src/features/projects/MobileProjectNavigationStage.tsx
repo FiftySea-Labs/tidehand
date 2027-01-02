@@ -193,15 +193,16 @@ export function MobileProjectWorkspaceBody(props: {
     computeMaxSplitChatWidth(props.viewportWidth, props.effectiveRailWidth),
   );
 
-  const showInlineChat = props.useWideSplit
-    ? props.displayedChatMode === 'full' || props.displayedChatMode === 'split'
-    : props.phoneTab === 'chat';
+  const allowSplitChat =
+    props.useWideSplit && props.canChatInProject && props.hasActiveStageTarget && props.displayedChatMode === 'split';
+
+  const showInlineChat = props.useWideSplit ? !props.hasActiveStageTarget || allowSplitChat : props.phoneTab === 'chat';
 
   return (
     <ProjectAdaptiveStage
       wide={props.useWideSplit}
-      split={props.useWideSplit && props.hasActiveStageTarget && props.displayedChatMode === 'split'}
-      chatWidth={props.effectiveSplitChatWidth}
+      split={allowSplitChat}
+      chatWidth={allowSplitChat ? props.effectiveSplitChatWidth : 0}
       border={theme.colors.border}
       navigation={navigationNode}
       railResizer={
@@ -227,7 +228,7 @@ export function MobileProjectWorkspaceBody(props: {
           : null
       }
       chatResizer={
-        props.useWideSplit && props.hasActiveStageTarget && props.displayedChatMode === 'split' ? (
+        allowSplitChat ? (
           <ProjectPaneResizer
             theme={theme}
             value={props.effectiveSplitChatWidth}

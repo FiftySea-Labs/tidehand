@@ -231,8 +231,12 @@ export default function ProjectsTab() {
       return;
     }
     const rememberedId = readLastActiveMobileProjectId(hostPrincipalScope);
-    const targetId =
-      rememberedId && activeItems.some((item) => item.id === rememberedId) ? rememberedId : activeItems[0]!.id;
+    if (rememberedId !== null && !activeItems.some((item) => item.id === rememberedId)) {
+      // Remembered project was archived, deleted, or had access revoked: fall back safely to the overview grid.
+      autoResumedCycleRef.current = true;
+      return;
+    }
+    const targetId = rememberedId ?? activeItems[0]!.id;
     autoResumedCycleRef.current = true;
     router.replace(`/projects/${encodeURIComponent(targetId)}` as Href);
   }, [activeItems, createOpen, createParam, hostPrincipalScope, isFocused, router, shell.geometry.showRail, viewState]);

@@ -512,6 +512,7 @@ function ProjectVisit(props: { scopeKey: string }) {
     isProjectUnarchived: Boolean(detail ? !detail.project.archived : rosterSummary ? !rosterSummary.archived : false),
     isFocused,
     viewportWidth: adaptive.width,
+    canChatInProject,
     hasActiveStageTarget,
     hasSecondaryDoc: Boolean(treeSync.tabsCtrl.secondaryRelPath),
     enrichedConvs: convActions.enrichedConvs,
@@ -980,7 +981,10 @@ function ProjectVisit(props: { scopeKey: string }) {
       )}
       theme={theme}
       language={language}
-      onBack={safeBack}
+      onBack={() => {
+        if (useWideSplit) suppressMobileProjectAutoResume(hostPrincipalScope);
+        safeBack();
+      }}
     >
       <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
         <MobileProjectWorkbenchLayoutView
@@ -1178,6 +1182,7 @@ function ProjectVisit(props: { scopeKey: string }) {
           onRefreshMetadata={refreshMetadata}
           onRefreshDir={treeSync.refreshDirAndTree}
           onNavigateBack={() => {
+            if (useWideSplit) suppressMobileProjectAutoResume(hostPrincipalScope);
             markBypassWidePreventRemove();
             safeBack();
           }}

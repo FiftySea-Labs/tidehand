@@ -85,7 +85,7 @@ export function MobileProjectPrimaryStageContent(props: {
   onConfirmSelectRelatedFromPdf: (conv: MobileProjectConversationSummary) => void;
   onSelectConversation: (conv: MobileProjectConversationSummary) => void;
   onEditorBodyChange: (nextBody: string) => void;
-  onSaveCsvContent: (nextCsvText: string) => void;
+  onSaveCsvContent: (nextCsvText: string) => Promise<boolean>;
   onPickInsertImage?: (source: 'camera' | 'photos') => Promise<string | null>;
   onSearchWikiTargets?: (query: string) => Promise<Array<{ relPath: string; title: string }>>;
   onRequestAiInlineEdit: (sel: MobileEditorSelectionSnapshot | null) => void;

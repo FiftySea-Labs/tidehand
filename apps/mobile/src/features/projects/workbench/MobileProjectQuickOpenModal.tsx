@@ -1,3 +1,4 @@
+import { normalizeProjectFolderRelDir } from '@tidehand/composer-kit';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -37,7 +38,9 @@ export function MobileProjectQuickOpenModal(props: {
 
   const [query, setQuery] = useState(props.initialQuery ?? '');
   const [mode, setMode] = useState<ProjectQuickOpenMode>(props.initialMode ?? 'all');
-  const [folderScope, setFolderScope] = useState<string>(props.activeFolderScope ?? '');
+  const [folderScope, setFolderScope] = useState<string>(() =>
+    normalizeProjectFolderRelDir(props.activeFolderScope ?? ''),
+  );
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
   const [fileHits, setFileHits] = useState<MobileProjectSearchFileHit[]>([]);
@@ -47,7 +50,7 @@ export function MobileProjectQuickOpenModal(props: {
     if (!visible) return;
     setQuery(props.initialQuery ?? '');
     setMode(props.initialMode ?? 'all');
-    setFolderScope(props.activeFolderScope ?? '');
+    setFolderScope(normalizeProjectFolderRelDir(props.activeFolderScope ?? ''));
   }, [props.activeFolderScope, props.initialMode, props.initialQuery, visible]);
 
   useEffect(() => {
@@ -67,17 +70,22 @@ export function MobileProjectQuickOpenModal(props: {
     let cancelled = false;
     setLoading(true);
     const timer = setTimeout(() => {
-      const effectiveQuery = folderScope ? `in:${folderScope} ${trimmed}` : trimmed;
+      const cleanScope = normalizeProjectFolderRelDir(folderScope);
+      const effectiveQuery = cleanScope ? `in:${cleanScope} ${trimmed}` : trimmed;
+      const plainFileNeedle = trimmed
+        .replace(/\b(?:tag|in):\S+/gi, '')
+        .trim()
+        .toLowerCase();
       void searchProject({ projectId, query: effectiveQuery, limit: 30 })
         .then((res) => {
           if (cancelled) return;
           const files = res.files ?? [];
           setFileHits(
-            mode === 'files'
+            mode === 'files' && plainFileNeedle.length > 0
               ? files.filter(
                   (f) =>
-                    f.title.toLowerCase().includes(trimmed.toLowerCase()) ||
-                    f.relPath.toLowerCase().includes(trimmed.toLowerCase()),
+                    f.title.toLowerCase().includes(plainFileNeedle) ||
+                    f.relPath.toLowerCase().includes(plainFileNeedle),
                 )
               : files,
           );
@@ -112,9 +120,9 @@ export function MobileProjectQuickOpenModal(props: {
 
   const cleanCreateTitle = query
     .trim()
-    .replace(/^tag:\S+\s*/i, '')
-    .replace(/^in:\S+\s*/i, '')
-    .replace(/[/\\:*?"<>|]+/g, '-')
+    .replace(/\b(?:tag|in):\S+/gi, '')
+    .replace(/[/\\:*?"<>|\0]+/g, '-')
+    .replace(/^\.+|\.+$/g, '')
     .trim();
 
   const handleCreateFromQuery = async () => {
@@ -122,7 +130,7 @@ export function MobileProjectQuickOpenModal(props: {
     setCreating(true);
     try {
       const fileName = /\.(md|markdown)$/i.test(cleanCreateTitle) ? cleanCreateTitle : `${cleanCreateTitle}.md`;
-      await props.onCreateNote(fileName, folderScope);
+      await props.onCreateNote(fileName, normalizeProjectFolderRelDir(folderScope));
       props.onClose();
     } catch (err) {
       mobileToast.error(err instanceof Error ? err.message : String(err));

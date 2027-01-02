@@ -287,6 +287,7 @@ export function MobileProjectPrimaryStageDispatcher(props: {
       theme={props.theme}
       language={props.language}
       {...treeSync.viewerNavProps}
+      zenMode={padWorkbench.zenMode}
       canDualDocSplit={padWorkbench.geometry.canDualDocSplit}
       dualDocRatio={padWorkbench.layoutPrefs.dualDocRatio}
       pdfNotesWidth={padWorkbench.layoutPrefs.pdfNotesWidth}

@@ -749,18 +749,32 @@ export function MobileProjectFileViewer(props: MobileProjectFileViewerProps) {
   const activeMarkdownBody = editing ? splitDraft.body : rawDisplayProse;
 
   const handleSaveCsvStructure = useCallback(
-    (nextCsvText: string) => {
-      if (!editable) return;
+    async (nextCsvText: string): Promise<boolean> => {
+      if (!editable) return false;
+      const prevContent = draftRef.current;
       draftRef.current = nextCsvText;
       setDraft(nextCsvText);
-      void props.onSaveContent(nextCsvText, base.current.sha256).then((res) => {
+      try {
+        const res = await props.onSaveContent(nextCsvText, base.current.sha256);
         const ok = typeof res === 'object' ? res.ok : Boolean(res);
         if (ok && mountedRef.current) {
           const savedSha = typeof res === 'object' && res.ok ? res.sha256 : (file.sha256 ?? base.current.sha256);
           base.current = { content: nextCsvText, sha256: savedSha };
           setConfirmedDiskContent(nextCsvText);
+          return true;
         }
-      });
+        if (mountedRef.current) {
+          draftRef.current = prevContent;
+          setDraft(prevContent);
+        }
+        return false;
+      } catch {
+        if (mountedRef.current) {
+          draftRef.current = prevContent;
+          setDraft(prevContent);
+        }
+        return false;
+      }
     },
     [editable, file.sha256, props],
   );
@@ -777,6 +791,7 @@ export function MobileProjectFileViewer(props: MobileProjectFileViewerProps) {
         supportsV10={Boolean(props.supportsV10)}
         isOnline={isOnline}
         canEdit={editable}
+        fsRevision={props.fsRevision}
         width={props.contextRailWidth ?? 224}
         asSheet={Boolean(props.showContextAsSheet)}
         visible
@@ -898,7 +913,12 @@ export function MobileProjectFileViewer(props: MobileProjectFileViewerProps) {
 
   return (
     <View style={[styles.viewerRoot, { backgroundColor: c.background }]}>
-      {props.isWide && props.tabs && props.tabs.length > 0 && props.onSelectTab && props.onCloseTab ? (
+      {props.isWide &&
+      !props.zenMode &&
+      props.tabs &&
+      props.tabs.length > 0 &&
+      props.onSelectTab &&
+      props.onCloseTab ? (
         <MobileProjectTabsBar
           theme={theme}
           language={language}
@@ -924,59 +944,62 @@ export function MobileProjectFileViewer(props: MobileProjectFileViewerProps) {
         />
       ) : null}
 
-      <MobileProjectBreadcrumbHeader
-        theme={theme}
-        language={language}
-        scopeKey={effectiveScopeKey}
-        isWide={Boolean(props.isWide)}
-        relPath={file.relPath}
-        fileName={file.name}
-        isMarkdown={isMarkdown}
-        isHtml={isHtml}
-        isCsv={isCsv}
-        isPdf={isPdf}
-        pdfMode={pdfHeaderMode}
-        onChangePdfMode={setPdfHeaderMode}
-        editable={editable}
-        aiReadOnly={file.capability.aiReadOnly}
-        offlineCached={props.offlineCached}
-        dirty={dirty}
-        saving={props.saving}
-        docMode={docMode}
-        autoSaveState={autoSaveVisualState}
-        isSpeaking={isReadingThisDoc}
-        canQuoteDoc={Boolean(props.onQuoteCurrentDocInChat && isOnline)}
-        padShowSplitChat={props.padShowSplitChat}
-        padChatFloating={props.padChatFloating}
-        contextRailOpen={props.contextRailOpen}
-        onToggleContextRail={props.onToggleContextRail}
-        hasRelatedDot={props.relatedConversations.length > 0}
-        canManageEntry={Boolean(props.canEdit && isOnline && (props.isOwner || !file.capability.aiReadOnly))}
-        onBackToFiles={() => props.onBack()}
-        onStopSpeaking={stopMobileSpeechTts}
-        onChangeDocMode={handleChangeDocMode}
-        onManualSave={() => {
-          if (conflictPaused && props.onOpenDraftConflict) {
-            props.onOpenDraftConflict(draftRef.current);
-            return;
-          }
-          void saveDraftInPlace(false);
-        }}
-        onQuoteDocInChat={props.onQuoteCurrentDocInChat}
-        onToggleSplitChat={props.onToggleSplit}
-        onOpenMore={() => setMoreSheetOpen(true)}
-        onListDir={props.onListDir}
-        onOpenSiblingFile={(rel) => (props.onOpenSiblingFile ?? props.onOpenLinkedFile)?.(rel)}
-        onOpenFolderView={props.onOpenFolderView}
-        onRevealInTree={props.onRevealInTree}
-        onCreateInDir={props.onCreateInDir}
-        onRenameCurrentFile={props.onRenameCurrentFile}
-      />
+      <View style={props.isWide && props.zenMode ? { paddingRight: 88 } : undefined}>
+        <MobileProjectBreadcrumbHeader
+          theme={theme}
+          language={language}
+          scopeKey={effectiveScopeKey}
+          isWide={Boolean(props.isWide)}
+          relPath={file.relPath}
+          fileName={file.name}
+          isMarkdown={isMarkdown}
+          isHtml={isHtml}
+          isCsv={isCsv}
+          isPdf={isPdf}
+          pdfMode={pdfHeaderMode}
+          onChangePdfMode={setPdfHeaderMode}
+          editable={editable}
+          aiReadOnly={file.capability.aiReadOnly}
+          offlineCached={props.offlineCached}
+          dirty={dirty}
+          saving={props.saving}
+          docMode={docMode}
+          autoSaveState={autoSaveVisualState}
+          isSpeaking={isReadingThisDoc}
+          canQuoteDoc={Boolean(props.onQuoteCurrentDocInChat && isOnline)}
+          padShowSplitChat={props.padShowSplitChat}
+          padChatFloating={props.padChatFloating}
+          contextRailOpen={props.contextRailOpen}
+          onToggleContextRail={props.onToggleContextRail}
+          hasRelatedDot={props.relatedConversations.length > 0}
+          canManageEntry={Boolean(props.canEdit && isOnline && (props.isOwner || !file.capability.aiReadOnly))}
+          onBackToFiles={() => props.onBack()}
+          onStopSpeaking={stopMobileSpeechTts}
+          onChangeDocMode={handleChangeDocMode}
+          onManualSave={() => {
+            if (conflictPaused && props.onOpenDraftConflict) {
+              props.onOpenDraftConflict(draftRef.current);
+              return;
+            }
+            void saveDraftInPlace(false);
+          }}
+          onQuoteDocInChat={props.onQuoteCurrentDocInChat}
+          onToggleSplitChat={props.onToggleSplit}
+          onOpenMore={() => setMoreSheetOpen(true)}
+          onListDir={props.onListDir}
+          onOpenSiblingFile={(rel) => (props.onOpenSiblingFile ?? props.onOpenLinkedFile)?.(rel)}
+          onOpenFolderView={props.onOpenFolderView}
+          onRevealInTree={props.onRevealInTree}
+          onCreateInDir={props.onCreateInDir}
+          onRenameCurrentFile={props.onRenameCurrentFile}
+        />
+      </View>
 
       <MobileProjectDocStageSplitBody
         theme={theme}
         language={language}
         projectId={props.projectId}
+        cacheFence={props.cacheFence}
         secondaryRelPath={props.secondaryRelPath}
         canDualDocSplit={props.canDualDocSplit}
         dualDocRatio={props.dualDocRatio}
@@ -994,6 +1017,7 @@ export function MobileProjectFileViewer(props: MobileProjectFileViewerProps) {
         onCloseSecondary={props.onCloseSecondary}
         onOpenWikiLink={props.onOpenWikiLink}
         onOpenPdfCitation={props.onOpenPdfCitation}
+        onDownloadProjectPdf={props.onDownloadProjectPdf}
       />
 
       <MobileProjectViewerOverlays

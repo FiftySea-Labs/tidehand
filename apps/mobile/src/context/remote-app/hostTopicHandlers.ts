@@ -1,4 +1,5 @@
 import { useSessionsPrefsStore } from '../../features/sessions/sessionsPrefsStore';
+import { clearMobileProjectPersistedTabsForHost } from '../../features/projects/layout/projectPadLayoutStore';
 import type React from 'react';
 import {
   parseRemoteHostRestartingEvent,
@@ -200,6 +201,7 @@ export function handleHostStatusTopicEvent(
   if (ev.topic === 'host:status' && ev.type === 'acl.updated') {
     ctx.hostAccessRevisions?.bumpHost(ctx.hostId);
     ctx.modelCatalogCache?.invalidateHost(ctx.hostId);
+    clearMobileProjectPersistedTabsForHost(ctx.hostId);
     void ctx.projectOfflineCache?.wipeHost(ctx.hostId).catch(() => {});
     const nextAcl = (ev.payload as { effectiveAcl?: EffectiveAclView }).effectiveAcl;
     if (nextAcl && typeof nextAcl === 'object') {

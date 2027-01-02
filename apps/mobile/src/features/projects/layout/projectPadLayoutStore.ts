@@ -33,6 +33,8 @@ export interface PersistedProjectTabsSnapshot {
 }
 
 let resolvedBacking: Pick<MobileKeyValueStorage, 'getItemSync' | 'setItem'> | null | undefined;
+let resolvedEncryptedTabsBacking: Pick<MobileKeyValueStorage, 'getItemSync' | 'setItem'> | null | undefined;
+
 function getBacking(): Pick<MobileKeyValueStorage, 'getItemSync' | 'setItem'> | null {
   if (resolvedBacking !== undefined) return resolvedBacking;
   try {
@@ -46,6 +48,51 @@ function getBacking(): Pick<MobileKeyValueStorage, 'getItemSync' | 'setItem'> | 
     resolvedBacking = null;
   }
   return resolvedBacking;
+}
+
+function getEncryptedTabsBacking(): Pick<MobileKeyValueStorage, 'getItemSync' | 'setItem'> | null {
+  if (resolvedEncryptedTabsBacking !== undefined) return resolvedEncryptedTabsBacking;
+  try {
+    const mod = require('../../../transport/persistentStorage') as {
+      getSharedMobileEncryptedMetaStorage?: (secrets: unknown) => MobileKeyValueStorage;
+      createMobileSecretStorage?: () => unknown;
+    };
+    if (mod.getSharedMobileEncryptedMetaStorage && mod.createMobileSecretStorage) {
+      resolvedEncryptedTabsBacking = mod.getSharedMobileEncryptedMetaStorage(mod.createMobileSecretStorage());
+    } else {
+      resolvedEncryptedTabsBacking = getBacking();
+    }
+  } catch {
+    // Fall back to in-memory mirror when native SecureStore is unavailable (e.g. Node unit tests).
+    resolvedEncryptedTabsBacking = null;
+  }
+  return resolvedEncryptedTabsBacking;
+}
+
+/**
+ * Strips the volatile `:aclVersion` segment (`host:principal:aclVersion::projectId` -> `host:principal::projectId`)
+ * for pure UI layout preferences so unrelated ACL updates never reset the user's dragged pane widths,
+ * while keeping document tab paths strictly fenced to the exact `aclVersion`.
+ */
+export function normalizeProjectPadLayoutScopeKey(scopeKey: string): string {
+  if (!scopeKey) return '';
+  const match = /^(.+?):([^:]+):\d+::(.+)$/.exec(scopeKey);
+  return match ? `${match[1]}:${match[2]}::${match[3]}` : scopeKey;
+}
+
+/**
+ * Segment-based relative path validator: blocks `..` / `.` traversal segments, backslashes, and NUL bytes,
+ * while preserving legitimate filenames containing double dots (such as `2026..2027-roadmap.md`).
+ */
+export function isSafeProjectRelPath(raw: string): string | null {
+  if (!raw || raw.includes('\\') || raw.includes('\0')) return null;
+  const trimmed = raw.trim().replace(/^\/+|\/+$/g, '');
+  if (!trimmed) return null;
+  const rawSegments = trimmed.split('/');
+  if (rawSegments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+  const clean = normalizeProjectFolderRelDir(trimmed);
+  if (!clean || clean === '.' || clean.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return null;
+  return clean;
 }
 
 let hydrated = false;
@@ -120,8 +167,8 @@ function sanitizeRelPathList(raw: unknown, limit: number): string[] {
   const seen = new Set<string>();
   for (const item of raw) {
     if (typeof item !== 'string') continue;
-    const clean = normalizeProjectFolderRelDir(item);
-    if (!clean || clean === '.' || clean.includes('..') || seen.has(clean)) continue;
+    const clean = isSafeProjectRelPath(item);
+    if (!clean || seen.has(clean)) continue;
     seen.add(clean);
     out.push(clean);
     if (out.length >= limit) break;
@@ -134,12 +181,10 @@ function sanitizeTabsSnapshot(raw: unknown): PersistedProjectTabsSnapshot | null
   const obj = raw as Record<string, unknown>;
   const tabs = sanitizeRelPathList(obj.tabs, MAX_PERSISTED_OPEN_TABS);
   const closedTabs = sanitizeRelPathList(obj.closedTabs, MAX_PERSISTED_CLOSED_TABS).filter((p) => !tabs.includes(p));
-  const rawActive = typeof obj.activeRelPath === 'string' ? normalizeProjectFolderRelDir(obj.activeRelPath) : '';
-  const rawSecondary =
-    typeof obj.secondaryRelPath === 'string' ? normalizeProjectFolderRelDir(obj.secondaryRelPath) : '';
+  const rawActive = typeof obj.activeRelPath === 'string' ? isSafeProjectRelPath(obj.activeRelPath) : null;
+  const rawSecondary = typeof obj.secondaryRelPath === 'string' ? isSafeProjectRelPath(obj.secondaryRelPath) : null;
   const activeRelPath = rawActive && tabs.includes(rawActive) ? rawActive : undefined;
-  const secondaryRelPath =
-    rawSecondary && rawSecondary !== activeRelPath && !rawSecondary.includes('..') ? rawSecondary : undefined;
+  const secondaryRelPath = rawSecondary && rawSecondary !== activeRelPath ? rawSecondary : undefined;
   if (tabs.length === 0 && closedTabs.length === 0) return null;
   return { tabs, closedTabs, activeRelPath, secondaryRelPath };
 }
@@ -148,46 +193,50 @@ function ensureHydrated() {
   if (hydrated) return;
   hydrated = true;
   const backing = getBacking();
-  if (!backing) return;
-  try {
-    const rawLayout = backing.getItemSync(PAD_LAYOUT_PREFS_KEY);
-    if (rawLayout) {
-      const parsed = JSON.parse(rawLayout) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object') {
-        for (const [k, v] of Object.entries(parsed)) {
-          layoutByScope.set(k, sanitizeLayoutPrefs(v));
+  if (backing) {
+    try {
+      const rawLayout = backing.getItemSync(PAD_LAYOUT_PREFS_KEY);
+      if (rawLayout) {
+        const parsed = JSON.parse(rawLayout) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            layoutByScope.set(normalizeProjectPadLayoutScopeKey(k), sanitizeLayoutPrefs(v));
+          }
         }
       }
+    } catch {
+      // Ignore malformed layout snapshot.
     }
-  } catch {
-    // Ignore malformed layout snapshot.
+    try {
+      const rawLast = backing.getItemSync(PAD_LAST_ACTIVE_PROJECT_KEY);
+      if (rawLast) {
+        const parsed = JSON.parse(rawLast) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === 'string' && v.trim()) lastActiveByHostScope.set(k, v.trim());
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed last-active snapshot.
+    }
   }
-  try {
-    const rawTabs = backing.getItemSync(PAD_TABS_STATE_KEY);
-    if (rawTabs) {
-      const parsed = JSON.parse(rawTabs) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object') {
-        for (const [k, v] of Object.entries(parsed)) {
-          const clean = sanitizeTabsSnapshot(v);
-          if (clean) tabsByScope.set(k, clean);
+  const tabsBacking = getEncryptedTabsBacking();
+  if (tabsBacking) {
+    try {
+      const rawTabs = tabsBacking.getItemSync(PAD_TABS_STATE_KEY);
+      if (rawTabs) {
+        const parsed = JSON.parse(rawTabs) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed)) {
+            const clean = sanitizeTabsSnapshot(v);
+            if (clean) tabsByScope.set(k, clean);
+          }
         }
       }
+    } catch {
+      // Ignore malformed tabs snapshot.
     }
-  } catch {
-    // Ignore malformed tabs snapshot.
-  }
-  try {
-    const rawLast = backing.getItemSync(PAD_LAST_ACTIVE_PROJECT_KEY);
-    if (rawLast) {
-      const parsed = JSON.parse(rawLast) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object') {
-        for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === 'string' && v.trim()) lastActiveByHostScope.set(k, v.trim());
-        }
-      }
-    }
-  } catch {
-    // Ignore malformed last-active snapshot.
   }
 }
 
@@ -216,11 +265,11 @@ function persistLayouts() {
 function persistTabs() {
   try {
     trimMapCapacity(tabsByScope, MAX_SCOPES);
-    const backing = getBacking();
+    const backing = getEncryptedTabsBacking();
     if (!backing) return;
     const obj = Object.fromEntries(tabsByScope.entries());
     void Promise.resolve(backing.setItem(PAD_TABS_STATE_KEY, JSON.stringify(obj))).catch(() => {
-      // Best-effort MMKV write.
+      // Best-effort encrypted MMKV write.
     });
   } catch {
     // Best-effort write.
@@ -254,8 +303,9 @@ export function buildMobileProjectHostPrincipalScope(params: {
 
 export function readProjectPadLayoutPrefs(scopeKey: string, viewportWidth?: number): PersistedProjectPadLayoutPrefs {
   ensureHydrated();
-  if (!scopeKey) return createDefaultProjectPadLayoutPrefs(viewportWidth);
-  return layoutByScope.get(scopeKey) ?? createDefaultProjectPadLayoutPrefs(viewportWidth);
+  const norm = normalizeProjectPadLayoutScopeKey(scopeKey);
+  if (!norm) return createDefaultProjectPadLayoutPrefs(viewportWidth);
+  return layoutByScope.get(norm) ?? createDefaultProjectPadLayoutPrefs(viewportWidth);
 }
 
 export function patchProjectPadLayoutPrefs(
@@ -263,14 +313,15 @@ export function patchProjectPadLayoutPrefs(
   patch: Partial<PersistedProjectPadLayoutPrefs>,
 ): PersistedProjectPadLayoutPrefs {
   ensureHydrated();
-  const current = readProjectPadLayoutPrefs(scopeKey);
+  const norm = normalizeProjectPadLayoutScopeKey(scopeKey);
+  const current = readProjectPadLayoutPrefs(norm);
   const next = sanitizeLayoutPrefs({
     ...current,
     ...patch,
     floatingRect: patch.floatingRect ? { ...current.floatingRect, ...patch.floatingRect } : current.floatingRect,
   });
-  if (scopeKey) {
-    layoutByScope.set(scopeKey, next);
+  if (norm) {
+    layoutByScope.set(norm, next);
     persistLayouts();
     emit();
   }
@@ -316,9 +367,35 @@ export function markMobileProjectRemovedForAutoResume(hostPrincipalScope: string
   if (!hostPrincipalScope || !projectId) return;
   ensureHydrated();
   recentlyDeletedProjectKeys.add(`${hostPrincipalScope}::${projectId}`);
+  autoResumeSuppressedHostScopes.add(hostPrincipalScope);
   if (lastActiveByHostScope.get(hostPrincipalScope) === projectId) {
     lastActiveByHostScope.delete(hostPrincipalScope);
     persistLastActive();
+    emit();
+  }
+}
+
+export function clearMobileProjectPersistedTabsForHost(hostId?: string): void {
+  ensureHydrated();
+  const cleanHost = hostId?.trim();
+  if (!cleanHost) {
+    if (tabsByScope.size === 0) return;
+    tabsByScope.clear();
+    persistTabs();
+    emit();
+    return;
+  }
+  const prefix = `${cleanHost}:`;
+  const livePrefix = `live:${cleanHost}:`;
+  let changed = false;
+  for (const key of [...tabsByScope.keys()]) {
+    if (key.startsWith(prefix) || key.startsWith(livePrefix)) {
+      tabsByScope.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistTabs();
     emit();
   }
 }

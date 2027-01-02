@@ -1,3 +1,4 @@
+import * as FileSystem from 'expo-file-system';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Reicon } from '../../../components/Reicon';
@@ -5,16 +6,25 @@ import { RichMessageContent } from '../../../components/RichMessageContent';
 import { useRemoteActions } from '../../../context/RemoteAppContext';
 import { translateForMobile, type MobileLanguage } from '../../../i18n';
 import type { MobileTheme } from '../../../theme/tokens';
+import { MobileProjectPdfView } from '../MobileProjectPdfView';
 import { MobileProjectCodeView, MobileProjectCsvView, MobileProjectRichPreview } from '../MobileProjectRichPreview';
 import type { MobileProjectFileReadResult } from '../projectClient';
 import { formatProjectWikiLinksForPreview, stripProjectFrontmatter } from '../projectMarkdownHelpers';
 import { isProjectCodeExt, isProjectImageExt } from '../projectMediaClient';
+import {
+  getSharedProjectOfflineCache,
+  isExplicitProjectAccessOrNotFoundError,
+  isOfflineOrTransportProjectError,
+  readFencedOfflineProjectFile,
+  type ProjectCacheSecurityFence,
+} from '../projectOfflineCache';
 import { resolveProjectEntryIcon } from '../tree/projectPinnedDirsStore';
 
 export function MobileProjectSecondaryDocPane(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   projectId: string;
+  cacheFence?: ProjectCacheSecurityFence | null;
   relPath: string;
   isOnline: boolean;
   supportsV2: boolean;
@@ -24,6 +34,7 @@ export function MobileProjectSecondaryDocPane(props: {
   onClose: () => void;
   onOpenWikiLink?: (target: string) => void;
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
+  onDownloadProjectPdf?: (relPath: string, onProgress: (pct: number) => void) => Promise<{ localUri: string }>;
 }) {
   const { theme, language, projectId, relPath } = props;
   const c = theme.colors;
@@ -37,12 +48,58 @@ export function MobileProjectSecondaryDocPane(props: {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    void readProjectFile(projectId, relPath)
+    const offlineCache = getSharedProjectOfflineCache();
+    const readCached = async (): Promise<MobileProjectFileReadResult | null> => {
+      if (!offlineCache || !props.cacheFence) return null;
+      const cached = await readFencedOfflineProjectFile({
+        cache: offlineCache,
+        fence: props.cacheFence,
+        projectId,
+        relPath,
+      }).catch(() => null);
+      if (cached) return cached;
+      if (relPath.toLowerCase().endsWith('.pdf')) {
+        const pdfMeta = await offlineCache.readPdfMeta(props.cacheFence, projectId, relPath).catch(() => null);
+        if (pdfMeta) {
+          const diskInfo = await FileSystem.getInfoAsync(pdfMeta.localUri).catch(() => ({ exists: false }));
+          if (diskInfo.exists) return pdfMeta.file;
+          await offlineCache.removePdfMeta(props.cacheFence, projectId, relPath).catch(() => {
+            // Best-effort stale PDF metadata cleanup.
+          });
+        }
+      }
+      return null;
+    };
+
+    const loadPromise = props.isOnline
+      ? readProjectFile(projectId, relPath)
+          .then((fresh) => {
+            if (offlineCache && props.cacheFence) {
+              void offlineCache.saveFile(props.cacheFence, projectId, fresh).catch(() => {
+                // Best-effort offline cache update.
+              });
+            }
+            return fresh;
+          })
+          .catch(async (err) => {
+            if (isExplicitProjectAccessOrNotFoundError(err)) {
+              if (offlineCache && props.cacheFence) {
+                void offlineCache.removeFile(props.cacheFence, projectId, relPath).catch(() => {
+                  // Best-effort revoked/deleted file cache purge.
+                });
+              }
+              return null;
+            }
+            if (isOfflineOrTransportProjectError(err)) {
+              return readCached();
+            }
+            return null;
+          })
+      : readCached();
+
+    void loadPromise
       .then((res) => {
-        if (!cancelled) setFile(res);
-      })
-      .catch(() => {
-        if (!cancelled) setFile(null);
+        if (!cancelled) setFile(res ?? null);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -50,12 +107,13 @@ export function MobileProjectSecondaryDocPane(props: {
     return () => {
       cancelled = true;
     };
-  }, [projectId, readProjectFile, relPath, props.fsRevision]);
+  }, [projectId, props.cacheFence, props.fsRevision, props.isOnline, readProjectFile, relPath]);
 
-  const ext = file?.ext ?? (relPath.includes('.') ? `.${relPath.split('.').pop()!.toLowerCase()}` : '');
+  const ext = (file?.ext ?? (relPath.includes('.') ? `.${relPath.split('.').pop()!}` : '')).toLowerCase();
   const fileName = file?.name ?? (relPath.split('/').pop() || relPath);
+  const isPdf = ext === '.pdf';
   const isMarkdown = ext === '.md' || ext === '.markdown';
-  const isCode = !isMarkdown && !file?.csvPreview && isProjectCodeExt(ext);
+  const isCode = !isMarkdown && !isPdf && !file?.csvPreview && isProjectCodeExt(ext);
   const isImage = Boolean(file?.dataUrl) || isProjectImageExt(ext);
 
   const prose =
@@ -109,6 +167,19 @@ export function MobileProjectSecondaryDocPane(props: {
       ) : !file ? (
         <View style={styles.center}>
           <Text style={{ color: c.muted, fontSize: 12.5 }}>{t('mobile.projects.folderLoadFailed')}</Text>
+        </View>
+      ) : isPdf && props.onDownloadProjectPdf ? (
+        <View style={{ flex: 1, minHeight: 0 }}>
+          <MobileProjectPdfView
+            theme={theme}
+            language={language}
+            file={file}
+            canEdit={false}
+            isWide={false}
+            onDownloadProjectPdf={props.onDownloadProjectPdf}
+            onOpenPdfCitation={props.onOpenPdfCitation}
+            onOpenWikiLink={props.onOpenWikiLink}
+          />
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.bodyPad}>

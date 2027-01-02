@@ -52,6 +52,7 @@ export function MobileProjectContextRail(props: {
   supportsV10: boolean;
   isOnline: boolean;
   canEdit: boolean;
+  fsRevision?: unknown;
   width: number;
   asSheet?: boolean;
   visible: boolean;
@@ -97,7 +98,7 @@ export function MobileProjectContextRail(props: {
     return () => {
       cancelled = true;
     };
-  }, [getProjectFileContext, isOnline, projectId, relPath, supportsV10, props.visible]);
+  }, [getProjectFileContext, isOnline, projectId, props.fsRevision, props.visible, relPath, supportsV10]);
 
   useEffect(() => loadContext(), [loadContext]);
 

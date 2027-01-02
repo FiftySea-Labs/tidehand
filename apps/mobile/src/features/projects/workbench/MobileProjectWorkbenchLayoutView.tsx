@@ -221,6 +221,7 @@ export function MobileProjectWorkbenchLayoutView(props: {
         detail={props.detail}
         pendingConsentCount={props.pendingConsentCount}
         useWideSplit={props.useWideSplit}
+        viewportWidth={props.viewportWidth}
         padTopTab={padWorkbench.padTopTab}
         padTopTabOptions={props.padTopTabOptions}
         padRailOpen={padWorkbench.geometry.showDockedRail || padWorkbench.railDrawerOpen}
@@ -245,7 +246,7 @@ export function MobileProjectWorkbenchLayoutView(props: {
         onChangePadTopTab={padWorkbench.setPadTopTab}
         onOpenQuickSearch={() => padWorkbench.openQuickSearch()}
         onToggleZenMode={padWorkbench.toggleZenMode}
-        onSwitchProject={props.canSwitchProject ? props.onOpenProjectSwitcher : undefined}
+        onSwitchProject={props.canSwitchProject || props.useWideSplit ? props.onOpenProjectSwitcher : undefined}
         onOpenTodayJournal={() =>
           fileEditing.confirmLeaveIfDirty(
             () =>
