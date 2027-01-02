@@ -1,4 +1,5 @@
 import type { RemoteTopic } from '@tidehand/remote-protocol';
+import { clearArtifactViewsByHost } from './artifact-sandbox';
 
 export interface RemoteTopicEventSummary {
   topic: RemoteTopic;
@@ -42,6 +43,9 @@ export function mapRemoteTopicEventToRendererDispatch(
   hostId: string,
   event: RemoteTopicEventSummary,
 ): RemoteRendererDispatch {
+  if (event.type === 'acl.updated') {
+    clearArtifactViewsByHost(hostId);
+  }
   if (event.type === 'run.usage') {
     return { scopes: ['runs:usage'] };
   }

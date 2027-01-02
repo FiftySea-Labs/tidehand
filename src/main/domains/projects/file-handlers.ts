@@ -42,7 +42,7 @@ import {
   saveProjectAsset,
   updateProjectFileFrontmatter,
 } from './file-ops';
-import { bundleProjectHtmlPreview } from './html-preview-bundle';
+import { bundleProjectHtmlPreviewAsync } from './html-preview-bundle';
 import { rewriteProjectLinksAfterMove } from './link-rewriter';
 import {
   createProjectEntry,
@@ -991,15 +991,18 @@ export function createProjectFileHandlers(deps: ProjectFileHandlersDeps): Handle
         excludedSubdirs: access.excludedSubdirs,
       });
     },
-    'projects.files.renderHtml': (input) => {
+    'projects.files.renderHtml': async (input) => {
       const project = getProject(text(input.projectId, 'projectId', 200));
       const relPath = text(input.relPath, 'relPath', 600);
       const draftHtml = typeof input.draftHtml === 'string' ? input.draftHtml : undefined;
+      const preferDeferredAssets = input.preferDeferredAssets === true;
       const access = resolveCallerAccess(input, project.id);
-      return bundleProjectHtmlPreview(project, relPath, {
+      return bundleProjectHtmlPreviewAsync(project, relPath, {
         draftHtml,
         isRemote: access.isRemote,
+        preferDeferredAssets,
         excludedSubdirs: access.excludedSubdirs,
+        dataRoot,
       });
     },
     'projects.files.backlinks': (input) => {

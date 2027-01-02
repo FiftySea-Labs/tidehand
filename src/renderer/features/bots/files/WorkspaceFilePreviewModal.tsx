@@ -1,16 +1,18 @@
-import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { detectExternalHtmlResources, type SkippedHtmlAssetInfo } from '@tidehand/remote-protocol';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from 'solid-js';
 import type {
   LibraryPreviewDocxData,
   LibraryPreviewEpubData,
   LibraryPreviewPptxData,
   LibraryPreviewSheetData,
 } from '../../../../shared/library';
-import { createHostAction, invoke } from '../../../app/host';
+import { createHostAction, HostFailure, invoke } from '../../../app/host';
 import { useRemoteContext } from '../../../app/remote-context';
 import { usePreferences } from '../../../i18n/preferences';
 import { HtmlArtifactFrame } from '../../../shared/execution/HtmlArtifactFrame';
 import { MarkdownContent } from '../../../shared/execution/MarkdownContent';
+import { useResolvedTheme } from '../../../theme/context';
+import { buildHtmlArtifactThemeCss } from '../../../theme/rich-bridge';
 import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Loading } from '../../../ui/live';
@@ -59,6 +61,7 @@ export interface WorkspaceFilePreviewData {
   pptx?: LibraryPreviewPptxData;
   epub?: LibraryPreviewEpubData;
   renderedHtml?: string;
+  skippedAssets?: SkippedHtmlAssetInfo[];
   blockedExternalCount?: number;
   blockedExternalOrigins?: string[];
   reason?: string;
@@ -93,6 +96,7 @@ export function WorkspaceFilePreviewModal(props: {
   onClose: () => void;
 }) {
   const { t, language, formatError } = usePreferences();
+  const { resolved: appearanceResolved } = useResolvedTheme();
   const remote = useRemoteContext();
   const [data, setData] = createSignal<WorkspaceFilePreviewData>();
   const [loading, setLoading] = createSignal(true);
@@ -111,7 +115,25 @@ export function WorkspaceFilePreviewModal(props: {
   const [audioUrl, setAudioUrl] = createSignal<string>();
   const [audioError, setAudioError] = createSignal(false);
   const [allowExternalAssets, setAllowExternalAssets] = createSignal(false);
+  const [htmlSandboxUrl, setHtmlSandboxUrl] = createSignal<string>();
+  const [htmlSandboxError, setHtmlSandboxError] = createSignal<string>();
+  const [htmlSkippedAssets, setHtmlSkippedAssets] = createSignal<readonly SkippedHtmlAssetInfo[]>([]);
+  const [htmlExternalOverride, setHtmlExternalOverride] = createSignal<{ count: number; origins: string[] }>();
+  const [htmlRetrySeq, setHtmlRetrySeq] = createSignal(0);
+  const [htmlDirectUnsupported, setHtmlDirectUnsupported] = createSignal(false);
   const saveAction = createHostAction();
+  let ownedHtmlViewId: string | undefined;
+
+  function releaseOwnedHtmlView() {
+    if (!ownedHtmlViewId) return;
+    const id = ownedHtmlViewId;
+    ownedHtmlViewId = undefined;
+    void invoke('artifactSandbox.releaseView', { id }).catch(() => {});
+  }
+
+  onCleanup(() => {
+    releaseOwnedHtmlView();
+  });
 
   let fetchEpoch = 0;
 
@@ -389,14 +411,101 @@ export function WorkspaceFilePreviewModal(props: {
     return !isDirty() && f.renderedHtml ? f.renderedHtml : draft();
   });
 
+  // Register workspace HTML directly over `tidehand-artifact://` (local zero-Base64 streaming / remote E2EE lazy).
+  createEffect(
+    () => ({
+      kind: data()?.previewKind,
+      mode: viewMode(),
+      path: data()?.displayPath ?? data()?.relativePath ?? data()?.path,
+      fileToken: data()?.fileToken ?? props.fileToken,
+      mtimeMs: data()?.mtimeMs,
+      dirty: isDirty(),
+      draftText: isDirty() ? draft() : undefined,
+      allowExternal: allowExternalAssets(),
+      retry: htmlRetrySeq(),
+      unsupported: htmlDirectUnsupported(),
+    }),
+    ({ kind, mode, path, fileToken, dirty, draftText, allowExternal, unsupported }) => {
+      if (unsupported || kind !== 'html' || mode !== 'preview' || (!path && !fileToken)) {
+        releaseOwnedHtmlView();
+        setHtmlSandboxUrl(undefined);
+        setHtmlSandboxError(undefined);
+        setHtmlExternalOverride(undefined);
+        return;
+      }
+      let cancelled = false;
+      setHtmlSandboxError(undefined);
+      const themeCss = buildHtmlArtifactThemeCss(untrack(appearanceResolved));
+      void invoke<{
+        id: string;
+        url: string;
+        skippedAssets?: SkippedHtmlAssetInfo[];
+        blockedExternalCount?: number;
+        blockedExternalOrigins?: string[];
+      }>('artifactSandbox.registerWorkspaceFile', {
+        botId: props.botId,
+        ...(props.sessionId ? { sessionId: props.sessionId } : {}),
+        ...(fileToken ? { fileToken } : { relativePath: path, path }),
+        ...(dirty && typeof draftText === 'string' ? { draftHtml: draftText } : {}),
+        themeCss,
+        ...(allowExternal ? { allowExternalAssets: true } : {}),
+      })
+        .then((res) => {
+          if (cancelled) {
+            void invoke('artifactSandbox.releaseView', { id: res.id }).catch(() => {});
+            return;
+          }
+          const prevId = ownedHtmlViewId;
+          ownedHtmlViewId = res.id;
+          setHtmlSandboxUrl(res.url);
+          setHtmlSandboxError(undefined);
+          setHtmlSkippedAssets(res.skippedAssets ?? []);
+          setHtmlExternalOverride({
+            count: res.blockedExternalCount ?? 0,
+            origins: res.blockedExternalOrigins ?? [],
+          });
+          if (prevId && prevId !== res.id) {
+            void invoke('artifactSandbox.releaseView', { id: prevId }).catch(() => {});
+          }
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          const code =
+            err instanceof HostFailure
+              ? err.code
+              : err instanceof Error && err.message
+                ? err.message
+                : 'ARTIFACT_UNAVAILABLE';
+          if (code === 'ACTION_UNAVAILABLE' || code === 'ACTION_UNSUPPORTED') {
+            setHtmlDirectUnsupported(true);
+            return;
+          }
+          releaseOwnedHtmlView();
+          setHtmlSandboxUrl(undefined);
+          setHtmlSandboxError(code);
+        });
+      return () => {
+        cancelled = true;
+      };
+    },
+  );
+
   const htmlExternalInfo = createMemo(() => {
     const f = data();
     if (!f || f.previewKind !== 'html') return { count: 0, origins: [] as string[] };
+    const override = htmlExternalOverride();
+    if (override) return override;
     if (isDirty()) return detectExternalHtmlResources(draft());
     return {
       count: f.blockedExternalCount ?? 0,
       origins: f.blockedExternalOrigins ?? [],
     };
+  });
+
+  const effectiveHtmlSkippedAssets = createMemo<readonly SkippedHtmlAssetInfo[]>(() => {
+    const registered = htmlSkippedAssets();
+    if (registered.length > 0) return registered;
+    return data()?.skippedAssets ?? [];
   });
 
   function saveOpenedFile() {
@@ -762,6 +871,9 @@ export function WorkspaceFilePreviewModal(props: {
                         variant="stage"
                         html={htmlPreviewContent()}
                         title={file().name}
+                        preRegisteredUrl={htmlSandboxUrl()}
+                        preRegisteredError={htmlSandboxError()}
+                        skippedAssets={effectiveHtmlSkippedAssets()}
                         allowExternalAssets={allowExternalAssets()}
                         blockedExternalCount={htmlExternalInfo().count}
                         blockedExternalOrigins={htmlExternalInfo().origins}
@@ -771,6 +883,8 @@ export function WorkspaceFilePreviewModal(props: {
                             ? () => props.onOpenExternal?.(props.entry)
                             : undefined
                         }
+                        onSwitchToSource={canEdit() ? () => setViewMode('edit') : undefined}
+                        onRetry={() => setHtmlRetrySeq((n) => n + 1)}
                       />
                     </div>
                   </Match>

@@ -175,6 +175,7 @@ export function MobileProjectReadStageBody(props: {
                 supportsV2={Boolean(props.supportsV2)}
                 isOnline={props.isOnline}
                 onRenderHtml={props.onRenderHtml}
+                onDownloadAsset={props.onDownloadProjectMedia}
                 onRenderedHtmlChange={props.onBundledHtmlChange}
                 onShareHtml={props.onShareHtml}
               />
@@ -278,6 +279,7 @@ export function MobileProjectReadStageBody(props: {
               supportsV2={Boolean(props.supportsV2)}
               isOnline={props.isOnline}
               onRenderHtml={props.onRenderHtml}
+              onDownloadAsset={props.onDownloadProjectMedia}
               onRenderedHtmlChange={props.onBundledHtmlChange}
               onShareHtml={props.onShareHtml}
             />

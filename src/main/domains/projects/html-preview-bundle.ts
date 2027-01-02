@@ -1,8 +1,13 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
-import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
+import {
+  detectExternalHtmlResources,
+  type DeferredHtmlAssetDescriptor,
+  type SkippedHtmlAssetInfo,
+} from '@tidehand/remote-protocol';
 import { HostError } from '../../../shared/host';
 import type { ProjectRecord } from '../../../shared/projects';
+import type { ImageEncoderAdapter } from '../../platform/image-encoder';
 import { isPathInExcludedSubdir, normalizeProjectRelPath } from '../../policy/project-scope';
 import {
   isSensitiveCredentialPath,
@@ -10,50 +15,35 @@ import {
   isZeroFloorProtectedPath,
 } from '../../policy/sensitive-paths';
 import { resolveSafeProjectPath } from './files';
+import {
+  bundleRemoteHybridHtmlAssets,
+  cleanRelativeHrefPath,
+  escapeInlineScriptBody,
+  escapeInlineStyleBody,
+  extractAttr,
+  INLINE_IMAGE_AND_FONT_MIMES,
+  INLINE_IMAGE_ONLY_MIMES,
+  INLINE_SCRIPT_EXTS,
+  isRelativeAssetHref,
+  prepareProtocolHtmlAssets,
+  replaceOutsideBlocks,
+  resolvePosixRelPath,
+  rewriteSrcsetSync,
+  type LocalAssetResolution,
+  type ProtocolHtmlViewPrepared,
+  type ResolvedLocalHtmlAsset,
+} from './html-asset-rewriter';
+
+export type { ProtocolHtmlViewPrepared, ResolvedLocalHtmlAsset };
 
 export const MAX_HTML_PREVIEW_INLINED_ASSETS = 32;
-export const MAX_HTML_PREVIEW_SINGLE_ASSET_BYTES = 1024 * 1024; // 1 MiB (local)
-export const MAX_REMOTE_HTML_SINGLE_ASSET_BYTES = 380 * 1024; // 380 KiB (remote)
+export const MAX_HTML_PREVIEW_SINGLE_ASSET_BYTES = 1024 * 1024; // 1 MiB (local inline fallback)
+export const MAX_REMOTE_HTML_SINGLE_ASSET_BYTES = 380 * 1024; // 380 KiB (remote inline)
 export const MAX_LOCAL_HTML_BUNDLE_BYTES = 4 * 1024 * 1024; // 4 MiB
 /** Kept safely below gateway.ts 700 KiB plaintext frame ceiling after JSON escaping & metadata overhead. */
 export const MAX_REMOTE_HTML_BUNDLE_BYTES = 560 * 1024; // 560 KiB
 export const MAX_HTML_DRAFT_INPUT_BYTES = 2 * 1024 * 1024; // 2 MiB
-
-const INLINE_IMAGE_AND_FONT_MIMES: Readonly<Record<string, string>> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.avif': 'image/avif',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.bmp': 'image/bmp',
-  '.woff2': 'font/woff2',
-  '.woff': 'font/woff',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-};
-
-const INLINE_IMAGE_ONLY_MIMES: Readonly<Record<string, string>> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.avif': 'image/avif',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.bmp': 'image/bmp',
-};
-
-const INLINE_SCRIPT_EXTS = new Set(['.js', '.mjs']);
-
-export interface ResolvedLocalHtmlAsset {
-  absPath: string;
-  relPath: string;
-  size: number;
-}
+export const MAX_REMOTE_HTML_RAW_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB raw HTML cap for remote hybrid mode
 
 export interface BundleHtmlPreviewResult {
   relPath: string;
@@ -64,6 +54,9 @@ export interface BundleHtmlPreviewResult {
   inlinedAssetCount: number;
   inlinedRelPaths: string[];
   missingLocalAssets: string[];
+  skippedAssets?: SkippedHtmlAssetInfo[];
+  deferredAssets?: DeferredHtmlAssetDescriptor[];
+  optimizedAssetCount?: number;
   blockedExternalCount: number;
   blockedExternalOrigins: string[];
 }
@@ -74,82 +67,22 @@ export interface BundleHtmlRelativeOptions {
   rawHtml: string;
   maxTotalBytes: number;
   maxSingleAssetBytes?: number;
+  maxInlinedAssets?: number;
   resolveAsset: (relativeHref: string, baseDirRel: string) => ResolvedLocalHtmlAsset | undefined;
-}
-
-function isRelativeAssetHref(rawHref: string): boolean {
-  const trimmed = rawHref.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('#') || trimmed.startsWith('/') || trimmed.startsWith('//')) return false;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
-  return true;
-}
-
-function cleanRelativeHrefPath(rawHref: string): string | undefined {
-  if (!isRelativeAssetHref(rawHref)) return undefined;
-  const noHash = rawHref.trim().split('#')[0] ?? '';
-  const noQuery = noHash.split('?')[0] ?? '';
-  if (!noQuery) return undefined;
-  try {
-    const decoded = decodeURIComponent(noQuery).replace(/\\/g, '/');
-    if (!decoded || decoded.includes('\0')) return undefined;
-    return decoded;
-  } catch {
-    return undefined;
-  }
-}
-
-function resolvePosixRelPath(baseDirRel: string, cleanHref: string): string | undefined {
-  const joined = baseDirRel ? posix.normalize(`${baseDirRel}/${cleanHref}`) : posix.normalize(cleanHref);
-  if (!joined || joined === '.' || joined === '..' || joined.startsWith('../') || joined.startsWith('/')) {
-    return undefined;
-  }
-  return joined;
-}
-
-function escapeInlineStyleBody(css: string): string {
-  return css.replace(/<\/style/gi, '<\\/style');
-}
-
-function escapeInlineScriptBody(js: string): string {
-  return js.replace(/<\/script/gi, '<\\/script');
-}
-
-function extractAttr(attrs: string, name: string): string | undefined {
-  const re = new RegExp(`(?:^|[\\s/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\x60]+))`, 'i');
-  const m = re.exec(attrs);
-  if (!m) return undefined;
-  return m[1] ?? m[2] ?? m[3];
-}
-
-function replaceOutsideBlocks(html: string, blockRe: RegExp, transform: (chunk: string) => string): string {
-  const re = new RegExp(blockRe.source, blockRe.flags.includes('g') ? blockRe.flags : `${blockRe.flags}g`);
-  let out = '';
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(html)) !== null) {
-    if (match.index > lastIndex) {
-      out += transform(html.slice(lastIndex, match.index));
-    }
-    out += match[0];
-    lastIndex = match.index + match[0].length;
-  }
-  if (lastIndex < html.length) {
-    out += transform(html.slice(lastIndex));
-  }
-  return out;
 }
 
 /**
  * Rewrites bounded same-root relative CSS/JS/image/font references in an HTML document into
- * inline `<style>`, inline `<script>`, and `data:` URIs so multi-file HTML renders cleanly
- * inside TideHand's opaque-origin zero-egress sandbox across Desktop, Remote, and Mobile.
+ * inline `<style>`, inline `<script>`, and `data:` URIs so standalone HTML exports and legacy
+ * inline callers render cleanly inside TideHand's opaque-origin zero-egress sandbox.
  */
 export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): BundleHtmlPreviewResult {
   const baseDirRel = posix.dirname(options.relPath.replace(/\\/g, '/'));
   const normalizedBaseDir = baseDirRel === '.' ? '' : baseDirRel;
   const maxSingleAssetBytes = options.maxSingleAssetBytes ?? MAX_HTML_PREVIEW_SINGLE_ASSET_BYTES;
+  const maxInlinedAssets = options.maxInlinedAssets ?? MAX_HTML_PREVIEW_INLINED_ASSETS;
   const missingSet = new Set<string>();
+  const skippedMap = new Map<string, SkippedHtmlAssetInfo>();
   const inlinedRelPathSet = new Set<string>();
   let inlinedAssetCount = 0;
   let truncated = false;
@@ -166,22 +99,30 @@ export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): Bu
       inlinedAssetCount: 0,
       inlinedRelPaths: [],
       missingLocalAssets: [],
+      skippedAssets: [],
       blockedExternalCount: external.count,
       blockedExternalOrigins: external.origins,
     };
   }
 
-  const recordMissing = (href: string) => {
-    if (missingSet.size < 24) missingSet.add(href.trim().slice(0, 160));
+  const recordSkip = (href: string, reason: SkippedHtmlAssetInfo['reason'], bytes?: number) => {
+    const clean = href.trim().slice(0, 160);
+    if (!clean) return;
+    if (skippedMap.size < 32 && !skippedMap.has(clean)) {
+      skippedMap.set(clean, { href: clean, reason, ...(bytes !== undefined ? { bytes } : {}) });
+    }
+    if (reason === 'missing' && missingSet.size < 24) missingSet.add(clean);
   };
 
-  const canSpend = (addedBytes: number): boolean => {
-    if (inlinedAssetCount >= MAX_HTML_PREVIEW_INLINED_ASSETS) {
+  const canSpend = (addedBytes: number, href: string, assetBytes?: number): boolean => {
+    if (inlinedAssetCount >= maxInlinedAssets) {
       truncated = true;
+      recordSkip(href, 'budget_exceeded', assetBytes);
       return false;
     }
     if (currentBytes + Math.max(0, addedBytes) > options.maxTotalBytes) {
       truncated = true;
+      recordSkip(href, 'budget_exceeded', assetBytes);
       return false;
     }
     return true;
@@ -195,18 +136,22 @@ export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): Bu
     if (!isRelativeAssetHref(rawHref)) return undefined;
     const asset = options.resolveAsset(rawHref, fromDirRel);
     if (!asset) {
-      recordMissing(rawHref);
+      recordSkip(rawHref, 'missing');
       return undefined;
     }
     const ext = extname(asset.relPath).toLowerCase();
     const mime = mimeTable[ext];
-    if (!mime) return undefined;
+    if (!mime) {
+      recordSkip(rawHref, 'unsupported_type', asset.size);
+      return undefined;
+    }
     if (asset.size > maxSingleAssetBytes) {
       truncated = true;
+      recordSkip(rawHref, 'too_large', asset.size);
       return undefined;
     }
     const estimatedBase64Bytes = Math.ceil((asset.size * 4) / 3) + mime.length + 24;
-    if (!canSpend(estimatedBase64Bytes)) return undefined;
+    if (!canSpend(estimatedBase64Bytes, rawHref, asset.size)) return undefined;
     try {
       const buf = readFileSync(asset.absPath);
       const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
@@ -215,7 +160,7 @@ export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): Bu
       inlinedRelPathSet.add(asset.relPath);
       return dataUrl;
     } catch {
-      recordMissing(rawHref);
+      recordSkip(rawHref, 'missing');
       return undefined;
     }
   };
@@ -240,23 +185,60 @@ export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): Bu
       }),
   );
 
-  // Pass 2: Inline relative <img src>, <source src>, <video poster> strictly OUTSIDE comments,
-  // <script>...</script>, and <style>...</style> so JS template strings are never mutated.
-  const afterMediaTags = replaceOutsideBlocks(
+  // Pass 1b: Rewrite relative url(...) inside inline style="..." attributes.
+  const afterInlineStyleAttrs = replaceOutsideBlocks(
     afterInlineStyles,
     /<!--[\s\S]*?-->|<script\b[^<>]*>[\s\S]*?<\/script>|<style\b[^<>]*>[\s\S]*?<\/style>/gi,
     (chunk) =>
-      chunk.replace(/<(img|source|video)\b([^<>]*)>/gi, (full, tag: string, attrs: string) => {
-        const attrName = tag.toLowerCase() === 'video' ? 'poster' : 'src';
-        const attrRe = new RegExp(`((?:^|[\\s/])${attrName}\\s*=\\s*)(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\x60]+))`, 'i');
-        const m = attrRe.exec(attrs);
+      chunk.replace(/<([a-z][a-z0-9-]*)\b([^<>]*\bstyle\s*=[^<>]*)>/gi, (full, tag: string, attrs: string) => {
+        const styleRe = /((?:^|[\s/])style\s*=\s*)(?:"([^"]*)"|'([^']*)')/i;
+        const m = styleRe.exec(attrs);
         if (!m) return full;
-        const rawHref = m[2] ?? m[3] ?? m[4] ?? '';
-        if (!isRelativeAssetHref(rawHref)) return full;
-        const dataUrl = inlineBinaryToDataUrl(rawHref, normalizedBaseDir, INLINE_IMAGE_ONLY_MIMES);
-        if (!dataUrl) return full;
-        const replacedAttrs = attrs.replace(attrRe, `$1"${dataUrl}"`);
-        return `<${tag}${replacedAttrs}>`;
+        const cssBody = m[2] ?? m[3] ?? '';
+        if (!/\burl\s*\(/i.test(cssBody)) return full;
+        const rewritten = rewriteCssUrls(cssBody, normalizedBaseDir);
+        if (rewritten === cssBody) return full;
+        const quote = m[2] !== undefined ? '"' : "'";
+        const escaped = quote === '"' ? rewritten.replaceAll('"', '&quot;') : rewritten.replaceAll("'", '&#39;');
+        return `<${tag}${attrs.replace(styleRe, `$1${quote}${escaped}${quote}`)}>`;
+      }),
+  );
+
+  // Pass 2: Inline relative <img src|srcset>, <source src|srcset>, <video poster> strictly OUTSIDE comments,
+  // <script>...</script>, and <style>...</style> so JS template strings are never mutated.
+  const afterMediaTags = replaceOutsideBlocks(
+    afterInlineStyleAttrs,
+    /<!--[\s\S]*?-->|<script\b[^<>]*>[\s\S]*?<\/script>|<style\b[^<>]*>[\s\S]*?<\/style>/gi,
+    (chunk) =>
+      chunk.replace(/<(img|source|video)\b([^<>]*)>/gi, (_full, tag: string, attrs: string) => {
+        const lowerTag = tag.toLowerCase();
+        const attrName = lowerTag === 'video' ? 'poster' : 'src';
+        const attrRe = new RegExp(`((?:^|[\\s/])${attrName}\\s*=\\s*)(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\\x60]+))`, 'i');
+        let nextAttrs = attrs;
+        const m = attrRe.exec(nextAttrs);
+        if (m) {
+          const rawHref = m[2] ?? m[3] ?? m[4] ?? '';
+          if (isRelativeAssetHref(rawHref)) {
+            const dataUrl = inlineBinaryToDataUrl(rawHref, normalizedBaseDir, INLINE_IMAGE_ONLY_MIMES);
+            if (dataUrl) {
+              nextAttrs = nextAttrs.replace(attrRe, `$1"${dataUrl}"`);
+            }
+          }
+        }
+        if (lowerTag === 'img' || lowerTag === 'source') {
+          const srcsetRe = /((?:^|[\s/])srcset\s*=\s*)(?:"([^"]*)"|'([^']*)')/i;
+          const sm = srcsetRe.exec(nextAttrs);
+          if (sm) {
+            const rawSrcset = sm[2] ?? sm[3] ?? '';
+            const rewritten = rewriteSrcsetSync(rawSrcset, (href) =>
+              inlineBinaryToDataUrl(href, normalizedBaseDir, INLINE_IMAGE_ONLY_MIMES),
+            );
+            if (rewritten.changed) {
+              nextAttrs = nextAttrs.replace(srcsetRe, `$1"${rewritten.value}"`);
+            }
+          }
+        }
+        return `<${tag}${nextAttrs}>`;
       }),
   );
 
@@ -273,16 +255,20 @@ export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): Bu
         if (!href || !isRelativeAssetHref(href)) return full;
         const asset = options.resolveAsset(href, normalizedBaseDir);
         if (!asset) {
-          recordMissing(href);
+          recordSkip(href, 'missing');
           return full;
         }
-        if (extname(asset.relPath).toLowerCase() !== '.css') return full;
+        if (extname(asset.relPath).toLowerCase() !== '.css') {
+          recordSkip(href, 'unsupported_type', asset.size);
+          return full;
+        }
         if (asset.size > maxSingleAssetBytes) {
           truncated = true;
+          recordSkip(href, 'too_large', asset.size);
           return full;
         }
         const cssWrapperDelta = Math.max(0, asset.size + 48 - Buffer.byteLength(full, 'utf8'));
-        if (!canSpend(cssWrapperDelta)) return full;
+        if (!canSpend(cssWrapperDelta, href, asset.size)) return full;
         try {
           const rawCss = readFileSync(asset.absPath, 'utf8');
           // Account for raw CSS bytes before rewriting nested url(...) so nested dataUrls are counted once.
@@ -293,7 +279,7 @@ export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): Bu
           const rewritten = rewriteCssUrls(rawCss, cssDir === '.' ? '' : cssDir);
           return `<style data-th-inlined="1">${escapeInlineStyleBody(rewritten)}</style>`;
         } catch {
-          recordMissing(href);
+          recordSkip(href, 'missing');
           return full;
         }
       }),
@@ -315,15 +301,19 @@ export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): Bu
       }
       const asset = options.resolveAsset(src, normalizedBaseDir);
       if (!asset) {
-        recordMissing(src);
+        recordSkip(src, 'missing');
         return full;
       }
-      if (!INLINE_SCRIPT_EXTS.has(extname(asset.relPath).toLowerCase())) return full;
+      if (!INLINE_SCRIPT_EXTS.has(extname(asset.relPath).toLowerCase())) {
+        recordSkip(src, 'unsupported_type', asset.size);
+        return full;
+      }
       if (asset.size > maxSingleAssetBytes) {
         truncated = true;
+        recordSkip(src, 'too_large', asset.size);
         return full;
       }
-      if (!canSpend(asset.size + 48)) return full;
+      if (!canSpend(asset.size + 48, src, asset.size)) return full;
       try {
         const rawJs = readFileSync(asset.absPath, 'utf8');
         const typeAttr = scriptType === 'module' ? ' type="module"' : '';
@@ -333,7 +323,7 @@ export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): Bu
         inlinedRelPathSet.add(asset.relPath);
         return replacement;
       } catch {
-        recordMissing(src);
+        recordSkip(src, 'missing');
         return full;
       }
     }),
@@ -351,24 +341,95 @@ export function bundleHtmlRelativeAssets(options: BundleHtmlRelativeOptions): Bu
     inlinedAssetCount,
     inlinedRelPaths: [...inlinedRelPathSet],
     missingLocalAssets: [...missingSet],
+    skippedAssets: [...skippedMap.values()],
     blockedExternalCount: external.count,
     blockedExternalOrigins: external.origins,
   };
 }
 
-/**
- * Loads and bundles a Project `.html` / `.htm` file (or unsaved `draftHtml` for Split preview)
- * with strictly bounded same-project relative asset inlining and ACL/sensitive-path enforcement.
- */
-export function bundleProjectHtmlPreview(
+function createProjectAssetResolver(
+  project: ProjectRecord,
+  realRoot: string,
+  excludedSubdirs?: readonly string[],
+): (relativeHref: string, baseDirRel: string) => LocalAssetResolution {
+  return (relativeHref, baseDirRel) => {
+    const clean = cleanRelativeHrefPath(relativeHref);
+    if (!clean) return { ok: false, reason: 'blocked_path' };
+    const targetRel = resolvePosixRelPath(baseDirRel, clean);
+    if (!targetRel) return { ok: false, reason: 'blocked_path' };
+    if (excludedSubdirs && excludedSubdirs.length > 0 && isPathInExcludedSubdir(realRoot, targetRel, excludedSubdirs)) {
+      return { ok: false, reason: 'blocked_path' };
+    }
+    try {
+      const resolved = resolveSafeProjectPath(project.rootPath, targetRel, { mustExist: true });
+      if (isPathInExcludedSubdir(resolved.realRoot, resolved.absPath, excludedSubdirs)) {
+        return { ok: false, reason: 'blocked_path' };
+      }
+      const st = statSync(resolved.absPath);
+      if (!st.isFile()) return { ok: false, reason: 'missing' };
+      return {
+        ok: true,
+        asset: { absPath: resolved.absPath, relPath: resolved.relPath, size: st.size, dev: st.dev, ino: st.ino },
+      };
+    } catch (err) {
+      const code = err instanceof HostError ? err.code : '';
+      if (code === 'SENSITIVE_PATH_BLOCKED' || code === 'INVALID_PATH' || code === 'PROJECT_PATH_OUTSIDE_ROOT') {
+        return { ok: false, reason: 'blocked_path' };
+      }
+      return { ok: false, reason: 'missing' };
+    }
+  };
+}
+
+function createWorkspaceAssetResolver(params: {
+  realRoot: string;
+  isExcluded?: (realAbsPath: string) => boolean;
+}): (relativeHref: string, baseDirRel: string) => LocalAssetResolution {
+  const { realRoot, isExcluded } = params;
+  return (relativeHref, baseDirRel) => {
+    const clean = cleanRelativeHrefPath(relativeHref);
+    if (!clean) return { ok: false, reason: 'blocked_path' };
+    const targetRel = resolvePosixRelPath(baseDirRel, clean);
+    if (!targetRel) return { ok: false, reason: 'blocked_path' };
+    if (isSensitiveWorkspacePath(targetRel)) return { ok: false, reason: 'blocked_path' };
+    try {
+      const candidate = resolve(realRoot, targetRel);
+      const realCandidate = realpathSync(candidate);
+      const relCheck = relative(realRoot, realCandidate);
+      if (!relCheck || isAbsolute(relCheck) || relCheck.startsWith('..') || relCheck.startsWith(`..${sep}`)) {
+        return { ok: false, reason: 'blocked_path' };
+      }
+      const realRelPosix = relCheck.split(sep).join('/');
+      if (
+        isSensitiveWorkspacePath(realRelPosix) ||
+        isSensitiveCredentialPath(realCandidate) ||
+        isZeroFloorProtectedPath(realCandidate)
+      ) {
+        return { ok: false, reason: 'blocked_path' };
+      }
+      if (isExcluded?.(realCandidate)) return { ok: false, reason: 'blocked_path' };
+      const st = statSync(realCandidate);
+      if (!st.isFile()) return { ok: false, reason: 'missing' };
+      return {
+        ok: true,
+        asset: { absPath: realCandidate, relPath: realRelPosix, size: st.size, dev: st.dev, ino: st.ino },
+      };
+    } catch {
+      return { ok: false, reason: 'missing' };
+    }
+  };
+}
+
+function loadProjectHtmlSource(
   project: ProjectRecord,
   rawRelPath: string,
   options: {
     draftHtml?: string;
-    isRemote?: boolean;
+    maxRawBytes: number;
+    maxDraftBytes: number;
     excludedSubdirs?: readonly string[];
-  } = {},
-): BundleHtmlPreviewResult {
+  },
+): { realRoot: string; relPath: string; name: string; rawHtml: string } {
   if (
     options.excludedSubdirs &&
     options.excludedSubdirs.length > 0 &&
@@ -388,15 +449,10 @@ export function bundleProjectHtmlPreview(
     throw new HostError('INVALID_FIELD', { field: 'relPath', reason: 'Expected an .html or .htm file.' });
   }
 
-  const maxTotalBytes = options.isRemote ? MAX_REMOTE_HTML_BUNDLE_BYTES : MAX_LOCAL_HTML_BUNDLE_BYTES;
-  const maxSingleAssetBytes = options.isRemote
-    ? MAX_REMOTE_HTML_SINGLE_ASSET_BYTES
-    : MAX_HTML_PREVIEW_SINGLE_ASSET_BYTES;
   let rawHtml: string;
   if (typeof options.draftHtml === 'string') {
-    const maxDraft = options.isRemote ? MAX_REMOTE_HTML_BUNDLE_BYTES : MAX_HTML_DRAFT_INPUT_BYTES;
-    if (Buffer.byteLength(options.draftHtml, 'utf8') > maxDraft) {
-      throw new HostError('FILE_TOO_LARGE', { relPath, maxBytes: maxDraft });
+    if (Buffer.byteLength(options.draftHtml, 'utf8') > options.maxDraftBytes) {
+      throw new HostError('FILE_TOO_LARGE', { relPath, maxBytes: options.maxDraftBytes });
     }
     rawHtml = options.draftHtml;
   } else {
@@ -404,48 +460,149 @@ export function bundleProjectHtmlPreview(
     if (!st.isFile()) {
       throw new HostError('INVALID_FIELD', { field: 'relPath', reason: 'Path is not a file.' });
     }
-    if (st.size > maxTotalBytes) {
-      throw new HostError('FILE_TOO_LARGE', { relPath, bytes: st.size, maxBytes: maxTotalBytes });
+    if (st.size > options.maxRawBytes) {
+      throw new HostError('FILE_TOO_LARGE', { relPath, bytes: st.size, maxBytes: options.maxRawBytes });
     }
     rawHtml = readFileSync(absPath, 'utf8');
   }
+  return { realRoot, relPath, name, rawHtml };
+}
 
+/**
+ * Loads and bundles a Project `.html` / `.htm` file synchronously with inline `data:` URIs
+ * (used by standalone exports and legacy synchronous callers).
+ */
+export function bundleProjectHtmlPreview(
+  project: ProjectRecord,
+  rawRelPath: string,
+  options: {
+    draftHtml?: string;
+    isRemote?: boolean;
+    excludedSubdirs?: readonly string[];
+    maxTotalBytes?: number;
+    maxSingleAssetBytes?: number;
+    maxInlinedAssets?: number;
+  } = {},
+): BundleHtmlPreviewResult {
+  const maxTotalBytes =
+    options.maxTotalBytes ?? (options.isRemote ? MAX_REMOTE_HTML_BUNDLE_BYTES : MAX_LOCAL_HTML_BUNDLE_BYTES);
+  const maxSingleAssetBytes =
+    options.maxSingleAssetBytes ??
+    (options.isRemote ? MAX_REMOTE_HTML_SINGLE_ASSET_BYTES : MAX_HTML_PREVIEW_SINGLE_ASSET_BYTES);
+  const maxDraft = options.isRemote ? MAX_REMOTE_HTML_BUNDLE_BYTES : MAX_HTML_DRAFT_INPUT_BYTES;
+
+  const { realRoot, relPath, name, rawHtml } = loadProjectHtmlSource(project, rawRelPath, {
+    draftHtml: options.draftHtml,
+    maxRawBytes: maxTotalBytes,
+    maxDraftBytes: maxDraft,
+    excludedSubdirs: options.excludedSubdirs,
+  });
+
+  const detailed = createProjectAssetResolver(project, realRoot, options.excludedSubdirs);
   return bundleHtmlRelativeAssets({
     relPath,
     name,
     rawHtml,
     maxTotalBytes,
     maxSingleAssetBytes,
-    resolveAsset: (relativeHref, baseDirRel) => {
-      const clean = cleanRelativeHrefPath(relativeHref);
-      if (!clean) return undefined;
-      const targetRel = resolvePosixRelPath(baseDirRel, clean);
-      if (!targetRel) return undefined;
-      if (
-        options.excludedSubdirs &&
-        options.excludedSubdirs.length > 0 &&
-        isPathInExcludedSubdir(realRoot, targetRel, options.excludedSubdirs)
-      ) {
-        return undefined;
-      }
-      try {
-        const resolved = resolveSafeProjectPath(project.rootPath, targetRel, { mustExist: true });
-        if (isPathInExcludedSubdir(resolved.realRoot, resolved.absPath, options.excludedSubdirs)) {
-          return undefined;
-        }
-        const st = statSync(resolved.absPath);
-        if (!st.isFile()) return undefined;
-        return { absPath: resolved.absPath, relPath: resolved.relPath, size: st.size };
-      } catch {
-        return undefined;
-      }
+    maxInlinedAssets: options.maxInlinedAssets,
+    resolveAsset: (href, base) => {
+      const r = detailed(href, base);
+      return r.ok ? r.asset : undefined;
     },
   });
 }
 
 /**
- * Bundles relative local assets for a BOT workspace `.html` / `.htm` file strictly inside
- * the matched workspace root while honoring sensitive-path and excluded-subdir protections.
+ * P1 local Desktop direct protocol view builder for Project `.html` / `.htm` files.
+ */
+export function prepareProjectHtmlProtocolView(
+  project: ProjectRecord,
+  rawRelPath: string,
+  options: {
+    draftHtml?: string;
+    excludedSubdirs?: readonly string[];
+  } = {},
+): ProtocolHtmlViewPrepared {
+  const { realRoot, relPath, name, rawHtml } = loadProjectHtmlSource(project, rawRelPath, {
+    draftHtml: options.draftHtml,
+    maxRawBytes: MAX_LOCAL_HTML_BUNDLE_BYTES,
+    maxDraftBytes: MAX_LOCAL_HTML_BUNDLE_BYTES,
+    excludedSubdirs: options.excludedSubdirs,
+  });
+  return prepareProtocolHtmlAssets({
+    relPath,
+    name,
+    rawHtml,
+    resolveAssetDetailed: createProjectAssetResolver(project, realRoot, options.excludedSubdirs),
+  });
+}
+
+/**
+ * P1 local Desktop direct protocol view builder for BOT Workspace `.html` / `.htm` files.
+ */
+export function prepareWorkspaceHtmlProtocolView(params: {
+  rootPath: string;
+  relPath: string;
+  name: string;
+  rawHtml: string;
+  isExcluded?: (realAbsPath: string) => boolean;
+}): ProtocolHtmlViewPrepared {
+  const realRoot = realpathSync(params.rootPath);
+  if (Buffer.byteLength(params.rawHtml, 'utf8') > MAX_LOCAL_HTML_BUNDLE_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', { relPath: params.relPath, maxBytes: MAX_LOCAL_HTML_BUNDLE_BYTES });
+  }
+  return prepareProtocolHtmlAssets({
+    relPath: params.relPath.replace(/\\/g, '/'),
+    name: params.name,
+    rawHtml: params.rawHtml,
+    resolveAssetDetailed: createWorkspaceAssetResolver({ realRoot, isExcluded: params.isExcluded }),
+  });
+}
+
+/**
+ * P2 async bundler for `projects.files.renderHtml`:
+ * - Local callers keep bounded inline bundling.
+ * - Remote callers run Layer 2A adaptive image compression + Layer 2B `deferredAssets` (or direct
+ *   `deferredAssets` when `preferDeferredAssets` is requested by Remote Desktop).
+ */
+export async function bundleProjectHtmlPreviewAsync(
+  project: ProjectRecord,
+  rawRelPath: string,
+  options: {
+    draftHtml?: string;
+    isRemote?: boolean;
+    preferDeferredAssets?: boolean;
+    excludedSubdirs?: readonly string[];
+    dataRoot?: string;
+    encoder?: ImageEncoderAdapter;
+  } = {},
+): Promise<BundleHtmlPreviewResult> {
+  if (!options.isRemote) {
+    return bundleProjectHtmlPreview(project, rawRelPath, options);
+  }
+  const { realRoot, relPath, name, rawHtml } = loadProjectHtmlSource(project, rawRelPath, {
+    draftHtml: options.draftHtml,
+    maxRawBytes: MAX_REMOTE_HTML_RAW_FILE_BYTES,
+    maxDraftBytes: MAX_REMOTE_HTML_BUNDLE_BYTES,
+    excludedSubdirs: options.excludedSubdirs,
+  });
+  return bundleRemoteHybridHtmlAssets({
+    relPath,
+    name,
+    rawHtml,
+    maxTotalBytes: MAX_REMOTE_HTML_BUNDLE_BYTES,
+    maxSingleAssetBytes: MAX_REMOTE_HTML_SINGLE_ASSET_BYTES,
+    preferDeferredAssets: options.preferDeferredAssets === true,
+    dataRoot: options.dataRoot,
+    scopeId: project.id,
+    encoder: options.encoder,
+    resolveAssetDetailed: createProjectAssetResolver(project, realRoot, options.excludedSubdirs),
+  });
+}
+
+/**
+ * Bundles relative local assets for a BOT workspace `.html` / `.htm` file synchronously.
  */
 export function bundleWorkspaceHtmlPreview(params: {
   rootPath: string;
@@ -460,6 +617,7 @@ export function bundleWorkspaceHtmlPreview(params: {
   const maxSingleAssetBytes = params.isRemote
     ? MAX_REMOTE_HTML_SINGLE_ASSET_BYTES
     : MAX_HTML_PREVIEW_SINGLE_ASSET_BYTES;
+  const detailed = createWorkspaceAssetResolver({ realRoot, isExcluded: params.isExcluded });
 
   return bundleHtmlRelativeAssets({
     relPath: params.relPath.replace(/\\/g, '/'),
@@ -467,34 +625,42 @@ export function bundleWorkspaceHtmlPreview(params: {
     rawHtml: params.rawHtml,
     maxTotalBytes,
     maxSingleAssetBytes,
-    resolveAsset: (relativeHref, baseDirRel) => {
-      const clean = cleanRelativeHrefPath(relativeHref);
-      if (!clean) return undefined;
-      const targetRel = resolvePosixRelPath(baseDirRel, clean);
-      if (!targetRel) return undefined;
-      if (isSensitiveWorkspacePath(targetRel)) return undefined;
-      try {
-        const candidate = resolve(realRoot, targetRel);
-        const realCandidate = realpathSync(candidate);
-        const relCheck = relative(realRoot, realCandidate);
-        if (!relCheck || isAbsolute(relCheck) || relCheck.startsWith('..') || relCheck.startsWith(`..${sep}`)) {
-          return undefined;
-        }
-        const realRelPosix = relCheck.split(sep).join('/');
-        if (
-          isSensitiveWorkspacePath(realRelPosix) ||
-          isSensitiveCredentialPath(realCandidate) ||
-          isZeroFloorProtectedPath(realCandidate)
-        ) {
-          return undefined;
-        }
-        if (params.isExcluded?.(realCandidate)) return undefined;
-        const st = statSync(realCandidate);
-        if (!st.isFile()) return undefined;
-        return { absPath: realCandidate, relPath: realRelPosix, size: st.size };
-      } catch {
-        return undefined;
-      }
+    resolveAsset: (href, base) => {
+      const r = detailed(href, base);
+      return r.ok ? r.asset : undefined;
     },
+  });
+}
+
+/**
+ * P2 async workspace HTML bundler (Layer 2A adaptive compression + Layer 2B `deferredAssets`).
+ */
+export async function bundleWorkspaceHtmlPreviewAsync(params: {
+  rootPath: string;
+  relPath: string;
+  name: string;
+  rawHtml: string;
+  isRemote?: boolean;
+  preferDeferredAssets?: boolean;
+  dataRoot?: string;
+  scopeId?: string;
+  encoder?: ImageEncoderAdapter;
+  isExcluded?: (realAbsPath: string) => boolean;
+}): Promise<BundleHtmlPreviewResult> {
+  if (!params.isRemote) {
+    return bundleWorkspaceHtmlPreview(params);
+  }
+  const realRoot = realpathSync(params.rootPath);
+  return bundleRemoteHybridHtmlAssets({
+    relPath: params.relPath.replace(/\\/g, '/'),
+    name: params.name,
+    rawHtml: params.rawHtml,
+    maxTotalBytes: MAX_REMOTE_HTML_BUNDLE_BYTES,
+    maxSingleAssetBytes: MAX_REMOTE_HTML_SINGLE_ASSET_BYTES,
+    preferDeferredAssets: params.preferDeferredAssets === true,
+    dataRoot: params.dataRoot,
+    scopeId: params.scopeId ?? 'workspace',
+    encoder: params.encoder,
+    resolveAssetDetailed: createWorkspaceAssetResolver({ realRoot, isExcluded: params.isExcluded }),
   });
 }

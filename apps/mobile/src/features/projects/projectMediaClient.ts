@@ -1,3 +1,4 @@
+import type { DeferredHtmlAssetDescriptor, SkippedHtmlAssetInfo } from '@tidehand/remote-protocol';
 import {
   assertProjectsSupported,
   assertProjectsV2Supported,
@@ -366,6 +367,9 @@ export interface MobileProjectHtmlRenderResult {
   truncated: boolean;
   inlinedAssetCount: number;
   missingLocalAssets: string[];
+  skippedAssets?: SkippedHtmlAssetInfo[];
+  deferredAssets?: DeferredHtmlAssetDescriptor[];
+  optimizedAssetCount?: number;
   blockedExternalCount: number;
   blockedExternalOrigins: string[];
 }

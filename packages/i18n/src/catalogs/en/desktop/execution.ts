@@ -92,7 +92,11 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.previewAnnotate': 'Preview & annotate',
   'desktop.execution.previewGeneratedImage': 'Preview generated image',
   'desktop.execution.previewTruncatedForDisplay': 'Preview truncated for display.',
-  'desktop.execution.previewUnavailableContentMayExceed': 'Preview unavailable (content may exceed 512 KB limit).',
+  'desktop.execution.previewUnavailableTooLarge':
+    'This HTML content exceeds the {maxSize} inline sandbox preview limit.',
+  'desktop.execution.previewUnavailableWithCode': 'Sandbox preview could not initialize ({code}).',
+  'desktop.execution.previewRetry': 'Retry',
+  'desktop.execution.previewViewSource': 'View source',
   'desktop.execution.previewWantsToSend': 'Preview wants to send:',
   'desktop.execution.queueWait': 'Queue wait',
   'desktop.execution.quoteToComposer': 'Quote to composer',

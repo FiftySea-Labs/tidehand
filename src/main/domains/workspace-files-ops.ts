@@ -38,7 +38,8 @@ import {
   MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES,
   type UnifiedFilePreviewBody,
 } from './file-preview';
-import { bundleWorkspaceHtmlPreview } from './projects/html-preview-bundle';
+import type { DeferredHtmlAssetDescriptor, SkippedHtmlAssetInfo } from '@tidehand/remote-protocol';
+import { bundleWorkspaceHtmlPreview, bundleWorkspaceHtmlPreviewAsync } from './projects/html-preview-bundle';
 import { within } from './skills';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import {
@@ -83,6 +84,9 @@ export type WorkspaceFilePreviewPayload = UnifiedFilePreviewBody & {
   isExternal?: boolean;
   fileToken?: string;
   renderedHtml?: string;
+  skippedAssets?: SkippedHtmlAssetInfo[];
+  deferredAssets?: DeferredHtmlAssetDescriptor[];
+  optimizedAssetCount?: number;
 };
 
 /**
@@ -190,7 +194,7 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
           'workspace.resolveFile': (input): Promise<WorkspaceResolveFileResult> => resolveFileForInput(input),
         }
       : {}),
-    'workspace.previewFile': (input): WorkspaceFilePreviewPayload => {
+    'workspace.previewFile': (input): WorkspaceFilePreviewPayload | Promise<WorkspaceFilePreviewPayload> => {
       const botId = text(input.botId, 'botId', 200);
       const fileToken = optionalText(input.fileToken, 'fileToken', 200);
       const requestedRaw =
@@ -275,6 +279,10 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
       const isEpub = ext === '.epub';
       const isHtml = ext === '.html' || ext === '.htm';
       let renderedHtml: string | undefined;
+      let skippedAssets: SkippedHtmlAssetInfo[] | undefined;
+      let deferredAssets: DeferredHtmlAssetDescriptor[] | undefined;
+      let optimizedAssetCount: number | undefined;
+      let pendingRemoteHtmlBundle: ReturnType<typeof bundleWorkspaceHtmlPreviewAsync> | undefined;
 
       let body: UnifiedFilePreviewBody;
       if (isVideo) {
@@ -347,24 +355,39 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
           body = { ...body, truncated: true };
         }
         if (body.previewKind === 'html' && typeof body.text === 'string' && !body.truncated && matchedRoot) {
-          const bundled = bundleWorkspaceHtmlPreview({
-            rootPath: matchedRoot.root,
-            relPath,
-            name,
-            rawHtml: body.text,
-            isRemote,
-            isExcluded: isExcludedForInput ? (abs) => Boolean(isExcludedForInput(botId, abs, input)) : undefined,
-          });
-          renderedHtml = bundled.html;
-          body = {
-            ...body,
-            ...(bundled.blockedExternalCount > 0
-              ? {
-                  blockedExternalCount: bundled.blockedExternalCount,
-                  blockedExternalOrigins: bundled.blockedExternalOrigins,
-                }
-              : {}),
-          };
+          if (isRemote) {
+            pendingRemoteHtmlBundle = bundleWorkspaceHtmlPreviewAsync({
+              rootPath: matchedRoot.root,
+              relPath,
+              name,
+              rawHtml: body.text,
+              isRemote: true,
+              preferDeferredAssets: input.preferDeferredAssets === true,
+              dataRoot,
+              scopeId: botId,
+              isExcluded: isExcludedForInput ? (abs) => Boolean(isExcludedForInput(botId, abs, input)) : undefined,
+            });
+          } else {
+            const bundled = bundleWorkspaceHtmlPreview({
+              rootPath: matchedRoot.root,
+              relPath,
+              name,
+              rawHtml: body.text,
+              isRemote: false,
+              isExcluded: isExcludedForInput ? (abs) => Boolean(isExcludedForInput(botId, abs, input)) : undefined,
+            });
+            renderedHtml = bundled.html;
+            if (bundled.skippedAssets && bundled.skippedAssets.length > 0) skippedAssets = bundled.skippedAssets;
+            body = {
+              ...body,
+              ...(bundled.blockedExternalCount > 0
+                ? {
+                    blockedExternalCount: bundled.blockedExternalCount,
+                    blockedExternalOrigins: bundled.blockedExternalOrigins,
+                  }
+                : {}),
+            };
+          }
         }
       } else {
         const textCap = isRemote ? MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES : MAX_INLINE_TEXT_PREVIEW_BYTES;
@@ -394,8 +417,14 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
           body.previewKind === 'html' ||
           (body.previewKind === 'image' && ext === '.svg' && typeof body.text === 'string'));
 
-      return {
-        ...body,
+      const buildResult = (override?: {
+        body: UnifiedFilePreviewBody;
+        renderedHtml?: string;
+        skippedAssets?: SkippedHtmlAssetInfo[];
+        deferredAssets?: DeferredHtmlAssetDescriptor[];
+        optimizedAssetCount?: number;
+      }): WorkspaceFilePreviewPayload => ({
+        ...(override?.body ?? body),
         path: isRemote ? displayPath : realPath,
         ...(relPath ? { relativePath: relPath } : {}),
         displayPath,
@@ -407,8 +436,44 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         editable,
         ...(isExternal ? { isExternal: true } : {}),
         ...(fileToken ? { fileToken } : {}),
-        ...(renderedHtml !== undefined ? { renderedHtml } : {}),
-      };
+        ...((override?.renderedHtml ?? renderedHtml) !== undefined
+          ? { renderedHtml: override?.renderedHtml ?? renderedHtml }
+          : {}),
+        ...((override?.skippedAssets ?? skippedAssets)
+          ? { skippedAssets: override?.skippedAssets ?? skippedAssets }
+          : {}),
+        ...((override?.deferredAssets ?? deferredAssets)
+          ? { deferredAssets: override?.deferredAssets ?? deferredAssets }
+          : {}),
+        ...((override?.optimizedAssetCount ?? optimizedAssetCount)
+          ? { optimizedAssetCount: override?.optimizedAssetCount ?? optimizedAssetCount }
+          : {}),
+      });
+
+      if (pendingRemoteHtmlBundle) {
+        return pendingRemoteHtmlBundle.then((bundled) =>
+          buildResult({
+            body: {
+              ...body,
+              ...(bundled.blockedExternalCount > 0
+                ? {
+                    blockedExternalCount: bundled.blockedExternalCount,
+                    blockedExternalOrigins: bundled.blockedExternalOrigins,
+                  }
+                : {}),
+            },
+            renderedHtml: bundled.html,
+            skippedAssets:
+              bundled.skippedAssets && bundled.skippedAssets.length > 0 ? bundled.skippedAssets : undefined,
+            deferredAssets:
+              bundled.deferredAssets && bundled.deferredAssets.length > 0 ? bundled.deferredAssets : undefined,
+            optimizedAssetCount:
+              bundled.optimizedAssetCount && bundled.optimizedAssetCount > 0 ? bundled.optimizedAssetCount : undefined,
+          }),
+        );
+      }
+
+      return buildResult();
     },
 
     'workspace.downloadInit': (input) => {

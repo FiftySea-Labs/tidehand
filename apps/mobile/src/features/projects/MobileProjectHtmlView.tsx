@@ -1,9 +1,9 @@
 import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AdaptiveSheetModal } from '../../components/AdaptiveSheetFrame';
 import { Reicon } from '../../components/Reicon';
-import { SandboxedWebView } from '../../components/rich-content/SandboxedWebView';
+import { SandboxedWebView, type SandboxedWebViewHandle } from '../../components/rich-content/SandboxedWebView';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import {
@@ -13,6 +13,7 @@ import {
 } from '../attention/attentionStore';
 import type { MobileProjectFileReadResult } from './projectClient';
 import type { MobileProjectHtmlRenderResult } from './projectMediaClient';
+import { useMobileHtmlDeferredAssets } from './useMobileHtmlDeferredAssets';
 
 /**
  * Renders a Project `.html` / `.htm` file in TideHand's zero-egress `SandboxedWebView`
@@ -30,6 +31,7 @@ export function MobileProjectHtmlView(props: {
   supportsV2?: boolean;
   isOnline?: boolean;
   onRenderHtml?: (relPath: string, draftHtml?: string) => Promise<MobileProjectHtmlRenderResult>;
+  onDownloadAsset?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
   onRenderedHtmlChange?: (bundledHtml: string | null) => void;
   onShareHtml?: () => void;
 }) {
@@ -43,6 +45,7 @@ export function MobileProjectHtmlView(props: {
     supportsV2,
     isOnline,
     onRenderHtml,
+    onDownloadAsset,
     onRenderedHtmlChange,
     onShareHtml,
   } = props;
@@ -53,6 +56,10 @@ export function MobileProjectHtmlView(props: {
   const [height, setHeight] = useState(isWide ? 620 : 480);
   const [hasMeasuredHeight, setHasMeasuredHeight] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [inlineReadyTick, setInlineReadyTick] = useState(0);
+  const [modalReadyTick, setModalReadyTick] = useState(0);
+  const inlineWebViewRef = useRef<SandboxedWebViewHandle | null>(null);
+  const modalWebViewRef = useRef<SandboxedWebViewHandle | null>(null);
 
   // Strictly reset ephemeral external-asset permission and bundle cache ONLY when switching files.
   useEffect(() => {
@@ -60,6 +67,8 @@ export function MobileProjectHtmlView(props: {
     setRendered(null);
     setFullscreen(false);
     setHasMeasuredHeight(false);
+    setInlineReadyTick(0);
+    setModalReadyTick(0);
     onRenderedHtmlChange?.(null);
   }, [file.relPath, onRenderedHtmlChange]);
 
@@ -120,17 +129,53 @@ export function MobileProjectHtmlView(props: {
 
   const themeCss = useMemo(() => buildMobileArtifactThemeCss(theme), [theme]);
 
+  const activeDeferredAssets = useMemo(() => {
+    if (!rendered || rendered.relPath !== file.relPath) return [];
+    return rendered.deferredAssets ?? [];
+  }, [file.relPath, rendered]);
+
+  const activeSkippedAssets = useMemo(() => {
+    if (!rendered || rendered.relPath !== file.relPath) return [];
+    return rendered.skippedAssets ?? [];
+  }, [file.relPath, rendered]);
+
+  const optimizedAssetCount = rendered && rendered.relPath === file.relPath ? (rendered.optimizedAssetCount ?? 0) : 0;
+
+  const hasDeferredAssets = activeDeferredAssets.length > 0;
+
+  const inlineHydration = useMobileHtmlDeferredAssets({
+    scopeKey: `${file.relPath}:${file.sha256 ?? ''}:${allowExternalAssets ? 'ext' : 'off'}`,
+    deferredAssets: activeDeferredAssets,
+    isOnline: Boolean(isOnline),
+    readyTick: inlineReadyTick,
+    webViewRef: inlineWebViewRef,
+    onDownloadAsset,
+  });
+
+  useMobileHtmlDeferredAssets({
+    scopeKey: `modal:${file.relPath}:${file.sha256 ?? ''}:${allowExternalAssets ? 'ext' : 'off'}`,
+    deferredAssets: fullscreen ? activeDeferredAssets : [],
+    isOnline: Boolean(isOnline),
+    readyTick: fullscreen ? modalReadyTick : 0,
+    webViewRef: modalWebViewRef,
+    onDownloadAsset,
+  });
+
   const sandboxedHtml = useMemo(
     () =>
       buildSandboxedArtifactHtml(effectiveHtml, {
         themeCss,
         enableResizeBridge: true,
         allowExternalAssets,
+        allowBlobAssets: hasDeferredAssets,
+        includeDeferredHydrationBridge: hasDeferredAssets,
       }),
-    [allowExternalAssets, effectiveHtml, themeCss],
+    [allowExternalAssets, effectiveHtml, hasDeferredAssets, themeCss],
   );
 
   const showExternalRail = externalInfo.count > 0 || allowExternalAssets;
+  const showHydrationRail = inlineHydration.hydrating || inlineHydration.failedCount > 0;
+  const showSkippedRail = activeSkippedAssets.length > 0;
 
   return (
     <View style={styles.root}>
@@ -181,12 +226,59 @@ export function MobileProjectHtmlView(props: {
         </View>
       ) : null}
 
+      {showHydrationRail ? (
+        <View
+          style={[styles.externalRail, { borderLeftColor: inlineHydration.failedCount > 0 ? c.warning : c.accent }]}
+        >
+          <View style={styles.externalCopyRow}>
+            {inlineHydration.hydrating ? (
+              <ActivityIndicator size="small" color={c.accent} />
+            ) : (
+              <Reicon name="alertCircle" color={c.warning} size={13} boxSize={16} />
+            )}
+            <Text style={[styles.externalText, { color: c.text }]}>
+              {inlineHydration.hydrating
+                ? tMobile(language, 'mobile.projects.htmlHydratingAssets', {
+                    loaded: inlineHydration.loadedCount,
+                    total: inlineHydration.totalCount,
+                  })
+                : tMobile(language, 'mobile.projects.htmlHydrationFailed', {
+                    count: inlineHydration.failedCount,
+                  })}
+            </Text>
+            {!inlineHydration.hydrating && inlineHydration.failedCount > 0 ? (
+              <Pressable
+                onPress={inlineHydration.retry}
+                style={[styles.railBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+              >
+                <Text style={[styles.railBtnText, { color: c.text }]}>
+                  {tMobile(language, 'mobile.projects.htmlHydrationRetry')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
+      {showSkippedRail ? (
+        <View style={[styles.externalRail, { borderLeftColor: c.warning }]}>
+          <View style={styles.externalCopyRow}>
+            <Reicon name="alertCircle" color={c.warning} size={13} boxSize={16} />
+            <Text style={[styles.externalText, { color: c.muted }]}>
+              {tMobile(language, 'mobile.projects.htmlLocalAssetsSkipped', { count: activeSkippedAssets.length })}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
       <View style={[styles.stageShell, { borderColor: c.border, backgroundColor: c.surface }]}>
         <View style={[styles.stageSubBar, { borderBottomColor: c.border, backgroundColor: c.surfaceL2 }]}>
           <Text style={[styles.stageMeta, { color: c.muted }]}>
             {allowExternalAssets
               ? tMobile(language, 'mobile.projects.htmlBadgeExternal')
-              : tMobile(language, 'mobile.projects.htmlBadgeOffline')}
+              : optimizedAssetCount > 0
+                ? tMobile(language, 'mobile.projects.htmlOptimizedBadge', { count: optimizedAssetCount })
+                : tMobile(language, 'mobile.projects.htmlBadgeOffline')}
           </Text>
           <Pressable onPress={() => setFullscreen(true)} hitSlop={8} style={styles.expandBtn}>
             <Reicon name="arrowUpRight" color={c.textSecondary} size={13} boxSize={16} />
@@ -203,7 +295,8 @@ export function MobileProjectHtmlView(props: {
         ) : (
           <View style={{ height, backgroundColor: c.surface }}>
             <SandboxedWebView
-              key={`${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}`}
+              ref={inlineWebViewRef}
+              key={`${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}:${hasDeferredAssets ? 'def' : 'in'}`}
               language={language}
               originWhitelist={['about:blank', 'data:*']}
               source={{ html: sandboxedHtml }}
@@ -211,6 +304,7 @@ export function MobileProjectHtmlView(props: {
               domStorageEnabled={false}
               allowFileAccess={false}
               mixedContentMode="never"
+              onLoadEnd={() => setInlineReadyTick((v) => v + 1)}
               onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
               onMessage={(ev) => {
                 try {
@@ -240,7 +334,8 @@ export function MobileProjectHtmlView(props: {
         </View>
         <View style={{ flex: 1, minHeight: 460, backgroundColor: c.surface }}>
           <SandboxedWebView
-            key={`full:${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}`}
+            ref={modalWebViewRef}
+            key={`full:${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}:${hasDeferredAssets ? 'def' : 'in'}`}
             slotPriority="modal"
             language={language}
             originWhitelist={['about:blank', 'data:*']}
@@ -249,6 +344,7 @@ export function MobileProjectHtmlView(props: {
             domStorageEnabled={false}
             allowFileAccess={false}
             mixedContentMode="never"
+            onLoadEnd={() => setModalReadyTick((v) => v + 1)}
             onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
             style={{ flex: 1, backgroundColor: c.surface }}
           />

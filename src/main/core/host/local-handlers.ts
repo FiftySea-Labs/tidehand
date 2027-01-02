@@ -9,7 +9,7 @@ import { isSystemPermissionSettingsArea } from '../../../shared/system-permissio
 import { findArtifactByRunAndName, queryArtifactsByRunId } from '../../storage/domain-indexed-queries';
 import { STORE_TABLES } from '../../../shared/store-tables';
 import { providerPreset } from '../../../shared/provider-presets';
-import { registerArtifactView } from '../../desktop/artifact-sandbox';
+import { registerArtifactView, releaseArtifactView } from '../../desktop/artifact-sandbox';
 import { registerMcpAppView } from '../../desktop/mcp-sandbox';
 import { registerPreviewBuffer, registerPreviewFile, registerPreviewFromDataUrl } from '../../desktop/preview-protocol';
 import { classifyAttachment } from '../../domains/attachments';
@@ -25,6 +25,11 @@ import { validateImageBuffer } from '../../domains/image-validation';
 import { PROJECT_AUDIO_EXT_MIMES } from '../../domains/projects/audio-transcribe';
 import { compileProjectDocuments } from '../../domains/projects/compile-export';
 import { buildProjectExportHtmlFromDisk } from '../../domains/projects/export';
+import {
+  MAX_LOCAL_HTML_BUNDLE_BYTES,
+  prepareProjectHtmlProtocolView,
+  prepareWorkspaceHtmlProtocolView,
+} from '../../domains/projects/html-preview-bundle';
 import { getOrCreateProjectThumb, PROJECT_IMAGE_EXT_MIMES } from '../../domains/projects/media';
 import { within } from '../../domains/skills';
 import { isSensitiveWorkspacePath } from '../../domains/turn-changes';
@@ -171,6 +176,128 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
       const allowExternalAssets = input.allowExternalAssets === true;
       return registerArtifactView(input.html, themeCss, { allowExternalAssets });
+    },
+
+    'artifactSandbox.releaseView': (input) => {
+      const id = typeof input.id === 'string' ? input.id.trim() : '';
+      return { released: id ? releaseArtifactView(id) : false };
+    },
+
+    'artifactSandbox.registerProjectFile': (input) => {
+      const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : '';
+      const rawRelPath = typeof input.relPath === 'string' ? input.relPath.trim() : '';
+      if (!projectId || !rawRelPath) throw new HostError('INVALID_INPUT');
+      const project = store.get<ProjectRecord>(STORE_TABLES.projects, projectId);
+      if (!project) throw new HostError('PROJECT_NOT_FOUND', { projectId });
+      const excludedSubdirs = Array.isArray(input.excludedSubdirs)
+        ? input.excludedSubdirs.filter((d): d is string => typeof d === 'string')
+        : [];
+      const draftHtml = typeof input.draftHtml === 'string' ? input.draftHtml : undefined;
+      const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
+      const allowExternalAssets = input.allowExternalAssets === true;
+
+      const prepared = prepareProjectHtmlProtocolView(project, rawRelPath, {
+        draftHtml,
+        excludedSubdirs,
+      });
+      const registered = registerArtifactView(prepared.html, themeCss, {
+        allowExternalAssets,
+        viewId: prepared.viewId,
+        assets: prepared.assets,
+        hostScope: 'local',
+      });
+      return {
+        id: registered.id,
+        url: registered.url,
+        relPath: prepared.relPath,
+        name: prepared.name,
+        bytes: prepared.bytes,
+        protocolAssetCount: prepared.protocolAssetCount,
+        inlinedAssetCount: prepared.inlinedAssetCount,
+        inlinedRelPaths: prepared.inlinedRelPaths,
+        missingLocalAssets: prepared.missingLocalAssets,
+        skippedAssets: prepared.skippedAssets,
+        blockedExternalCount: prepared.blockedExternalCount,
+        blockedExternalOrigins: prepared.blockedExternalOrigins,
+        truncated: prepared.truncated,
+      };
+    },
+
+    'artifactSandbox.registerWorkspaceFile': async (input) => {
+      if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
+      const fileToken =
+        typeof input.fileToken === 'string' && input.fileToken.trim() ? input.fileToken.trim() : undefined;
+      const sessionId =
+        typeof input.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : undefined;
+      const requested =
+        typeof input.path === 'string' && input.path.trim()
+          ? input.path.trim()
+          : typeof input.relativePath === 'string' && input.relativePath.trim()
+            ? input.relativePath.trim()
+            : '';
+      if (!fileToken && !requested) throw new HostError('INVALID_INPUT');
+      if (!domains.resolveWorkspacePath) throw new HostError('ACTION_UNSUPPORTED');
+      const resolved = domains.resolveWorkspacePath(input.botId.trim(), requested, false, {
+        ...(fileToken ? { fileToken } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      });
+      if (
+        isHardBlockedPreviewPath(resolved.realPath, resolved.relPath || undefined, {
+          dataRoot: root,
+          workspacePath: resolved.matchedRoot.root,
+        })
+      ) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED');
+      }
+      const fileName = basename(resolved.realPath);
+      const ext = extname(fileName).toLowerCase();
+      if (ext !== '.html' && ext !== '.htm') {
+        throw new HostError('INVALID_FIELD', { field: 'path', reason: 'Expected an .html or .htm file.' });
+      }
+      const draftHtml = typeof input.draftHtml === 'string' ? input.draftHtml : undefined;
+      let rawHtml: string;
+      if (draftHtml !== undefined) {
+        if (Buffer.byteLength(draftHtml, 'utf8') > MAX_LOCAL_HTML_BUNDLE_BYTES) {
+          throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_LOCAL_HTML_BUNDLE_BYTES });
+        }
+        rawHtml = draftHtml;
+      } else {
+        const info = statSync(resolved.realPath);
+        if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
+        if (info.size > MAX_LOCAL_HTML_BUNDLE_BYTES) {
+          throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_LOCAL_HTML_BUNDLE_BYTES });
+        }
+        rawHtml = await readFile(resolved.realPath, 'utf8');
+      }
+      const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
+      const allowExternalAssets = input.allowExternalAssets === true;
+      const prepared = prepareWorkspaceHtmlProtocolView({
+        rootPath: resolved.matchedRoot.root,
+        relPath: resolved.relPath || fileName,
+        name: fileName,
+        rawHtml,
+      });
+      const registered = registerArtifactView(prepared.html, themeCss, {
+        allowExternalAssets,
+        viewId: prepared.viewId,
+        assets: prepared.assets,
+        hostScope: 'local',
+      });
+      return {
+        id: registered.id,
+        url: registered.url,
+        relPath: prepared.relPath,
+        name: prepared.name,
+        bytes: prepared.bytes,
+        protocolAssetCount: prepared.protocolAssetCount,
+        inlinedAssetCount: prepared.inlinedAssetCount,
+        inlinedRelPaths: prepared.inlinedRelPaths,
+        missingLocalAssets: prepared.missingLocalAssets,
+        skippedAssets: prepared.skippedAssets,
+        blockedExternalCount: prepared.blockedExternalCount,
+        blockedExternalOrigins: prepared.blockedExternalOrigins,
+        truncated: prepared.truncated,
+      };
     },
 
     'shareImage.renderPng': async (input) => {

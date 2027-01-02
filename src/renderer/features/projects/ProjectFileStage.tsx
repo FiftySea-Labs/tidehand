@@ -971,24 +971,13 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
                           file={f()}
                           isMarkdownFile={isMarkdownFile()}
                           isHtmlFile={htmlPreview.isHtmlFile()}
-                          htmlOversized={htmlPreview.isOversizedError()}
-                          renderedHtml={htmlPreview.renderedHtml()}
-                          htmlBlockedExternalCount={htmlPreview.externalInfo().count}
-                          htmlBlockedExternalOrigins={htmlPreview.externalInfo().origins}
-                          allowExternalAssets={htmlPreview.allowExternalAssets()}
-                          htmlReloadSeq={htmlPreview.reloadSeq()}
-                          htmlExpandSeq={htmlPreview.expandSeq()}
-                          onToggleAllowExternalAssets={(next) => htmlPreview.setAllowExternalAssets(next)}
-                          onOpenExternalHtml={
-                            !remote.isRemote() ? () => htmlPreview.openExternal(f().relPath) : undefined
-                          }
-                          onSwitchHtmlToSource={() => {
+                          htmlState={htmlPreview.stageState(f().relPath, () => {
                             if (canEditCurrentFile()) startEdit('source');
                             else {
                               setEditDraft(f().content ?? '');
                               setDocMode('source');
                             }
-                          }}
+                          })}
                           canEditCurrentFile={canEditCurrentFile()}
                           dailyJournalEnabled={props.dailyJournalEnabled}
                           documentTemplates={props.manifest?.documentTemplates}
@@ -1080,6 +1069,9 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
                           <ProjectHtmlStageView
                             title={f().name}
                             html={htmlPreview.renderedHtml() ?? f().content ?? ''}
+                            sandboxUrl={htmlPreview.sandboxUrl()}
+                            registerError={htmlPreview.registerError()}
+                            skippedAssets={htmlPreview.skippedAssets()}
                             oversized={htmlPreview.isOversizedError()}
                             allowExternalAssets={htmlPreview.allowExternalAssets()}
                             blockedExternalCount={htmlPreview.externalInfo().count}
@@ -1094,6 +1086,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
                               setEditDraft(f().content ?? '');
                               setDocMode('source');
                             }}
+                            onRetry={() => htmlPreview.reload()}
                           />
                         </Show>
                       </Match>

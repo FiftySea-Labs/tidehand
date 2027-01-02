@@ -1,3 +1,4 @@
+import type { SkippedHtmlAssetInfo } from '@tidehand/remote-protocol';
 import { For, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
@@ -49,6 +50,9 @@ export function ProjectExternalConflictBanner(props: {
 export function ProjectHtmlStageView(props: {
   title: string;
   html: string;
+  sandboxUrl?: string;
+  registerError?: string;
+  skippedAssets?: readonly SkippedHtmlAssetInfo[];
   oversized?: boolean;
   allowExternalAssets?: boolean;
   blockedExternalCount?: number;
@@ -58,6 +62,7 @@ export function ProjectHtmlStageView(props: {
   onToggleAllowExternalAssets?: (next: boolean) => void;
   onOpenExternal?: () => void;
   onSwitchToSource?: () => void;
+  onRetry?: () => void;
 }) {
   const { t } = usePreferences();
 
@@ -88,6 +93,9 @@ export function ProjectHtmlStageView(props: {
           variant="stage"
           title={props.title}
           html={props.html}
+          preRegisteredUrl={props.sandboxUrl}
+          preRegisteredError={props.registerError}
+          skippedAssets={props.skippedAssets}
           allowExternalAssets={props.allowExternalAssets}
           blockedExternalCount={props.blockedExternalCount}
           blockedExternalOrigins={props.blockedExternalOrigins}
@@ -95,6 +103,8 @@ export function ProjectHtmlStageView(props: {
           expandSeq={props.expandSeq}
           onToggleAllowExternalAssets={props.onToggleAllowExternalAssets}
           onOpenExternal={props.onOpenExternal}
+          onSwitchToSource={props.onSwitchToSource}
+          onRetry={props.onRetry}
           onNotice={(msg) => toast.info(msg)}
         />
       </div>

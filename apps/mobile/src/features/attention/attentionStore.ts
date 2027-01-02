@@ -638,12 +638,20 @@ export function buildMobileArtifactThemeCss(theme: MobileArtifactThemeInput): st
  */
 export function buildSandboxedArtifactHtml(
   rawHtml: string,
-  options?: { themeCss?: string; enableResizeBridge?: boolean; allowExternalAssets?: boolean },
+  options?: {
+    themeCss?: string;
+    enableResizeBridge?: boolean;
+    allowExternalAssets?: boolean;
+    allowBlobAssets?: boolean;
+    includeDeferredHydrationBridge?: boolean;
+  },
 ): string {
   return buildSandboxedArtifactDocument(rawHtml, {
     themeCss: options?.themeCss,
     ...(options?.enableResizeBridge ? { guardScript: MOBILE_ARTIFACT_RESIZE_GUARD_SCRIPT } : {}),
     allowExternalAssets: options?.allowExternalAssets === true,
+    allowBlobAssets: options?.allowBlobAssets === true,
+    includeDeferredHydrationBridge: options?.includeDeferredHydrationBridge === true,
   });
 }
 

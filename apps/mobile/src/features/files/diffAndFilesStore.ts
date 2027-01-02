@@ -1,4 +1,10 @@
-import { RemoteProtocolError, type RemoteRpcClient, type TransportMode } from '@tidehand/remote-protocol';
+import {
+  RemoteProtocolError,
+  type DeferredHtmlAssetDescriptor,
+  type RemoteRpcClient,
+  type SkippedHtmlAssetInfo,
+  type TransportMode,
+} from '@tidehand/remote-protocol';
 import { computeMobileSha256Hex } from '../media/nativeFileIo';
 import { resolveMobileDownloadConcurrency } from '../media/transferClient';
 
@@ -473,6 +479,9 @@ export interface MobileWorkspacePreviewFileResult {
   dataUrl?: string;
   text?: string;
   renderedHtml?: string;
+  skippedAssets?: SkippedHtmlAssetInfo[];
+  deferredAssets?: DeferredHtmlAssetDescriptor[];
+  optimizedAssetCount?: number;
   language?: string;
   truncated?: boolean;
   sheet?: { activeSheet: string; sheets: string[]; rows: string[][]; truncated?: boolean };

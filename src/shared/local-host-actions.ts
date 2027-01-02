@@ -36,6 +36,8 @@ export const LOCAL_PREFIX_REMOTE_EXCLUSIONS: ReadonlySet<string> = new Set([
   'settings.getOverview',
   'settings.getQuietHours',
   'settings.setQuietHours',
+  'artifactSandbox.registerProjectFile',
+  'artifactSandbox.registerWorkspaceFile',
 ]);
 
 export const LOCAL_ALWAYS_ACTIONS: ReadonlySet<string> = new Set([

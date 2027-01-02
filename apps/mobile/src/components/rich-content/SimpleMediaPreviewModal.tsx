@@ -29,7 +29,9 @@ import { shareFileSafely } from '../../features/media/safeSharing';
 import { mobileToast } from '../toast';
 import { NativeSelectableDocumentView } from '../selection/NativeSelectableDocumentView';
 import { SelectionActionDock } from '../selection/SelectionActionDock';
-import { SandboxedWebView } from './SandboxedWebView';
+import type { DeferredHtmlAssetDescriptor, SkippedHtmlAssetInfo } from '@tidehand/remote-protocol';
+import { SandboxedWebView, type SandboxedWebViewHandle } from './SandboxedWebView';
+import { useMobileHtmlDeferredAssets } from '../../features/projects/useMobileHtmlDeferredAssets';
 import {
   buildMobileArtifactThemeCss,
   buildSandboxedArtifactHtml,
@@ -66,6 +68,10 @@ export interface MobileArtifactPreviewPayload {
   lineEnd?: number;
   text?: string;
   localUri?: string;
+  deferredAssets?: DeferredHtmlAssetDescriptor[];
+  skippedAssets?: SkippedHtmlAssetInfo[];
+  optimizedAssetCount?: number;
+  onDownloadDeferredAsset?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
   caption?: string;
   width?: number;
   height?: number;
@@ -182,6 +188,8 @@ export function SimpleMediaPreviewModal(props: {
   const [payload, clearRetainedPayload] = useRetainedModalValue(props.payload);
   const sheetWasVisibleRef = useRef(false);
   const [waitingSheetDismissForLightbox, setWaitingSheetDismissForLightbox] = useState(false);
+  const htmlWebViewRef = useRef<SandboxedWebViewHandle | null>(null);
+  const [htmlReadyTick, setHtmlReadyTick] = useState(0);
 
   useEffect(() => {
     setViewMode('preview');
@@ -189,7 +197,22 @@ export function SimpleMediaPreviewModal(props: {
     setMoreMenuOpen(false);
     setSelectedText('');
     setSelectionCommand(null);
+    setHtmlReadyTick(0);
   }, [props.payload?.localUri, props.payload?.name, props.payload?.kind]);
+
+  const activeHtmlDeferred = useMemo(
+    () => (payload?.kind === 'html' ? (payload.deferredAssets ?? []) : []),
+    [payload?.deferredAssets, payload?.kind],
+  );
+  const hasHtmlDeferred = activeHtmlDeferred.length > 0;
+  const htmlHydration = useMobileHtmlDeferredAssets({
+    scopeKey: `${payload?.displayPath ?? payload?.name ?? ''}:${payload?.kind ?? ''}`,
+    deferredAssets: props.payload && viewMode === 'preview' ? activeHtmlDeferred : [],
+    isOnline: true,
+    readyTick: props.payload && viewMode === 'preview' ? htmlReadyTick : 0,
+    webViewRef: htmlWebViewRef,
+    onDownloadAsset: payload?.onDownloadDeferredAsset,
+  });
 
   const { width: windowWidth } = useReliableWindowDimensions();
   const isCompactHeader = windowWidth < 600;
@@ -745,18 +768,77 @@ export function SimpleMediaPreviewModal(props: {
               ]}
             >
               <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                {tMobile(props.language, 'mobile.workspace.zeroEgressCspSandboxExternal')}
+                {payload.optimizedAssetCount && payload.optimizedAssetCount > 0
+                  ? tMobile(props.language, 'mobile.projects.htmlOptimizedBadge', {
+                      count: payload.optimizedAssetCount,
+                    })
+                  : tMobile(props.language, 'mobile.workspace.zeroEgressCspSandboxExternal')}
               </Text>
             </View>
+            {htmlHydration.hydrating || htmlHydration.failedCount > 0 ? (
+              <View
+                style={[
+                  styles.noticeBar,
+                  {
+                    backgroundColor: theme.colors.surface,
+                    borderBottomColor: theme.colors.border,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  },
+                ]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12, flex: 1 }}>
+                  {htmlHydration.hydrating
+                    ? tMobile(props.language, 'mobile.projects.htmlHydratingAssets', {
+                        loaded: htmlHydration.loadedCount,
+                        total: htmlHydration.totalCount,
+                      })
+                    : tMobile(props.language, 'mobile.projects.htmlHydrationFailed', {
+                        count: htmlHydration.failedCount,
+                      })}
+                </Text>
+                {!htmlHydration.hydrating && htmlHydration.failedCount > 0 ? (
+                  <Pressable onPress={htmlHydration.retry} hitSlop={6}>
+                    <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                      {tMobile(props.language, 'mobile.projects.htmlHydrationRetry')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+            {payload.skippedAssets && payload.skippedAssets.length > 0 ? (
+              <View
+                style={[
+                  styles.noticeBar,
+                  { backgroundColor: theme.colors.surface, borderBottomColor: theme.colors.border },
+                ]}
+              >
+                <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                  {tMobile(props.language, 'mobile.projects.htmlLocalAssetsSkipped', {
+                    count: payload.skippedAssets.length,
+                  })}
+                </Text>
+              </View>
+            ) : null}
             <SandboxedWebView
+              ref={htmlWebViewRef}
               slotPriority="modal"
               language={props.language}
               originWhitelist={['about:blank', 'data:*']}
-              source={{ html: buildSandboxedArtifactHtml(payload.text, { themeCss }) }}
+              source={{
+                html: buildSandboxedArtifactHtml(payload.text, {
+                  themeCss,
+                  allowBlobAssets: hasHtmlDeferred,
+                  includeDeferredHydrationBridge: hasHtmlDeferred,
+                }),
+              }}
               javaScriptEnabled
               domStorageEnabled={false}
               mixedContentMode="never"
               allowFileAccess={false}
+              onLoadEnd={() => setHtmlReadyTick((v) => v + 1)}
               onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
               style={{ flex: 1, backgroundColor: theme.colors.surface }}
             />
