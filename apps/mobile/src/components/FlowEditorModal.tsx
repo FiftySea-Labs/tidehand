@@ -19,7 +19,8 @@ import {
 import { canElevateRemotePrivilege, formatRemoteErrorMessage, isOwnerAcl } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import { AvatarPickerSheet } from './AvatarPickerSheet';
+import { useModalStepBack } from '../features/navigation/useModalStepBack';
+import { AvatarPickerContent } from './AvatarPickerSheet';
 import { MobileFlowAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import {
@@ -290,166 +291,297 @@ export function FlowEditorModal(props: {
     }
   }
 
+  const handleFlowEditorRequestClose = useModalStepBack({
+    canStepBack: avatarPickerOpen,
+    onStepBack: () => setAvatarPickerOpen(false),
+    onClose: props.onClose,
+    busy,
+  });
+
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onRequestClose={handleFlowEditorRequestClose}
+      maxHeightRatio={0.9}
+    >
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {isEdit ? tMobile(props.language, 'mobile.flows.editFlow') : tMobile(props.language, 'mobile.flows.newFlow')}
-        </Text>
-        <Pressable onPress={props.onClose} hitSlop={8}>
+        {avatarPickerOpen ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(props.language, 'common.action.back')}
+            onPress={() => setAvatarPickerOpen(false)}
+            hitSlop={8}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}
+          >
+            <Reicon name="back" color={theme.colors.text} size={17} />
+            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }}>
+              {tMobile(props.language, 'common.avatar.edit')}
+            </Text>
+          </Pressable>
+        ) : (
+          <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
+            {isEdit
+              ? tMobile(props.language, 'mobile.flows.editFlow')
+              : tMobile(props.language, 'mobile.flows.newFlow')}
+          </Text>
+        )}
+        <Pressable onPress={() => (avatarPickerOpen ? setAvatarPickerOpen(false) : props.onClose())} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
         </Pressable>
       </View>
 
-      {errorText ? (
-        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
-          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
-        </View>
-      ) : null}
-
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 560 }}>
-        {!isEdit && templates.length > 0 ? (
-          <View style={{ gap: 8 }}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.flows.startFromATemplate')}
-            </Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {templates.map((tpl) => (
-                <Pressable
-                  key={tpl.id}
-                  onPress={() => applyTemplate(tpl)}
-                  style={[
-                    styles.templateChip,
-                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>{tpl.name}</Text>
-                  {tpl.description ? (
-                    <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
-                      {tpl.description}
-                    </Text>
-                  ) : null}
-                </Pressable>
-              ))}
-            </ScrollView>
-          </View>
-        ) : null}
-
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <Pressable
-            onPress={() => setAvatarPickerOpen(true)}
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}
+      {avatarPickerOpen ? (
+        <View style={{ maxHeight: 560 }}>
+          <AvatarPickerContent
+            active={props.visible && avatarPickerOpen}
+            language={props.language}
+            entity="flow"
+            entityId={props.flow?.id ?? (name.trim() || 'new-flow')}
+            name={name.trim() || 'F'}
+            value={avatar}
+            onUploadPhoto={uploadAvatar}
+            onChange={(next) => {
+              setAvatar(next);
+              setAvatarChanged(true);
+            }}
+          />
+          <View
+            style={{
+              paddingHorizontal: 16,
+              paddingVertical: 12,
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: theme.colors.border,
+            }}
           >
-            <MobileFlowAvatar
-              flow={{
-                id: props.flow?.id ?? (name.trim() || 'new-flow'),
-                name: name.trim() || 'F',
-                avatar,
-              }}
-              size={48}
-              hero={props.visible && !avatarPickerOpen}
-              cutoutColor={theme.colors.surface}
-            />
-            <View style={{ gap: 2 }}>
-              <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
-                {tMobile(props.language, 'common.avatar.title')}
-              </Text>
-              <Text style={{ color: theme.colors.action, fontSize: 12.5, fontWeight: '500' }}>
-                {tMobile(props.language, 'common.avatar.edit')}
-              </Text>
-            </View>
-          </Pressable>
-        </View>
-
-        <View style={{ gap: 6 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.flows.flowName')}
-          </Text>
-          <TextInput
-            maxLength={120}
-            value={name}
-            onChangeText={setName}
-            placeholder={tMobile(props.language, 'mobile.flows.eGDailyReleaseSummary')}
-            placeholderTextColor={theme.colors.muted}
-            style={[
-              styles.input,
-              { backgroundColor: theme.colors.background, borderColor: theme.colors.border, color: theme.colors.text },
-            ]}
-          />
-        </View>
-
-        <View style={{ gap: 6 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.flows.goal')}
-          </Text>
-          <TextInput
-            multiline
-            value={goal}
-            onChangeText={setGoal}
-            placeholder={tMobile(props.language, 'mobile.flows.describeWhatThisFlowProduces')}
-            placeholderTextColor={theme.colors.muted}
-            style={[
-              styles.input,
-              {
-                minHeight: 72,
-                textAlignVertical: 'top',
-                backgroundColor: theme.colors.background,
-                borderColor: theme.colors.border,
-                color: theme.colors.text,
-              },
-            ]}
-          />
-        </View>
-
-        <View style={{ gap: 8 }}>
-          <View style={styles.rowBetween}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.flows.inputParametersOptional')}
-            </Text>
             <Pressable
-              onPress={() =>
-                setFields((prev) => [...prev, { name: '', type: 'text', required: false, optionsText: '' }])
-              }
-              hitSlop={6}
+              onPress={() => setAvatarPickerOpen(false)}
+              style={{
+                borderRadius: 14,
+                paddingVertical: 12,
+                alignItems: 'center',
+                backgroundColor: theme.colors.ctaNeutral,
+              }}
             >
-              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                + {tMobile(props.language, 'mobile.flows.addField')}
+              <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 15, fontWeight: '600' }}>
+                {tMobile(props.language, 'common.action.done')}
               </Text>
             </Pressable>
           </View>
+        </View>
+      ) : (
+        <>
+          {errorText ? (
+            <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
+              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
+            </View>
+          ) : null}
 
-          {fields.map((f, idx) => (
-            <View
-              key={`field-${idx}`}
-              style={[styles.fieldBox, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
-            >
-              <View style={styles.rowBetween}>
-                <TextInput
-                  value={f.name}
-                  onChangeText={(t) =>
-                    setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, name: t } : item)))
-                  }
-                  placeholder={tMobile(props.language, 'mobile.flows.fieldName')}
-                  placeholderTextColor={theme.colors.muted}
-                  style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
+          <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 560 }}>
+            {!isEdit && templates.length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.startFromATemplate')}
+                </Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                  {templates.map((tpl) => (
+                    <Pressable
+                      key={tpl.id}
+                      onPress={() => applyTemplate(tpl)}
+                      style={[
+                        styles.templateChip,
+                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>{tpl.name}</Text>
+                      {tpl.description ? (
+                        <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+                          {tpl.description}
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <Pressable
+                onPress={() => setAvatarPickerOpen(true)}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}
+              >
+                <MobileFlowAvatar
+                  flow={{
+                    id: props.flow?.id ?? (name.trim() || 'new-flow'),
+                    name: name.trim() || 'F',
+                    avatar,
+                  }}
+                  size={48}
+                  hero={props.visible && !avatarPickerOpen}
+                  cutoutColor={theme.colors.surface}
                 />
-                <Pressable onPress={() => setFields((prev) => prev.filter((_, i) => i !== idx))} hitSlop={6}>
-                  <Reicon name="x" color={theme.colors.muted} size={15} boxSize={18} />
+                <View style={{ gap: 2 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
+                    {tMobile(props.language, 'common.avatar.title')}
+                  </Text>
+                  <Text style={{ color: theme.colors.action, fontSize: 12.5, fontWeight: '500' }}>
+                    {tMobile(props.language, 'common.avatar.edit')}
+                  </Text>
+                </View>
+              </Pressable>
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.flows.flowName')}
+              </Text>
+              <TextInput
+                maxLength={120}
+                value={name}
+                onChangeText={setName}
+                placeholder={tMobile(props.language, 'mobile.flows.eGDailyReleaseSummary')}
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+            </View>
+
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.flows.goal')}
+              </Text>
+              <TextInput
+                multiline
+                value={goal}
+                onChangeText={setGoal}
+                placeholder={tMobile(props.language, 'mobile.flows.describeWhatThisFlowProduces')}
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    minHeight: 72,
+                    textAlignVertical: 'top',
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+            </View>
+
+            <View style={{ gap: 8 }}>
+              <View style={styles.rowBetween}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.inputParametersOptional')}
+                </Text>
+                <Pressable
+                  onPress={() =>
+                    setFields((prev) => [...prev, { name: '', type: 'text', required: false, optionsText: '' }])
+                  }
+                  hitSlop={6}
+                >
+                  <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                    + {tMobile(props.language, 'mobile.flows.addField')}
+                  </Text>
                 </Pressable>
               </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-                {FIELD_TYPE_CHOICES.map((t) => {
-                  const active = f.type === t;
+
+              {fields.map((f, idx) => (
+                <View
+                  key={`field-${idx}`}
+                  style={[
+                    styles.fieldBox,
+                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
+                  ]}
+                >
+                  <View style={styles.rowBetween}>
+                    <TextInput
+                      value={f.name}
+                      onChangeText={(t) =>
+                        setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, name: t } : item)))
+                      }
+                      placeholder={tMobile(props.language, 'mobile.flows.fieldName')}
+                      placeholderTextColor={theme.colors.muted}
+                      style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
+                    />
+                    <Pressable onPress={() => setFields((prev) => prev.filter((_, i) => i !== idx))} hitSlop={6}>
+                      <Reicon name="x" color={theme.colors.muted} size={15} boxSize={18} />
+                    </Pressable>
+                  </View>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+                    {FIELD_TYPE_CHOICES.map((t) => {
+                      const active = f.type === t;
+                      return (
+                        <Pressable
+                          key={t}
+                          onPress={() =>
+                            setFields((prev) =>
+                              prev.map((item, i) => (i === idx ? changeEditableFlowFieldType(item, t) : item)),
+                            )
+                          }
+                          style={[
+                            styles.miniChip,
+                            {
+                              backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                              borderColor: active ? theme.colors.accent : 'transparent',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 11.5 }}
+                          >
+                            {t}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                  {f.type === 'select' ? (
+                    <TextInput
+                      value={f.optionsText}
+                      onChangeText={(t) =>
+                        setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, optionsText: t } : item)))
+                      }
+                      placeholder={tMobile(props.language, 'mobile.flows.commaSeparatedOptions')}
+                      placeholderTextColor={theme.colors.muted}
+                      style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
+                    />
+                  ) : null}
+                  <View style={styles.rowBetween}>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                      {tMobile(props.language, 'mobile.flows.required')}
+                    </Text>
+                    <Switch
+                      value={f.required}
+                      onValueChange={(v) =>
+                        setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, required: v } : item)))
+                      }
+                      trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+                    />
+                  </View>
+                </View>
+              ))}
+            </View>
+
+            <View style={{ gap: 8 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.flows.outputFormat')}
+              </Text>
+              <View style={styles.chipRow}>
+                {(['markdown', 'table', 'json'] as const).map((m) => {
+                  const active = outputMode === m;
                   return (
                     <Pressable
-                      key={t}
-                      onPress={() =>
-                        setFields((prev) =>
-                          prev.map((item, i) => (i === idx ? changeEditableFlowFieldType(item, t) : item)),
-                        )
-                      }
+                      key={m}
+                      onPress={() => setOutputMode(m)}
                       style={[
-                        styles.miniChip,
+                        styles.chip,
                         {
                           backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
                           borderColor: active ? theme.colors.accent : 'transparent',
@@ -457,239 +589,172 @@ export function FlowEditorModal(props: {
                       ]}
                     >
                       <Text
-                        style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 11.5 }}
+                        style={{
+                          color: active ? theme.colors.accent : theme.colors.textSecondary,
+                          fontSize: 12.5,
+                          fontWeight: active ? '600' : '500',
+                        }}
                       >
-                        {t}
+                        {m.toUpperCase()}
                       </Text>
                     </Pressable>
                   );
                 })}
-              </ScrollView>
-              {f.type === 'select' ? (
-                <TextInput
-                  value={f.optionsText}
-                  onChangeText={(t) =>
-                    setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, optionsText: t } : item)))
-                  }
-                  placeholder={tMobile(props.language, 'mobile.flows.commaSeparatedOptions')}
-                  placeholderTextColor={theme.colors.muted}
-                  style={[styles.inlineInput, { color: theme.colors.text, borderColor: theme.colors.border }]}
-                />
-              ) : null}
-              <View style={styles.rowBetween}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                  {tMobile(props.language, 'mobile.flows.required')}
-                </Text>
-                <Switch
-                  value={f.required}
-                  onValueChange={(v) =>
-                    setFields((prev) => prev.map((item, i) => (i === idx ? { ...item, required: v } : item)))
-                  }
-                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-                />
               </View>
             </View>
-          ))}
-        </View>
 
-        <View style={{ gap: 8 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.flows.outputFormat')}
-          </Text>
-          <View style={styles.chipRow}>
-            {(['markdown', 'table', 'json'] as const).map((m) => {
-              const active = outputMode === m;
-              return (
-                <Pressable
-                  key={m}
-                  onPress={() => setOutputMode(m)}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                      borderColor: active ? theme.colors.accent : 'transparent',
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: active ? theme.colors.accent : theme.colors.textSecondary,
-                      fontSize: 12.5,
-                      fontWeight: active ? '600' : '500',
-                    }}
-                  >
-                    {m.toUpperCase()}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.flows.outputDescription')}
+              </Text>
+              <TextInput
+                multiline
+                value={outputSpec}
+                onChangeText={setOutputSpec}
+                placeholder={tMobile(props.language, 'mobile.flows.returnStructuredSummary')}
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    minHeight: 56,
+                    textAlignVertical: 'top',
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+            </View>
 
-        <View style={{ gap: 6 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.flows.outputDescription')}
-          </Text>
-          <TextInput
-            multiline
-            value={outputSpec}
-            onChangeText={setOutputSpec}
-            placeholder={tMobile(props.language, 'mobile.flows.returnStructuredSummary')}
-            placeholderTextColor={theme.colors.muted}
-            style={[
-              styles.input,
-              {
-                minHeight: 56,
-                textAlignVertical: 'top',
-                backgroundColor: theme.colors.background,
-                borderColor: theme.colors.border,
-                color: theme.colors.text,
-              },
-            ]}
-          />
-        </View>
-
-        <View style={{ gap: 6 }}>
-          <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {tMobile(props.language, 'mobile.flows.completionCriteria')}
-          </Text>
-          <TextInput
-            multiline
-            value={completion}
-            onChangeText={setCompletion}
-            placeholder={tMobile(props.language, 'mobile.flows.completeAllStepsCleanly')}
-            placeholderTextColor={theme.colors.muted}
-            style={[
-              styles.input,
-              {
-                minHeight: 52,
-                textAlignVertical: 'top',
-                backgroundColor: theme.colors.background,
-                borderColor: theme.colors.border,
-                color: theme.colors.text,
-              },
-            ]}
-          />
-        </View>
-
-        <View style={styles.rowBetween}>
-          <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-            {tMobile(props.language, 'mobile.flows.silentWhenNoUpdate')}
-          </Text>
-          <Switch
-            value={silentWhenNoUpdate}
-            onValueChange={setSilentWhenNoUpdate}
-            trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-          />
-        </View>
-
-        {ownerAccess ? (
-          <View style={{ gap: 14 }}>
-            <PermissionPolicyPicker
-              language={props.language}
-              entityKind="flow"
-              value={permissionPolicy}
-              baselinePolicy={
-                isEdit ? normalizeMobileExecutorPolicy('flow', props.flow?.permissionPolicy) : 'workspace_auto'
-              }
-              canElevate={canElevate}
-              disabled={busy}
-              onChange={setPermissionPolicy}
-            />
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.flows.completionCriteria')}
+              </Text>
+              <TextInput
+                multiline
+                value={completion}
+                onChangeText={setCompletion}
+                placeholder={tMobile(props.language, 'mobile.flows.completeAllStepsCleanly')}
+                placeholderTextColor={theme.colors.muted}
+                style={[
+                  styles.input,
+                  {
+                    minHeight: 52,
+                    textAlignVertical: 'top',
+                    backgroundColor: theme.colors.background,
+                    borderColor: theme.colors.border,
+                    color: theme.colors.text,
+                  },
+                ]}
+              />
+            </View>
 
             <View style={styles.rowBetween}>
               <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-                {tMobile(props.language, 'mobile.flows.allowWorkspaceWrite')}
+                {tMobile(props.language, 'mobile.flows.silentWhenNoUpdate')}
               </Text>
               <Switch
-                value={allowWorkspaceWrite}
-                disabled={busy || (!(isEdit && props.flow?.allowWorkspaceWrite === true) && !canElevate)}
-                onValueChange={(next) => {
-                  const baseline = isEdit && props.flow?.allowWorkspaceWrite === true;
-                  if (next && !baseline) {
-                    if (!canElevate) {
-                      setErrorText(tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege'));
-                      return;
-                    }
-                    void confirmMobileCapabilityEnable('workspaceWrite', props.language).then((ok) => {
-                      if (ok) setAllowWorkspaceWrite(true);
-                    });
-                    return;
-                  }
-                  setAllowWorkspaceWrite(next);
-                }}
+                value={silentWhenNoUpdate}
+                onValueChange={setSilentWhenNoUpdate}
                 trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
               />
             </View>
 
-            {!canElevate &&
-            ((isEdit ? normalizeMobileExecutorPolicy('flow', props.flow?.permissionPolicy) : 'workspace_auto') !==
-              'trusted' ||
-              !(isEdit && props.flow?.allowWorkspaceWrite === true)) ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
-                {tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege')}
-              </Text>
+            {ownerAccess ? (
+              <View style={{ gap: 14 }}>
+                <PermissionPolicyPicker
+                  language={props.language}
+                  entityKind="flow"
+                  value={permissionPolicy}
+                  baselinePolicy={
+                    isEdit ? normalizeMobileExecutorPolicy('flow', props.flow?.permissionPolicy) : 'workspace_auto'
+                  }
+                  canElevate={canElevate}
+                  disabled={busy}
+                  onChange={setPermissionPolicy}
+                />
+
+                <View style={styles.rowBetween}>
+                  <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
+                    {tMobile(props.language, 'mobile.flows.allowWorkspaceWrite')}
+                  </Text>
+                  <Switch
+                    value={allowWorkspaceWrite}
+                    disabled={busy || (!(isEdit && props.flow?.allowWorkspaceWrite === true) && !canElevate)}
+                    onValueChange={(next) => {
+                      const baseline = isEdit && props.flow?.allowWorkspaceWrite === true;
+                      if (next && !baseline) {
+                        if (!canElevate) {
+                          setErrorText(tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege'));
+                          return;
+                        }
+                        void confirmMobileCapabilityEnable('workspaceWrite', props.language).then((ok) => {
+                          if (ok) setAllowWorkspaceWrite(true);
+                        });
+                        return;
+                      }
+                      setAllowWorkspaceWrite(next);
+                    }}
+                    trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+                  />
+                </View>
+
+                {!canElevate &&
+                ((isEdit ? normalizeMobileExecutorPolicy('flow', props.flow?.permissionPolicy) : 'workspace_auto') !==
+                  'trusted' ||
+                  !(isEdit && props.flow?.allowWorkspaceWrite === true)) ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
+                    {tMobile(props.language, 'mobile.bots.upgradeHostToElevatePrivilege')}
+                  </Text>
+                ) : null}
+              </View>
             ) : null}
-          </View>
-        ) : null}
 
-        <Pressable
-          disabled={!canSubmit}
-          onPress={() => void handleSave()}
-          style={[styles.primaryBtn, { backgroundColor: theme.colors.action, opacity: canSubmit ? 1 : 0.45 }]}
-          testID="flowEditor.submitButton"
-        >
-          <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
-            {busy
-              ? '…'
-              : isEdit
-                ? tMobile(props.language, 'mobile.flows.saveFlow')
-                : tMobile(props.language, 'mobile.flows.createFlow')}
-          </Text>
-        </Pressable>
+            <Pressable
+              disabled={!canSubmit}
+              onPress={() => void handleSave()}
+              style={[styles.primaryBtn, { backgroundColor: theme.colors.action, opacity: canSubmit ? 1 : 0.45 }]}
+              testID="flowEditor.submitButton"
+            >
+              <Text style={{ color: theme.colors.onAction, fontSize: 14.5, fontWeight: '600' }}>
+                {busy
+                  ? '…'
+                  : isEdit
+                    ? tMobile(props.language, 'mobile.flows.saveFlow')
+                    : tMobile(props.language, 'mobile.flows.createFlow')}
+              </Text>
+            </Pressable>
 
-        {isEdit && props.onArchiveFlow ? (
-          <Pressable
-            disabled={busy}
-            onPress={() => void handleArchive()}
-            style={[styles.dangerBtn, { backgroundColor: theme.colors.quiet }]}
-          >
-            <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600' }}>
-              {confirmArchive
-                ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmArchive')
-                : tMobile(props.language, 'mobile.flows.archiveFlow')}
-            </Text>
-          </Pressable>
-        ) : null}
+            {isEdit && props.onArchiveFlow ? (
+              <Pressable
+                disabled={busy}
+                onPress={() => void handleArchive()}
+                style={[styles.dangerBtn, { backgroundColor: theme.colors.quiet }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600' }}>
+                  {confirmArchive
+                    ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmArchive')
+                    : tMobile(props.language, 'mobile.flows.archiveFlow')}
+                </Text>
+              </Pressable>
+            ) : null}
 
-        {isEdit && props.onDeleteFlow ? (
-          <Pressable
-            disabled={busy}
-            onPress={() => void handleDelete()}
-            style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
-          >
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
-              {confirmDelete
-                ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmDeleteFlow')
-                : tMobile(props.language, 'mobile.flows.deleteFlow')}
-            </Text>
-          </Pressable>
-        ) : null}
-      </ScrollView>
-      <AvatarPickerSheet
-        visible={avatarPickerOpen}
-        language={props.language}
-        entity="flow"
-        entityId={props.flow?.id ?? (name.trim() || 'new-flow')}
-        name={name.trim() || 'F'}
-        value={avatar}
-        onUploadPhoto={uploadAvatar}
-        onChange={(next) => {
-          setAvatar(next);
-          setAvatarChanged(true);
-        }}
-        onClose={() => setAvatarPickerOpen(false)}
-      />
+            {isEdit && props.onDeleteFlow ? (
+              <Pressable
+                disabled={busy}
+                onPress={() => void handleDelete()}
+                style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
+              >
+                <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
+                  {confirmDelete
+                    ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmDeleteFlow')
+                    : tMobile(props.language, 'mobile.flows.deleteFlow')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+        </>
+      )}
     </KeyboardAwareBottomSheet>
   );
 }

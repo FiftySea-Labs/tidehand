@@ -6,6 +6,7 @@ import type { MobileMemoryItem } from '../features/bots/controlAndInsightsStore'
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { useModalStepBack } from '../features/navigation/useModalStepBack';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
@@ -254,6 +255,18 @@ export function MobileMemoryReceiptSheet(props: {
   }
 
   const canGoBackToList = activeRequest?.kind === 'reads' && viewMode === 'edit';
+  const handleStepBackToList = () => {
+    setViewMode('list');
+    setEditingMemory(null);
+    setConfirmDelete(false);
+    setFeedback(null);
+  };
+  const handleMemorySheetRequestClose = useModalStepBack({
+    canStepBack: canGoBackToList,
+    onStepBack: handleStepBackToList,
+    onClose: props.onClose,
+    busy,
+  });
   const reads = activeRequest?.kind === 'reads' ? activeRequest.reads : [];
   const headerTitle =
     viewMode === 'edit'
@@ -264,6 +277,7 @@ export function MobileMemoryReceiptSheet(props: {
     <KeyboardAwareBottomSheet
       visible={visible}
       onClose={props.onClose}
+      onRequestClose={handleMemorySheetRequestClose}
       onDismiss={handleDismiss}
       maxHeightRatio={0.78}
       maxWidth={560}

@@ -1,4 +1,5 @@
 import type { Href } from 'expo-router';
+import { useRef } from 'react';
 import { Alert } from 'react-native';
 import { FlowRunInputSheet } from '../../components/FlowRunInputSheet';
 import { ScheduleEditorModal } from '../../components/ScheduleEditorModal';
@@ -140,6 +141,7 @@ export function MobileProjectStudioOverlays(props: {
   onPushRoute: (href: Href) => void;
 }) {
   const { theme, language, projectId, detail } = props;
+  const sharingBackHandlerRef = useRef<(() => boolean) | null>(null);
   const {
     updateProject,
     applyProjectTemplate,
@@ -299,12 +301,16 @@ export function MobileProjectStudioOverlays(props: {
           await props.onRefreshDir();
         }}
         onExportScenarioPack={() => exportProjectScenarioPack(projectId!)}
+        onSubSectionBack={() => sharingBackHandlerRef.current?.() ?? false}
         sharingSlot={
           projectId && props.supportsV3 && props.isOwner && props.isOnline ? (
             <MobileProjectSharingPanel
               theme={theme}
               language={language}
               projectId={projectId}
+              onRegisterBackHandler={(handler) => {
+                sharingBackHandlerRef.current = handler;
+              }}
               onListDir={(d) => listProjectDir({ projectId, relDir: d })}
               onListSharing={() => listProjectSharing(projectId)}
               onUpdateSharing={(params) => updateProjectSharing({ projectId, ...params })}

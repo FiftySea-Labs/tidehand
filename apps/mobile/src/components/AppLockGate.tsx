@@ -1,6 +1,6 @@
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform, Pressable, StyleSheet, Text, View, type AppStateStatus } from 'react-native';
+import { AppState, BackHandler, Platform, Pressable, StyleSheet, Text, View, type AppStateStatus } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import type { MobileAppState } from '@tidehand/remote-protocol';
 import { setKeyCommandBlocker } from '../features/keyboard/keyCommands';
@@ -142,6 +142,13 @@ export function AppLockProvider(props: { children: React.ReactNode; language?: '
     return () => {
       setKeyCommandBlocker('appLock', false);
     };
+  }, [showVeil]);
+
+  // Consume Android hardware/gesture Back while locked so navigation beneath the veil cannot mutate.
+  useEffect(() => {
+    if (!showVeil || Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => sub.remove();
   }, [showVeil]);
 
   return (

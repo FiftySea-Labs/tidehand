@@ -1,10 +1,11 @@
 import type { ProjectGrantMode } from '@tidehand/remote-protocol';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { Reicon, type ReiconName } from '../../components/Reicon';
 import { useAdaptiveLayout } from '../../components/ResponsiveLayout';
 import { mobileToast } from '../../components/toast';
+import { resolveModalBackAction } from '../navigation/useModalStepBack';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import type { MobileBotSummary } from '../bots/botChatStore';
@@ -65,6 +66,7 @@ export function MobileProjectSettingsSheet(props: {
   allGroups: readonly MobileGroupChat[];
   allFlows: readonly MobileFlowSummary[];
   sharingSlot?: ReactNode;
+  onSubSectionBack?: () => boolean;
   onOpenProjectRules?: (relPath: string) => void;
   onListTemplates?: () => Promise<MobileProjectTemplateItem[]>;
   onApplyTemplate?: (params: { templateId: string; focusMode?: string }) => Promise<void>;
@@ -408,6 +410,9 @@ export function MobileProjectSettingsSheet(props: {
       setSubOverlay(null);
       return;
     }
+    if (props.onSubSectionBack?.()) {
+      return;
+    }
     if (!isSplit && activeSection !== null) {
       guardDirty(() => setActiveSection(null));
     }
@@ -417,10 +422,25 @@ export function MobileProjectSettingsSheet(props: {
     guardDirty(() => props.onClose());
   };
 
+  const handleHardwareBackOrEscape = () => {
+    Keyboard.dismiss();
+    const hasSubStep = subOverlay !== null || (!isSplit && activeSection !== null);
+    if (props.onSubSectionBack?.()) {
+      return;
+    }
+    const action = resolveModalBackAction({ canStepBack: hasSubStep, isIosPageSheet: false });
+    if (action === 'step_back') {
+      handleBack();
+      return;
+    }
+    handleRequestClose();
+  };
+
   return (
     <KeyboardAwareBottomSheet
       visible={props.visible}
       onClose={handleRequestClose}
+      onRequestClose={handleHardwareBackOrEscape}
       maxWidth={isSplit ? 820 : 540}
       maxHeightRatio={isSplit ? 0.86 : 0.9}
       sheetStyle={{ backgroundColor: c.background }}

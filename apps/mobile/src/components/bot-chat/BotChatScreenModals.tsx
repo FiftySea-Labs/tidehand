@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Share } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import type { Href } from 'expo-router';
+import { goBackGuarded } from '../../features/navigation/safeNavigation';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { BotAttachSheet } from '../../features/bots/BotAttachSheet';
 import { requiresAttachSheetDismissBeforePick } from '../../features/media/pickerHelpers';
@@ -842,7 +843,7 @@ export const BotChatScreenModals = React.memo(function BotChatScreenModals(props
           onSaveCreate={createBot}
           onSaveUpdate={updateBot}
           onArchive={archiveBot}
-          onArchived={() => router.back()}
+          onArchived={() => goBackGuarded(router, '/(tabs)/bots' as Href)}
           onClose={() => setShowEditBot(false)}
         />
       ) : null}

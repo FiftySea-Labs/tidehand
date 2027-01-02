@@ -89,6 +89,7 @@ export function useProjectPdfCitations(params: {
   openedFile: MobileProjectFileReadResult | null;
   useWideSplit: boolean;
   onSwitchToFilesTab: () => void;
+  onOpenPhonePdf?: (relPath: string, page: number) => void;
   openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<unknown>;
   listProjectDir: (input: { projectId: string; relDir?: string }) => Promise<MobileProjectDirResponse>;
   readProjectFile: (projectId: string, relPath: string) => Promise<MobileProjectFileReadResult>;
@@ -113,6 +114,7 @@ export function useProjectPdfCitations(params: {
     openedFile,
     useWideSplit,
     onSwitchToFilesTab,
+    onOpenPhonePdf,
     openFileRelPath,
     listProjectDir,
     readProjectFile,
@@ -289,6 +291,10 @@ export function useProjectPdfCitations(params: {
         return;
       }
 
+      if (!useWideSplit && onOpenPhonePdf && openedFile?.relPath !== targetRelPath) {
+        onOpenPhonePdf(targetRelPath, cite.page);
+        return;
+      }
       if (!useWideSplit) onSwitchToFilesTab();
       if (openedFile?.relPath !== targetRelPath) {
         await openFileRelPath(targetRelPath, false);
@@ -298,6 +304,7 @@ export function useProjectPdfCitations(params: {
     },
     [
       language,
+      onOpenPhonePdf,
       onSwitchToFilesTab,
       openFileRelPath,
       openedFile?.ext,

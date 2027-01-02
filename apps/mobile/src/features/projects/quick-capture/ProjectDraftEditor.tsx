@@ -3,7 +3,6 @@ import {
   Alert,
   AppState,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeModal } from '../../../components/SafeModal';
 import { mobileToast } from '../../../components/toast';
 import { useRemoteActions } from '../../../context/RemoteAppContext';
 import { tMobile, type MobileStaticCatalogKey } from '../../../i18n';
@@ -81,6 +81,16 @@ export function ProjectDraftEditor({
       { text: label('mobile.projects.discard'), style: 'destructive', onPress: onClose },
     ]);
   };
+  const handleNativeRequestClose = () => {
+    // On iOS `pageSheet`, UIKit has already committed swipe-down dismissal before
+    // invoking `onRequestClose`, so `onClose()` must run unconditionally to avoid
+    // wedging the parent draft state while the native modal is gone.
+    if (Platform.OS === 'ios') {
+      onClose();
+      return;
+    }
+    close();
+  };
   async function compare() {
     if (!allowed()) return;
     try {
@@ -126,7 +136,7 @@ export function ProjectDraftEditor({
     }
   }
   return (
-    <Modal visible presentationStyle="pageSheet" animationType="slide" onRequestClose={close}>
+    <SafeModal visible presentationStyle="pageSheet" animationType="slide" onRequestClose={handleNativeRequestClose}>
       <SafeAreaView style={{ flex: 1, backgroundColor: c.surface }}>
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
@@ -211,6 +221,6 @@ export function ProjectDraftEditor({
           )}
         </KeyboardAvoidingView>
       </SafeAreaView>
-    </Modal>
+    </SafeModal>
   );
 }

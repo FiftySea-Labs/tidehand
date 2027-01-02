@@ -21,7 +21,7 @@ import { useChatStore, useFlowStore, useHostSessionStore, useRosterStore } from 
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 export default function ScheduleDetailScreen() {
-  useSplitDetailRoot();
+  const { isCrossDomainPush } = useSplitDetailRoot();
   const router = useRouter();
   const navContainerRef = useNavigationContainerRef();
   const { scheduleId } = useLocalSearchParams<{ scheduleId: string }>();
@@ -100,8 +100,9 @@ export default function ScheduleDetailScreen() {
   );
 
   const showSidebarToggle =
-    shell.geometry.canUseOverlayDrawer || (shell.geometry.canDockMaster && !shell.geometry.showDockedMaster);
-  const showBackButton = !shell.geometry.showRail;
+    !isCrossDomainPush &&
+    (shell.geometry.canUseOverlayDrawer || (shell.geometry.canDockMaster && !shell.geometry.showDockedMaster));
+  const showBackButton = !shell.geometry.showRail || isCrossDomainPush;
 
   return (
     <SafeAreaView

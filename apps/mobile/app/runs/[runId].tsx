@@ -11,7 +11,7 @@ import { useHostSessionStore } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 export default function RunDetailScreen() {
-  useSplitDetailRoot();
+  const { isCrossDomainPush } = useSplitDetailRoot();
   const router = useRouter();
   const { runId } = useLocalSearchParams<{ runId: string }>();
   const adaptive = useAdaptiveLayout();
@@ -28,8 +28,10 @@ export default function RunDetailScreen() {
   }, [router]);
 
   const showSidebarToggle =
-    shell.geometry.canUseOverlayDrawer || (shell.geometry.canDockMaster && !shell.geometry.showDockedMaster);
-  const showBackButton = !shell.geometry.showRail || router.canGoBack();
+    !isCrossDomainPush &&
+    (shell.geometry.canUseOverlayDrawer || (shell.geometry.canDockMaster && !shell.geometry.showDockedMaster));
+  const showBackButton =
+    !shell.geometry.showRail || isCrossDomainPush || (router.canGoBack() && !shell.geometry.showDockedMaster);
 
   return (
     <SafeAreaView
@@ -52,7 +54,7 @@ export default function RunDetailScreen() {
               <Reicon name="sidebar" color={theme.colors.text} size={18} />
             </Pressable>
           ) : null}
-          {showBackButton && !shell.geometry.showDockedMaster ? (
+          {showBackButton ? (
             <Pressable onPress={handleBack} hitSlop={8} accessibilityRole="button" style={styles.navBtn}>
               <Reicon name="back" color={theme.colors.text} size={18} />
             </Pressable>

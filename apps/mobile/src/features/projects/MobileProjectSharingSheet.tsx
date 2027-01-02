@@ -29,6 +29,7 @@ export function MobileProjectSharingPanel(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   projectId: string;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
   onListDir: (relDir: string) => Promise<MobileProjectDirResponse>;
   onListSharing: () => Promise<{ members: MobileProjectSharingMember[] }>;
   onUpdateSharing: (params: {
@@ -49,6 +50,23 @@ export function MobileProjectSharingPanel(props: {
   const [savingId, setSavingId] = useState<string | null>(null);
   const [activeMemberId, setActiveMemberId] = useState<string | null>(null);
   const [pickerMemberId, setPickerMemberId] = useState<string | null>(null);
+  const { onRegisterBackHandler } = props;
+
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    onRegisterBackHandler(() => {
+      if (pickerMemberId) {
+        setPickerMemberId(null);
+        return true;
+      }
+      if (activeMemberId) {
+        setActiveMemberId(null);
+        return true;
+      }
+      return false;
+    });
+    return () => onRegisterBackHandler(null);
+  }, [activeMemberId, onRegisterBackHandler, pickerMemberId]);
 
   const load = async () => {
     setLoading(true);

@@ -1,5 +1,6 @@
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeModal } from '../../components/SafeModal';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { tMobile } from '../../i18n';
 import { useMobileLanguage } from '../../stores/remoteStores';
@@ -40,8 +41,8 @@ export function CachedSessionPreview({ data, close, inline }: PreviewProps & { i
   return inline ? (
     content
   ) : (
-    <Modal visible presentationStyle="pageSheet" onRequestClose={close}>
+    <SafeModal visible presentationStyle="pageSheet" onRequestClose={close}>
       {content}
-    </Modal>
+    </SafeModal>
   );
 }

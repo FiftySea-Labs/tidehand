@@ -45,6 +45,15 @@ export function useMobileProjectLocalLinkPreview(params: {
   setDirData: (dir: MobileProjectDirResponse | null) => void;
   setPhoneTab: (tab: 'chat' | 'files' | 'flows' | 'tasks') => void;
   setPadRailTab: (tab: 'files' | 'history' | 'flows' | 'tasks') => void;
+  onOpenPhoneFile?: (params: {
+    file: MobileProjectFileReadResult;
+    relatedConvs: MobileProjectConversationSummary[];
+    backlinks: MobileProjectBacklinkEntry[];
+    offline?: boolean;
+    lineStart?: number;
+    lineEnd?: number;
+  }) => void;
+  onOpenAmbiguousPhoneFile?: (relPath: string, lineStart?: number, lineEnd?: number) => void;
 }) {
   const {
     listProjectDir,
@@ -131,6 +140,7 @@ export function useMobileProjectLocalLinkPreview(params: {
     setPhoneTab: params.setPhoneTab,
     setPadRailTab: params.setPadRailTab,
     onLineJump: triggerLineJump,
+    onOpenPhoneFile: params.onOpenPhoneFile,
     onAmbiguousCandidates: ({ queryName, candidates, lineStart, lineEnd }) => {
       setProjectAmbiguous({ queryName, candidates, lineStart, lineEnd });
     },
@@ -151,6 +161,10 @@ export function useMobileProjectLocalLinkPreview(params: {
           if (projectAmbiguous) {
             setProjectAmbiguous(null);
             params.confirmLeaveIfDirty(() => {
+              if (!params.useWideSplit && params.onOpenAmbiguousPhoneFile) {
+                params.onOpenAmbiguousPhoneFile(cand.relativePath, state.lineStart, state.lineEnd);
+                return;
+              }
               void params.openFileRelPath(cand.relativePath, false).then(() => {
                 if (!params.useWideSplit) params.setPhoneTab('files');
                 if (state.lineStart && state.lineStart >= 1) {

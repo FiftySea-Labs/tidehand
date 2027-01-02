@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { usePreventRemove } from '@react-navigation/native';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { type Href, useNavigation, useRouter } from 'expo-router';
@@ -124,6 +135,7 @@ export default function IncomingShareScreen() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const leavingViaHandoffRef = useRef(false);
+  const bypassPreventRemoveRef = useRef(false);
 
   const releaseUnclaimedBatch = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -156,6 +168,30 @@ export default function IncomingShareScreen() {
     });
     return unsubscribe;
   }, [navigation, releaseUnclaimedBatch]);
+
+  // Step back from project confirmation card before discarding the shared batch, and confirm
+  // before aborting an in-flight upload on iOS swipe-back or Android hardware back.
+  usePreventRemove((Boolean(selectedProjectId) || submitting) && !bypassPreventRemoveRef.current, ({ data }) => {
+    if (submitting) {
+      Alert.alert(tMobile(language, 'mobile.workspace.shareTitle'), tMobile(language, 'mobile.projects.unsavedDesc'), [
+        { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+        {
+          text: tMobile(language, 'mobile.projects.discard'),
+          style: 'destructive',
+          onPress: () => {
+            bypassPreventRemoveRef.current = true;
+            abortControllerRef.current?.abort();
+            abortControllerRef.current = null;
+            navigation.dispatch(data.action);
+          },
+        },
+      ]);
+      return;
+    }
+    if (selectedProjectId) {
+      setSelectedProjectId(null);
+    }
+  });
 
   // Reset transient selection whenever a new share batch supersedes in-place or host switches.
   useEffect(() => {
@@ -221,6 +257,7 @@ export default function IncomingShareScreen() {
   const canAskLeadBot = Boolean(selectedProject && canChatWithBot(effectiveAcl, selectedProject.leadBotId));
 
   const leaveScreen = useCallback(() => {
+    bypassPreventRemoveRef.current = true;
     if (router.canGoBack()) {
       router.back();
     } else if (!bootReady) {
@@ -400,6 +437,7 @@ export default function IncomingShareScreen() {
         });
       }
       if (!mountedRef.current) return;
+      bypassPreventRemoveRef.current = true;
       if (router.canGoBack()) router.back();
       else router.replace(`/projects/${encodeURIComponent(targetProjectId)}` as Href);
     } catch (err) {

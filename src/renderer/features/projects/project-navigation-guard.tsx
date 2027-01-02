@@ -1,9 +1,10 @@
-import { createSignal, Show } from 'solid-js';
+import { createSignal, onCleanup, Show } from 'solid-js';
+import { registerBeforeNavigateGuard } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Modal } from '../../ui/components';
 import type { DraftActions } from './projectDocumentState';
 
-export function createProjectNavigationGuard(fileStageDirty: () => boolean) {
+export function createProjectNavigationGuard(fileStageDirty: () => boolean, activeProjectId?: () => string) {
   const { t } = usePreferences();
   const [pendingSwitchAction, setPendingSwitchAction] = createSignal<{ run: () => void; pathChange: boolean }>();
   let draftActions: DraftActions | undefined;
@@ -16,6 +17,18 @@ export function createProjectNavigationGuard(fileStageDirty: () => boolean) {
     run();
   }
   const guardPathChange = (run: () => void) => runWithUnsavedGuard(run, true);
+
+  if (activeProjectId) {
+    const unregister = registerBeforeNavigateGuard((targetPath, proceed) => {
+      const pid = activeProjectId();
+      const cleanTarget = (targetPath.split('?')[0] ?? '').replace(/^#?\/+|\/+$/g, '');
+      if (cleanTarget === `projects/${encodeURIComponent(pid)}` || cleanTarget === `projects/${pid}`) return false;
+      if (!(draftActions?.dirty() ?? fileStageDirty())) return false;
+      setPendingSwitchAction({ run: proceed, pathChange: false });
+      return true;
+    });
+    onCleanup(unregister);
+  }
 
   async function saveBeforeSwitch() {
     const request = pendingSwitchAction();

@@ -17,7 +17,7 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { CENTERED_MODAL_MIN_WIDTH } from '../theme/adaptiveLayout';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileEntityAvatar } from './EntityAvatar';
-import { KeyboardAwareBottomSheet, useKeyboardHeight } from './KeyboardAwareBottomSheet';
+import { useKeyboardHeight } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 import { useReliableWindowDimensions } from './ResponsiveLayout';
 
@@ -397,65 +397,7 @@ export function AvatarPickerContent(props: AvatarPickerContentProps) {
   );
 }
 
-export function AvatarPickerSheet(props: {
-  visible: boolean;
-  language: MobileLanguage;
-  entity: AvatarEntityKind;
-  entityId: string;
-  name?: string;
-  value: EntityAvatarConfig;
-  onUploadPhoto?: (dataBase64: string, mimeType?: string) => Promise<{ assetId: string; mimeType: string }>;
-  onChange: (next: EntityAvatarConfig) => void;
-  onClose: () => void;
-}) {
-  const { theme } = useMobileTheme();
-
-  return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.86}>
-      <View style={[styles.head, { borderBottomColor: theme.colors.border }]}>
-        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {tMobile(props.language, 'common.avatar.edit')}
-        </Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={tMobile(props.language, 'common.action.close')}
-          onPress={props.onClose}
-          hitSlop={8}
-        >
-          <Reicon name="x" color={theme.colors.muted} size={17} />
-        </Pressable>
-      </View>
-
-      <AvatarPickerContent
-        active={props.visible}
-        language={props.language}
-        entity={props.entity}
-        entityId={props.entityId}
-        name={props.name}
-        value={props.value}
-        onUploadPhoto={props.onUploadPhoto}
-        onChange={props.onChange}
-      />
-
-      <View style={[styles.foot, { borderTopColor: theme.colors.border }]}>
-        <Pressable onPress={props.onClose} style={[styles.doneBtn, { backgroundColor: theme.colors.ctaNeutral }]}>
-          <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 15, fontWeight: '600' }}>
-            {tMobile(props.language, 'common.action.done')}
-          </Text>
-        </Pressable>
-      </View>
-    </KeyboardAwareBottomSheet>
-  );
-}
-
 const styles = StyleSheet.create({
-  head: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
   body: {
     flexShrink: 1,
     padding: 16,
@@ -544,16 +486,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 20,
     gap: 12,
-  },
-  foot: {
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  doneBtn: {
-    height: 44,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

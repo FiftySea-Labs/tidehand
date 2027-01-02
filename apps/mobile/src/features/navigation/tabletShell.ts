@@ -53,7 +53,12 @@ export interface TabletShellGeometry {
   disableDetailRootSwipeBack: boolean;
 }
 
-export type TabletAndroidBackAction = 'passthrough' | 'closeDrawer' | 'navigateBots' | 'navigateBotsRoot';
+export type TabletAndroidBackAction =
+  | 'passthrough'
+  | 'closeOfflinePreview'
+  | 'closeDrawer'
+  | 'navigateBots'
+  | 'navigateBotsRoot';
 export type MasterSelectNavigationMode = 'dismissAndReplace' | 'replace' | 'push';
 
 export type TabletDomainNavigationPlan =
@@ -108,7 +113,7 @@ export function resolveTabletRouteContext(rawPathname: string | null | undefined
 
   const head = segments[0];
 
-  if (head === 'pair' || head === 'incoming-share') {
+  if (head === 'pair' || head === 'incoming-share' || head === 'quick-capture') {
     return {
       domain: 'modal',
       isDetail: false,
@@ -212,10 +217,11 @@ export function resolveTabletRouteContext(rawPathname: string | null | undefined
 
   if (head === 'projects') {
     const projectId = segments[1] ? safeDecodeSegment(segments[1]) : null;
+    const isSubDetail = Boolean(projectId && segments[2] === 'file');
     return {
       domain: 'projects',
       isDetail: Boolean(projectId),
-      isSubDetail: false,
+      isSubDetail,
       activeEntityKind: null,
       activeEntityId: projectId,
       supportsSplitMaster: false,
@@ -372,7 +378,38 @@ export function resolveTabReturnAction(pathname: string, canDismiss: boolean): T
 
 interface NavStateLike {
   type?: unknown;
-  routes?: Array<{ name?: unknown; state?: NavStateLike }>;
+  index?: unknown;
+  routes?: Array<{ key?: unknown; name?: unknown; state?: NavStateLike }>;
+}
+
+/**
+ * Returns true when the currently focused stack route was pushed on top of a
+ * non-tab route belonging to a different tablet domain (for example, opening
+ * `/runs/[runId]` or `/schedules/[scheduleId]` from a BOT or Group chat).
+ *
+ * Used on tablet viewports so cross-domain detail pushes retain their `<` back
+ * button and swipe-back gesture to return cleanly to the originating screen.
+ */
+export function isCrossDomainDetailPush(
+  navState: unknown,
+  currentDomain: TabletDomain,
+  currentRouteKey?: string,
+): boolean {
+  if (!navState || typeof navState !== 'object') return false;
+  const state = navState as NavStateLike;
+  if (!Array.isArray(state.routes) || state.routes.length < 2) return false;
+  const activeIdx =
+    currentRouteKey !== undefined
+      ? state.routes.findIndex((r) => r?.key === currentRouteKey)
+      : typeof state.index === 'number'
+        ? state.index
+        : state.routes.length - 1;
+  if (activeIdx <= 0) return false;
+  const prev = state.routes[activeIdx - 1];
+  const prevName = typeof prev?.name === 'string' ? prev.name : '';
+  if (!prevName || prevName === '(tabs)' || prevName.startsWith('(tabs)/')) return false;
+  const prevCtx = resolveTabletRouteContext(`/${prevName}`);
+  return prevCtx.domain !== currentDomain;
 }
 
 /**
@@ -513,18 +550,31 @@ export function serializeTabletShellPrefs(prefs: PersistedTabletShellPrefs): str
 
 /**
  * Deterministic Android hardware/gesture Back arbitration for Tablet Shell.
+ *
+ * Priority:
+ * 1. Modal scope / compact phone: passthrough to modal / native stack
+ * 2. Inline offline session preview: close preview overlay
+ * 3. Medium overlay drawer: close drawer
+ * 4. Sub-details (`/projects/:id/file`, `/flows/:id/runs/:runId`), cross-domain detail pushes,
+ *    and full-canvas pushed details (`/projects/:id`, `/settings/:section`): passthrough to native stack
+ * 5. Other non-BOT domains (top-level roots or docked-sidebar split panes): navigate back to BOTs
+ * 6. Medium BOT detail (`!showDockedMaster`): navigate back to BOTs root
+ * 7. BOTs root: passthrough to OS
  */
 export function resolveTabletAndroidBackAction(input: {
   showRail: boolean;
   hasModalScope: boolean;
+  offlinePreviewOpen?: boolean;
   overlayDrawerOpen: boolean;
+  isCrossDomainPush?: boolean;
   routeContext: TabletRouteContext;
   showDockedMaster: boolean;
 }): TabletAndroidBackAction {
   if (!input.showRail || input.hasModalScope) return 'passthrough';
+  if (input.offlinePreviewOpen) return 'closeOfflinePreview';
   if (input.overlayDrawerOpen) return 'closeDrawer';
-  if (input.routeContext.isSubDetail) return 'passthrough';
-  if (input.routeContext.domain === 'settings' && input.routeContext.isDetail) return 'passthrough';
+  if (input.routeContext.isSubDetail || input.isCrossDomainPush) return 'passthrough';
+  if (!input.routeContext.supportsSplitMaster && input.routeContext.isDetail) return 'passthrough';
   if (input.routeContext.domain !== 'bots') return 'navigateBots';
   if (input.routeContext.isDetail && !input.showDockedMaster) return 'navigateBotsRoot';
   return 'passthrough';

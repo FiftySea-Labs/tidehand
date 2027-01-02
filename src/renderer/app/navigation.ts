@@ -153,7 +153,33 @@ async function preloadRouteBounded(path: string, timeoutMs = 150): Promise<void>
   }
 }
 
-export function go(path: string, options?: { replace?: boolean }) {
+export type BeforeNavigateGuard = (targetPath: string, proceed: () => void) => boolean;
+
+const beforeNavigateGuards = new Set<BeforeNavigateGuard>();
+
+/**
+ * Registers a cross-route navigation guard invoked before `go()` mutates the hash.
+ * Returning `true` intercepts navigation until the guard explicitly invokes `proceed()`.
+ */
+export function registerBeforeNavigateGuard(guard: BeforeNavigateGuard): () => void {
+  beforeNavigateGuards.add(guard);
+  return () => {
+    beforeNavigateGuards.delete(guard);
+  };
+}
+
+export function go(path: string, options?: { replace?: boolean; bypassGuards?: boolean }) {
+  if (
+    !options?.bypassGuards &&
+    beforeNavigateGuards.size > 0 &&
+    typeof window !== 'undefined' &&
+    isCrossRouteTransition(window.location.hash, path)
+  ) {
+    const proceed = () => go(path, { ...options, bypassGuards: true });
+    for (const guard of beforeNavigateGuards) {
+      if (guard(path, proceed)) return;
+    }
+  }
   const nextHash = href(path);
   const applyLocation = () => {
     if (options?.replace && typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {

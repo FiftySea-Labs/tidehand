@@ -110,6 +110,7 @@ export function MobileProjectStudioViewerStage(props: {
   onDirtyChange: (dirty: boolean) => void;
   onToggleTaskCheckbox: (taskIndex: number) => void;
   onOpenLinkedFile: (relPath: string) => void;
+  onOpenSiblingFile?: (relPath: string) => void;
   onOpenCompanionNotes: (relPath: string, exists: boolean) => void;
   onDownloadProjectPdf: (relPath: string, onProgress: (pct: number) => void) => Promise<{ localUri: string }>;
   onReadCompanionNotes: (relPath: string) => Promise<MobileProjectFileReadResult | null>;
@@ -440,6 +441,7 @@ export function MobileProjectStudioViewerStage(props: {
         onDirtyChange={props.onDirtyChange}
         onToggleTaskCheckbox={props.onToggleTaskCheckbox}
         onOpenLinkedFile={props.onOpenLinkedFile}
+        onOpenSiblingFile={props.onOpenSiblingFile}
         onOpenCompanionNotes={props.onOpenCompanionNotes}
         onDownloadProjectPdf={props.onDownloadProjectPdf}
         onDownloadProjectMedia={handleDownloadProjectMedia}
