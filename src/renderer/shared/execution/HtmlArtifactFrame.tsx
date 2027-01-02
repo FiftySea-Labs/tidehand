@@ -701,7 +701,7 @@ export function HtmlArtifactFrame(props: {
       </Show>
 
       <Show when={expanded() && (staticSvgDataUrl() || sandboxUrl())}>
-        <Modal title={props.title} class="modal-wide" onClose={() => setExpanded(false)}>
+        <Modal title={props.title} class="modal-wide artifact-expand-modal" onClose={() => setExpanded(false)}>
           {renderConfirmBars()}
           <Show
             when={!useStaticSvgImg()}

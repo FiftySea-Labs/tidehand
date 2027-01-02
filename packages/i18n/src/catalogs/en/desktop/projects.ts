@@ -526,6 +526,8 @@ export const enDesktopProjects = defineMessages('desktop', {
   'desktop.projects.htmlOpenInBrowser': 'Open in browser',
   'desktop.projects.htmlTooLargeHint':
     'This HTML file exceeds the inline sandbox preview limit. Open it in your browser or inspect source instead.',
+  'desktop.projects.htmlTooLargeRemoteHint':
+    'This HTML file exceeds the remote inline sandbox preview limit. Switch to Source to inspect it.',
   'desktop.projects.htmlLocalAssetsSkipped': '{count} local asset(s) could not be loaded',
   'desktop.projects.htmlLocalAssetsShowDetails': 'Details',
   'desktop.projects.htmlLocalAssetsHideDetails': 'Hide',

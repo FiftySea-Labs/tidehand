@@ -430,11 +430,13 @@ export function WorkspaceFilePreviewModal(props: {
         releaseOwnedHtmlView();
         setHtmlSandboxUrl(undefined);
         setHtmlSandboxError(undefined);
+        setHtmlSkippedAssets([]);
         setHtmlExternalOverride(undefined);
         return;
       }
       let cancelled = false;
       setHtmlSandboxError(undefined);
+      setHtmlSkippedAssets([]);
       const themeCss = buildHtmlArtifactThemeCss(untrack(appearanceResolved));
       void invoke<{
         id: string;
@@ -507,8 +509,9 @@ export function WorkspaceFilePreviewModal(props: {
   });
 
   const effectiveHtmlSkippedAssets = createMemo<readonly SkippedHtmlAssetInfo[]>(() => {
-    const registered = htmlSkippedAssets();
-    if (registered.length > 0) return registered;
+    if (!htmlDirectUnsupported()) {
+      return htmlSkippedAssets();
+    }
     return data()?.skippedAssets ?? [];
   });
 

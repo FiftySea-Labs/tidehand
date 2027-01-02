@@ -310,6 +310,7 @@ export const zhCNMobileProjects = defineTranslation(enMobileProjects, {
   'mobile.projects.htmlHydrationFailed': '{count} 项本地资源加载失败',
   'mobile.projects.htmlHydrationRetry': '重试',
   'mobile.projects.htmlLocalAssetsSkipped': '{count} 项本地资源未载入',
+  'mobile.projects.htmlRemoteTooLargeNotice': '该 HTML 超出远端资源打包上限，当前按原始 HTML 离线预览',
   'mobile.projects.revertHunk': '撤销此块',
   'mobile.projects.hunkRevertedToast': '已撤销该改动块。',
   'mobile.projects.jumpToConversation': '打开对话',

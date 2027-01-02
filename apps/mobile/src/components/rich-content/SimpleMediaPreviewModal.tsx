@@ -68,6 +68,7 @@ export interface MobileArtifactPreviewPayload {
   lineStart?: number;
   lineEnd?: number;
   text?: string;
+  renderedHtml?: string;
   localUri?: string;
   scopeKey?: string;
   deferredAssets?: DeferredHtmlAssetDescriptor[];
@@ -76,8 +77,8 @@ export interface MobileArtifactPreviewPayload {
   onDownloadDeferredAsset?: (
     relPath: string,
     onProgress: (percent: number) => void,
-    cacheHint?: { sha256?: string; fileName?: string },
-  ) => Promise<{ localUri: string }>;
+    cacheHint?: { sha256?: string; fileName?: string; signal?: AbortSignal },
+  ) => Promise<{ localUri: string; base64?: string }>;
   caption?: string;
   width?: number;
   height?: number;
@@ -177,6 +178,8 @@ function inferCodeLanguage(name: string, mimeType: string): string {
  * multi-image gallery), PDFs to zero-egress `MobilePdfPreview` (Android + iOS), and videos
  * to `MobileVideoPlayer`.
  */
+const EMPTY_DEFERRED_ASSETS: readonly DeferredHtmlAssetDescriptor[] = [];
+
 export function SimpleMediaPreviewModal(props: {
   payload: MobileArtifactPreviewPayload | null;
   language: MobileLanguage;
@@ -195,7 +198,7 @@ export function SimpleMediaPreviewModal(props: {
   const sheetWasVisibleRef = useRef(false);
   const [waitingSheetDismissForLightbox, setWaitingSheetDismissForLightbox] = useState(false);
   const htmlWebViewRef = useRef<SandboxedWebViewHandle | null>(null);
-  const [htmlReadyTick, setHtmlReadyTick] = useState(0);
+  const [htmlReadyState, setHtmlReadyState] = useState<{ key: string; tick: number }>({ key: '', tick: 0 });
 
   useEffect(() => {
     setViewMode('preview');
@@ -203,28 +206,29 @@ export function SimpleMediaPreviewModal(props: {
     setMoreMenuOpen(false);
     setSelectedText('');
     setSelectionCommand(null);
-    setHtmlReadyTick(0);
+    setHtmlReadyState({ key: '', tick: 0 });
   }, [props.payload?.localUri, props.payload?.name, props.payload?.kind]);
 
   const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId ?? 'default');
   const aclPrincipal = useHostSessionStore((s) => s.effectiveAcl?.principalId ?? 'owner');
   const aclVersion = useHostSessionStore((s) => s.effectiveAcl?.aclVersion ?? 0);
   const activeHtmlDeferred = useMemo(
-    () => (payload?.kind === 'html' ? (payload.deferredAssets ?? []) : []),
+    () =>
+      payload?.kind === 'html' && payload.deferredAssets && payload.deferredAssets.length > 0
+        ? payload.deferredAssets
+        : EMPTY_DEFERRED_ASSETS,
     [payload?.deferredAssets, payload?.kind],
   );
   const hasHtmlDeferred = activeHtmlDeferred.length > 0;
   const htmlWebViewKey = `${activeHostId}:${aclPrincipal}:v${aclVersion}:${payload?.scopeKey ?? ''}:${payload?.displayPath ?? payload?.name ?? ''}:${hasHtmlDeferred ? 'def' : 'in'}`;
-
-  useEffect(() => {
-    setHtmlReadyTick(0);
-  }, [htmlWebViewKey, viewMode]);
+  const isHtmlPreviewActive = Boolean(props.payload && viewMode === 'preview');
+  const effectiveHtmlReadyTick = isHtmlPreviewActive && htmlReadyState.key === htmlWebViewKey ? htmlReadyState.tick : 0;
 
   const htmlHydration = useMobileHtmlDeferredAssets({
     scopeKey: htmlWebViewKey,
-    deferredAssets: props.payload && viewMode === 'preview' ? activeHtmlDeferred : [],
+    deferredAssets: isHtmlPreviewActive ? activeHtmlDeferred : EMPTY_DEFERRED_ASSETS,
     isOnline: true,
-    readyTick: props.payload && viewMode === 'preview' ? htmlReadyTick : 0,
+    readyTick: effectiveHtmlReadyTick,
     webViewRef: htmlWebViewRef,
     onDownloadAsset: payload?.onDownloadDeferredAsset,
   });
@@ -774,7 +778,7 @@ export function SimpleMediaPreviewModal(props: {
           />
         ) : payload.kind === 'pdf' && payload.localUri ? (
           <MobilePdfPreview localUri={payload.localUri} name={payload.name} language={props.language} />
-        ) : payload.kind === 'html' && payload.text !== undefined ? (
+        ) : payload.kind === 'html' && (payload.renderedHtml !== undefined || payload.text !== undefined) ? (
           <View style={{ flex: 1 }}>
             <View
               style={[
@@ -844,7 +848,7 @@ export function SimpleMediaPreviewModal(props: {
               language={props.language}
               originWhitelist={['about:blank', 'data:*']}
               source={{
-                html: buildSandboxedArtifactHtml(payload.text, {
+                html: buildSandboxedArtifactHtml(payload.renderedHtml ?? payload.text ?? '', {
                   themeCss,
                   allowBlobAssets: hasHtmlDeferred,
                   includeDeferredHydrationBridge: hasHtmlDeferred,
@@ -854,7 +858,12 @@ export function SimpleMediaPreviewModal(props: {
               domStorageEnabled={false}
               mixedContentMode="never"
               allowFileAccess={false}
-              onLoadEnd={() => setHtmlReadyTick((v) => v + 1)}
+              onLoadEnd={() =>
+                setHtmlReadyState((prev) => ({
+                  key: htmlWebViewKey,
+                  tick: prev.key === htmlWebViewKey ? prev.tick + 1 : 1,
+                }))
+              }
               onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
               style={{ flex: 1, backgroundColor: theme.colors.surface }}
             />

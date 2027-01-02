@@ -335,4 +335,63 @@ describe('Direct HTML file rendering (Desktop stage & Workspace modal)', () => {
     expect(managedCalls.length).toBe(0);
     expect(view.container.querySelector('.artifact-iframe-placeholder.is-stage')).not.toBeNull();
   });
+
+  it('WorkspaceFilePreviewModal hides stale workspace.previewFile skippedAssets once registerWorkspaceFile succeeds with zero skips', async () => {
+    const rawHtml = '<img src="./a.png"><img src="./b.png"><img src="./c.png">';
+    view = renderWithProviders(
+      () => (
+        <WorkspaceFilePreviewModal
+          botId="bot-1"
+          entry={{
+            path: '/ws/guide.html',
+            displayPath: 'guide.html',
+            name: 'guide.html',
+            rootLabel: 'ws',
+            size: rawHtml.length,
+            mtimeMs: Date.now(),
+            kind: 'file',
+            writable: true,
+          }}
+          canMention={false}
+          onClose={() => {}}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'workspace.previewFile': () => ({
+            path: '/ws/guide.html',
+            displayPath: 'guide.html',
+            name: 'guide.html',
+            mimeType: 'text/html',
+            bytes: rawHtml.length,
+            mtimeMs: Date.now(),
+            writable: true,
+            editable: true,
+            previewKind: 'html',
+            text: rawHtml,
+            renderedHtml: rawHtml,
+            skippedAssets: [
+              { href: './a.png', reason: 'too_large', bytes: 1_500_000 },
+              { href: './b.png', reason: 'budget_exceeded', bytes: 1_800_000 },
+              { href: './c.png', reason: 'budget_exceeded', bytes: 1_200_000 },
+            ],
+          }),
+          'artifactSandbox.registerWorkspaceFile': () => ({
+            id: 'ws-direct-1',
+            url: 'tidehand-artifact://sandbox/ws-direct-1.html',
+            skippedAssets: [],
+            blockedExternalCount: 0,
+            blockedExternalOrigins: [],
+          }),
+          'artifactSandbox.releaseView': () => ({ released: true }),
+        },
+      },
+    );
+
+    await flushUi(6);
+    const iframe = view.container.querySelector('iframe.artifact-iframe.is-stage') as HTMLIFrameElement | null;
+    expect(iframe?.getAttribute('src')).toBe('tidehand-artifact://sandbox/ws-direct-1.html');
+    expect(view.container.querySelector('.artifact-local-rail')).toBeNull();
+  });
 });

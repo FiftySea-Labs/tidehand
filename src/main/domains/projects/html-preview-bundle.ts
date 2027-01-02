@@ -662,13 +662,9 @@ export async function bundleWorkspaceHtmlPreviewAsync(params: {
     maxTotalBytes: effectiveMaxTotal,
     maxSingleAssetBytes: MAX_REMOTE_HTML_SINGLE_ASSET_BYTES,
     preferDeferredAssets: params.preferDeferredAssets === true,
-    dataRoot: optionsScope(params.dataRoot),
+    dataRoot: params.dataRoot,
     scopeId: params.scopeId ?? 'workspace',
     encoder: params.encoder,
     resolveAssetDetailed: createWorkspaceAssetResolver({ realRoot, isExcluded: params.isExcluded }),
   });
-}
-
-function optionsScope(dataRoot?: string): string | undefined {
-  return dataRoot;
 }

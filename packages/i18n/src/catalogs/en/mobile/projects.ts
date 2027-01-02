@@ -313,6 +313,7 @@ export const enMobileProjects = defineMessages('mobile', {
   'mobile.projects.htmlHydrationFailed': '{count} local asset(s) failed to load',
   'mobile.projects.htmlHydrationRetry': 'Retry',
   'mobile.projects.htmlLocalAssetsSkipped': '{count} local asset(s) unavailable',
+  'mobile.projects.htmlRemoteTooLargeNotice': 'HTML exceeds remote asset bundling limit; showing raw offline preview',
   'mobile.projects.revertHunk': 'Revert hunk',
   'mobile.projects.hunkRevertedToast': 'Reverted hunk.',
   'mobile.projects.jumpToConversation': 'Open chat',

@@ -26,6 +26,22 @@ export async function readLocalUriAsBase64(localUri: string): Promise<string> {
   return fsMod.readAsStringAsync(localUri, { encoding: fsMod.EncodingType.Base64 });
 }
 
+const IDLE_PROGRESS: MobileHtmlHydrationProgress = {
+  hydrating: false,
+  loadedCount: 0,
+  totalCount: 0,
+  failedCount: 0,
+};
+
+function isSameProgress(a: MobileHtmlHydrationProgress, b: MobileHtmlHydrationProgress): boolean {
+  return (
+    a.hydrating === b.hydrating &&
+    a.loadedCount === b.loadedCount &&
+    a.totalCount === b.totalCount &&
+    a.failedCount === b.failedCount
+  );
+}
+
 export function useMobileHtmlDeferredAssets(params: {
   scopeKey: string;
   deferredAssets?: readonly DeferredHtmlAssetDescriptor[];
@@ -35,35 +51,39 @@ export function useMobileHtmlDeferredAssets(params: {
   onDownloadAsset?: (
     relPath: string,
     onProgress: (percent: number) => void,
-    cacheHint?: { sha256?: string; fileName?: string },
-  ) => Promise<{ localUri: string }>;
+    cacheHint?: { sha256?: string; fileName?: string; signal?: AbortSignal },
+  ) => Promise<{ localUri: string; base64?: string }>;
 }) {
   const { scopeKey, deferredAssets, isOnline, readyTick, webViewRef, onDownloadAsset } = params;
-  const [progress, setProgress] = useState<MobileHtmlHydrationProgress>({
-    hydrating: false,
-    loadedCount: 0,
-    totalCount: 0,
-    failedCount: 0,
-  });
+  const [progress, setProgress] = useState<MobileHtmlHydrationProgress>(IDLE_PROGRESS);
   const [retrySeq, setRetrySeq] = useState(0);
   const memoryBase64CacheRef = useRef<Map<string, string>>(new Map());
   const prevScopeRef = useRef<string>(scopeKey);
+  const deferredAssetsRef = useRef(deferredAssets);
+  deferredAssetsRef.current = deferredAssets;
+  const onDownloadAssetRef = useRef(onDownloadAsset);
+  onDownloadAssetRef.current = onDownloadAsset;
+  const hasDownloader = Boolean(onDownloadAsset);
+
+  const updateProgress = useCallback((next: MobileHtmlHydrationProgress) => {
+    setProgress((prev) => (isSameProgress(prev, next) ? prev : next));
+  }, []);
 
   useEffect(() => {
     if (prevScopeRef.current !== scopeKey) {
       prevScopeRef.current = scopeKey;
       memoryBase64CacheRef.current.clear();
-      setProgress({ hydrating: false, loadedCount: 0, totalCount: 0, failedCount: 0 });
+      updateProgress(IDLE_PROGRESS);
     }
-  }, [scopeKey]);
+  }, [scopeKey, updateProgress]);
 
   const deferredKey = (deferredAssets ?? []).map((a) => `${a.id}:${a.sha256}`).join('|');
 
   useEffect(() => {
-    const list = deferredAssets ?? [];
-    if (list.length === 0 || !isOnline || !onDownloadAsset || readyTick <= 0) {
+    const list = deferredAssetsRef.current ?? [];
+    if (list.length === 0 || !isOnline || !hasDownloader || readyTick <= 0) {
       if (list.length === 0) {
-        setProgress({ hydrating: false, loadedCount: 0, totalCount: 0, failedCount: 0 });
+        updateProgress(IDLE_PROGRESS);
       }
       return;
     }
@@ -75,25 +95,31 @@ export function useMobileHtmlDeferredAssets(params: {
       cache: memoryBase64CacheRef.current,
       fetchBase64: async (asset, signal) => {
         if (signal.aborted) throw new Error('ABORTED');
-        const dl = await onDownloadAsset(asset.relPath, () => {}, {
+        const downloader = onDownloadAssetRef.current;
+        if (!downloader) throw new Error('DOWNLOADER_UNAVAILABLE');
+        const dl = await downloader(asset.relPath, () => {}, {
           sha256: asset.sha256,
           fileName: asset.relPath.split('/').pop() || 'asset',
+          signal,
         });
         if (signal.aborted) throw new Error('ABORTED');
+        if (typeof dl.base64 === 'string' && dl.base64.length > 0) {
+          return dl.base64;
+        }
         return readLocalUriAsBase64(dl.localUri);
       },
       injectScript: (script) => {
         webViewRef.current?.injectJavaScript(script);
       },
       onProgress: (next) => {
-        if (!controller.signal.aborted) setProgress(next);
+        if (!controller.signal.aborted) updateProgress(next);
       },
     });
 
     return () => {
       controller.abort();
     };
-  }, [scopeKey, deferredKey, isOnline, readyTick, retrySeq, onDownloadAsset, deferredAssets, webViewRef]);
+  }, [scopeKey, deferredKey, isOnline, hasDownloader, readyTick, retrySeq, webViewRef, updateProgress]);
 
   const retry = useCallback(() => {
     setRetrySeq((n) => n + 1);

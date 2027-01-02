@@ -72,7 +72,9 @@ export function ProjectHtmlStageView(props: {
       when={!props.oversized}
       fallback={
         <div class="project-l2-card project-html-fallback-card" role="status">
-          <span>{t('desktop.projects.htmlTooLargeHint')}</span>
+          <span>
+            {t(props.onOpenExternal ? 'desktop.projects.htmlTooLargeHint' : 'desktop.projects.htmlTooLargeRemoteHint')}
+          </span>
           <div class="project-html-fallback-actions">
             <Show when={props.onSwitchToSource}>
               <button type="button" class="project-ghost-btn" onClick={() => props.onSwitchToSource?.()}>

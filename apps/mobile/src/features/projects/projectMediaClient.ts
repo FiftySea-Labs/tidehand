@@ -362,13 +362,14 @@ export interface MobileProjectRichPreviewResult {
 export interface MobileProjectMediaCacheHint {
   sha256?: string;
   fileName?: string;
+  signal?: AbortSignal;
 }
 
 export type MobileProjectMediaDownloader = (
   relPath: string,
   onProgress: (percent: number) => void,
   cacheHint?: MobileProjectMediaCacheHint,
-) => Promise<{ localUri: string }>;
+) => Promise<{ localUri: string; base64?: string }>;
 
 export interface MobileProjectHtmlRenderResult {
   relPath: string;
@@ -610,6 +611,7 @@ export async function persistFencedProjectMediaBytes(params: {
   sha256: string;
   fileName: string;
   bytes: Uint8Array;
+  precomputedBase64?: string;
 }): Promise<string> {
   const fsMod = loadExpoFileSystemSafe();
   if (!fsMod?.cacheDirectory) throw new Error('Cache directory unavailable');
@@ -617,11 +619,15 @@ export async function persistFencedProjectMediaBytes(params: {
   await fsMod.makeDirectoryAsync(dir, { intermediates: true });
   const info = await fsMod.getInfoAsync(localUri);
   if (!info.exists) {
-    await fsMod.writeAsStringAsync(localUri, uint8ToBase64(params.bytes), {
+    await fsMod.writeAsStringAsync(localUri, params.precomputedBase64 ?? uint8ToBase64(params.bytes), {
       encoding: fsMod.EncodingType.Base64,
     });
   }
   return localUri;
+}
+
+export function encodeProjectMediaBytesBase64(bytes: Uint8Array): string {
+  return uint8ToBase64(bytes);
 }
 
 /** Wraps standalone Markdown into a self-contained zero-egress HTML document for OS share/export. */

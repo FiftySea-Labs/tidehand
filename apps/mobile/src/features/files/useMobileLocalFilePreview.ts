@@ -382,7 +382,8 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
             kind: 'html',
             displayPath: effectiveDisplay,
             sourceTag,
-            text: res.renderedHtml ?? res.text ?? '',
+            text: res.text ?? '',
+            renderedHtml: res.renderedHtml,
             truncated: res.truncated,
             scopeKey: `${opts.targetBotId}:${sessionId ?? ''}`,
             deferredAssets: deferred.length > 0 ? deferred : undefined,
@@ -390,12 +391,17 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
             optimizedAssetCount: res.optimizedAssetCount,
             onDownloadDeferredAsset:
               deferred.length > 0
-                ? async (assetRelPath: string) => {
+                ? async (
+                    assetRelPath: string,
+                    _onProgress: (percent: number) => void,
+                    cacheHint?: { sha256?: string; fileName?: string; signal?: AbortSignal },
+                  ) => {
                     const dl = await downloadWorkspaceFile({
                       botId: opts.targetBotId,
                       relativePath: assetRelPath,
                       sessionId,
-                      nameHint: assetRelPath.split('/').pop() || 'asset',
+                      nameHint: cacheHint?.fileName || assetRelPath.split('/').pop() || 'asset',
+                      signal: cacheHint?.signal,
                     });
                     return { localUri: dl.localUri };
                   }

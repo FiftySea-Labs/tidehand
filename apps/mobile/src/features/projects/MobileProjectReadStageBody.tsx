@@ -76,8 +76,8 @@ export function MobileProjectReadStageBody(props: {
   onDownloadProjectMedia?: (
     relPath: string,
     onProgress: (percent: number) => void,
-    cacheHint?: { sha256?: string; fileName?: string },
-  ) => Promise<{ localUri: string }>;
+    cacheHint?: { sha256?: string; fileName?: string; signal?: AbortSignal },
+  ) => Promise<{ localUri: string; base64?: string }>;
   onLoadRichPreview?: (relPath: string, sheet?: string, chapter?: number) => Promise<MobileProjectRichPreviewResult>;
   onReadSpreadsheetSheet?: (relPath: string, sheetIndex?: number) => Promise<MobileProjectSpreadsheetSheetResult>;
   onReadSpreadsheetCell?: (

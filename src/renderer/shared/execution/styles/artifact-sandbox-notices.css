@@ -77,3 +77,10 @@
 .artifact-error-cta:hover {
   opacity: 0.9;
 }
+.dialog.modal-wide.artifact-expand-modal {
+  width: min(1160px, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
+}
+.dialog.modal-wide.artifact-expand-modal .artifact-iframe-modal {
+  height: min(78vh, 840px);
+}

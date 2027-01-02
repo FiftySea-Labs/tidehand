@@ -1,6 +1,8 @@
-import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
+import { detectExternalHtmlResources, type DeferredHtmlAssetDescriptor } from '@tidehand/remote-protocol';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+
+const EMPTY_DEFERRED_ASSETS: readonly DeferredHtmlAssetDescriptor[] = [];
 import { AdaptiveSheetModal } from '../../components/AdaptiveSheetFrame';
 import { Reicon } from '../../components/Reicon';
 import { SandboxedWebView, type SandboxedWebViewHandle } from '../../components/rich-content/SandboxedWebView';
@@ -35,8 +37,8 @@ export function MobileProjectHtmlView(props: {
   onDownloadAsset?: (
     relPath: string,
     onProgress: (percent: number) => void,
-    cacheHint?: { sha256?: string; fileName?: string },
-  ) => Promise<{ localUri: string }>;
+    cacheHint?: { sha256?: string; fileName?: string; signal?: AbortSignal },
+  ) => Promise<{ localUri: string; base64?: string }>;
   onRenderedHtmlChange?: (bundledHtml: string | null) => void;
   onShareHtml?: () => void;
 }) {
@@ -57,13 +59,15 @@ export function MobileProjectHtmlView(props: {
   } = props;
   const c = theme.colors;
   const [rendered, setRendered] = useState<MobileProjectHtmlRenderResult | null>(null);
+  const [renderTooLarge, setRenderTooLarge] = useState(false);
+  const [renderSettledKey, setRenderSettledKey] = useState('');
   const [loading, setLoading] = useState(false);
   const [allowExternalAssets, setAllowExternalAssets] = useState(false);
   const [height, setHeight] = useState(isWide ? 620 : 480);
   const [hasMeasuredHeight, setHasMeasuredHeight] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
-  const [inlineReadyTick, setInlineReadyTick] = useState(0);
-  const [modalReadyTick, setModalReadyTick] = useState(0);
+  const [inlineReadyState, setInlineReadyState] = useState<{ key: string; tick: number }>({ key: '', tick: 0 });
+  const [modalReadyState, setModalReadyState] = useState<{ key: string; tick: number }>({ key: '', tick: 0 });
   const inlineWebViewRef = useRef<SandboxedWebViewHandle | null>(null);
   const modalWebViewRef = useRef<SandboxedWebViewHandle | null>(null);
 
@@ -71,10 +75,12 @@ export function MobileProjectHtmlView(props: {
   useEffect(() => {
     setAllowExternalAssets(false);
     setRendered(null);
+    setRenderTooLarge(false);
+    setRenderSettledKey('');
     setFullscreen(false);
     setHasMeasuredHeight(false);
-    setInlineReadyTick(0);
-    setModalReadyTick(0);
+    setInlineReadyState({ key: '', tick: 0 });
+    setModalReadyState({ key: '', tick: 0 });
     onRenderedHtmlChange?.(null);
   }, [file.relPath, onRenderedHtmlChange]);
 
@@ -85,37 +91,53 @@ export function MobileProjectHtmlView(props: {
     }
   }, [hasMeasuredHeight, isWide]);
 
+  const currentRenderKey = `${file.relPath}:${file.sha256 ?? ''}:${draftMode ? rawHtml.length : 'disk'}`;
+  const expectsRemoteBundle = Boolean(supportsV2 && isOnline && onRenderHtml);
+
   useEffect(() => {
     if (!supportsV2 || !isOnline || !onRenderHtml) {
       setRendered(null);
+      setRenderTooLarge(false);
+      setRenderSettledKey(currentRenderKey);
       setLoading(false);
       onRenderedHtmlChange?.(null);
       return;
     }
     let cancelled = false;
     setLoading(true);
+    setRenderTooLarge(false);
     void onRenderHtml(file.relPath, draftMode ? rawHtml : undefined)
       .then((res) => {
         if (!cancelled) {
           setRendered(res);
+          setRenderTooLarge(false);
           onRenderedHtmlChange?.(res.html);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
           setRendered(null);
+          const code =
+            err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+          const msg = err instanceof Error ? err.message : String(err ?? '');
+          setRenderTooLarge(/FILE_TOO_LARGE|PAYLOAD_TOO_LARGE/i.test(`${code} ${msg}`));
           onRenderedHtmlChange?.(null);
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setRenderSettledKey(currentRenderKey);
+          setLoading(false);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [draftMode, file.relPath, file.sha256, isOnline, onRenderHtml, onRenderedHtmlChange, rawHtml, supportsV2]);
+  }, [currentRenderKey, draftMode, file.relPath, isOnline, onRenderHtml, onRenderedHtmlChange, rawHtml, supportsV2]);
 
-  const effectiveHtml = rendered && rendered.relPath === file.relPath ? rendered.html : rawHtml;
+  const hasFreshBundle = Boolean(rendered && rendered.relPath === file.relPath);
+  const awaitingInitialBundle = expectsRemoteBundle && renderSettledKey !== currentRenderKey;
+  const effectiveHtml = hasFreshBundle && rendered ? rendered.html : rawHtml;
 
   const externalInfo = useMemo(() => {
     if (rendered && rendered.relPath === file.relPath) {
@@ -136,8 +158,10 @@ export function MobileProjectHtmlView(props: {
   const themeCss = useMemo(() => buildMobileArtifactThemeCss(theme), [theme]);
 
   const activeDeferredAssets = useMemo(() => {
-    if (!rendered || rendered.relPath !== file.relPath) return [];
-    return rendered.deferredAssets ?? [];
+    if (!rendered || rendered.relPath !== file.relPath) return EMPTY_DEFERRED_ASSETS;
+    return rendered.deferredAssets && rendered.deferredAssets.length > 0
+      ? rendered.deferredAssets
+      : EMPTY_DEFERRED_ASSETS;
   }, [file.relPath, rendered]);
 
   const activeSkippedAssets = useMemo(() => {
@@ -148,18 +172,10 @@ export function MobileProjectHtmlView(props: {
   const optimizedAssetCount = rendered && rendered.relPath === file.relPath ? (rendered.optimizedAssetCount ?? 0) : 0;
 
   const hasDeferredAssets = activeDeferredAssets.length > 0;
-  const inlineWebViewKey = `${scopeKey ?? 'default'}:${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}:${hasDeferredAssets ? 'def' : 'in'}`;
+  const inlineWebViewKey = `${scopeKey ?? 'default'}:${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}:${hasFreshBundle ? 'v2' : 'raw'}:${hasDeferredAssets ? 'def' : 'in'}`;
   const modalWebViewKey = `full:${inlineWebViewKey}`;
-
-  // Reset ready ticks whenever the WebView remounts (key change or fullscreen toggle) so deferred
-  // hydration never injects into an unmounted WebView or restarts duplicate E2EE downloads.
-  useEffect(() => {
-    setInlineReadyTick(0);
-  }, [inlineWebViewKey]);
-
-  useEffect(() => {
-    setModalReadyTick(0);
-  }, [fullscreen, modalWebViewKey]);
+  const effectiveInlineReadyTick = inlineReadyState.key === inlineWebViewKey ? inlineReadyState.tick : 0;
+  const effectiveModalReadyTick = fullscreen && modalReadyState.key === modalWebViewKey ? modalReadyState.tick : 0;
 
   const hydrationFenceScope = `${scopeKey ?? 'default'}:${file.relPath}:${file.sha256 ?? ''}:${allowExternalAssets ? 'ext' : 'off'}`;
 
@@ -167,16 +183,16 @@ export function MobileProjectHtmlView(props: {
     scopeKey: hydrationFenceScope,
     deferredAssets: activeDeferredAssets,
     isOnline: Boolean(isOnline),
-    readyTick: inlineReadyTick,
+    readyTick: effectiveInlineReadyTick,
     webViewRef: inlineWebViewRef,
     onDownloadAsset,
   });
 
   useMobileHtmlDeferredAssets({
     scopeKey: `modal:${hydrationFenceScope}`,
-    deferredAssets: fullscreen ? activeDeferredAssets : [],
+    deferredAssets: fullscreen ? activeDeferredAssets : EMPTY_DEFERRED_ASSETS,
     isOnline: Boolean(isOnline),
-    readyTick: fullscreen ? modalReadyTick : 0,
+    readyTick: effectiveModalReadyTick,
     webViewRef: modalWebViewRef,
     onDownloadAsset,
   });
@@ -280,6 +296,17 @@ export function MobileProjectHtmlView(props: {
         </View>
       ) : null}
 
+      {renderTooLarge ? (
+        <View style={[styles.externalRail, { borderLeftColor: c.warning }]}>
+          <View style={styles.externalCopyRow}>
+            <Reicon name="alertCircle" color={c.warning} size={13} boxSize={16} />
+            <Text style={[styles.externalText, { color: c.muted }]}>
+              {tMobile(language, 'mobile.projects.htmlRemoteTooLargeNotice')}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
       {showSkippedRail ? (
         <View style={[styles.externalRail, { borderLeftColor: c.warning }]}>
           <View style={styles.externalCopyRow}>
@@ -308,8 +335,8 @@ export function MobileProjectHtmlView(props: {
           </Pressable>
         </View>
 
-        {loading && !effectiveHtml.trim() ? (
-          <View style={[styles.loadingBox, { height: 280 }]}>
+        {awaitingInitialBundle || (loading && !effectiveHtml.trim()) ? (
+          <View style={[styles.loadingBox, { height: isWide ? 420 : 320 }]}>
             <ActivityIndicator color={c.accent} />
           </View>
         ) : (
@@ -324,7 +351,12 @@ export function MobileProjectHtmlView(props: {
               domStorageEnabled={false}
               allowFileAccess={false}
               mixedContentMode="never"
-              onLoadEnd={() => setInlineReadyTick((v) => v + 1)}
+              onLoadEnd={() =>
+                setInlineReadyState((prev) => ({
+                  key: inlineWebViewKey,
+                  tick: prev.key === inlineWebViewKey ? prev.tick + 1 : 1,
+                }))
+              }
               onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
               onMessage={(ev) => {
                 try {
@@ -348,7 +380,13 @@ export function MobileProjectHtmlView(props: {
           <Text style={[styles.modalTitle, { color: c.text }]} numberOfLines={1}>
             {file.name}
           </Text>
-          <Pressable onPress={() => setFullscreen(false)} hitSlop={8} style={styles.expandBtn}>
+          <Pressable
+            onPress={() => setFullscreen(false)}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'common.action.close')}
+            hitSlop={8}
+            style={styles.expandBtn}
+          >
             <Reicon name="x" color={c.textSecondary} size={16} boxSize={20} />
           </Pressable>
         </View>
@@ -364,7 +402,12 @@ export function MobileProjectHtmlView(props: {
             domStorageEnabled={false}
             allowFileAccess={false}
             mixedContentMode="never"
-            onLoadEnd={() => setModalReadyTick((v) => v + 1)}
+            onLoadEnd={() =>
+              setModalReadyState((prev) => ({
+                key: modalWebViewKey,
+                tick: prev.key === modalWebViewKey ? prev.tick + 1 : 1,
+              }))
+            }
             onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
             style={{ flex: 1, backgroundColor: c.surface }}
           />
