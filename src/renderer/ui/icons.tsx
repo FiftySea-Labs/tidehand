@@ -98,7 +98,8 @@ import VolumeUp from 'reicon/icons/VolumeUp';
 import X from 'reicon/icons/X';
 
 const BotGlyph = createIcon('Bot', {
-  O: '<rect x="4" y="6.75" width="16" height="12" rx="3.25" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M12 3.5v3.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="9.2" cy="12.75" r="1.15" fill="currentColor"/><circle cx="14.8" cy="12.75" r="1.15" fill="currentColor"/>',
+  O: '<rect x="2.75" y="6.75" width="18.5" height="14" rx="4" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M12 3v3.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle class="bot-eye" cx="8.9" cy="13.75" r="1.25" fill="currentColor"/><circle class="bot-eye" cx="15.1" cy="13.75" r="1.25" fill="currentColor"/>',
+  F: '<path d="M12 3v3.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/><path fill-rule="evenodd" clip-rule="evenodd" d="M6.75 6h10.5A4.75 4.75 0 0 1 22 10.75v6A4.75 4.75 0 0 1 17.25 21.5H6.75A4.75 4.75 0 0 1 2 16.75v-6A4.75 4.75 0 0 1 6.75 6Zm2.15 9.1a1.35 1.35 0 1 0 0-2.7 1.35 1.35 0 0 0 0 2.7Zm6.2 0a1.35 1.35 0 1 0 0-2.7 1.35 1.35 0 0 0 0 2.7Z" fill="currentColor"/>',
 });
 
 const MapPinGlyph = createIcon('MapPin', {
@@ -215,7 +216,7 @@ export const icons = {
 } satisfies Record<string, IconFunction>;
 
 export type IconName = keyof typeof icons;
-export type IconSizePreset = 'xs' | 'sm' | 'md' | 'lg';
+export type IconSizePreset = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 export type IconSize = IconSizePreset | number;
 
 const ICON_PRESET_PX: Record<IconSizePreset, number> = {
@@ -223,6 +224,7 @@ const ICON_PRESET_PX: Record<IconSizePreset, number> = {
   sm: 14,
   md: 16,
   lg: 18,
+  xl: 22,
 };
 
 const iconSvgCache = new Map<string, string>();

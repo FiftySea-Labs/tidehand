@@ -1,9 +1,12 @@
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
-import { For, Show } from 'solid-js';
+import { For, onCleanup, Show } from 'solid-js';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
 import { ConnectionDot, connectionStatusLabel } from '../ui/ConnectionDot';
 import { Icon } from '../ui/icons';
+import { type RailTooltipContent, useRailTooltip } from '../ui/RailTooltip';
+import { resolveRailIconOpticalScale } from './activity-rail-config';
+import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from './shortcuts';
 
 /**
  * Foreground-only TideHand Clasp Tide geometric vector mark.
@@ -57,6 +60,8 @@ export function HostSwitcher(props: {
   onNavigate?: () => void;
 }) {
   const { t } = usePreferences();
+  const railTip = useRailTooltip();
+  const shortcutOverrides = useShortcutOverrides();
   const isRailIcon = () => props.variant === 'rail-icon';
   const hasRemoteHosts = () => props.remoteHosts.length > 0;
   const activeRemoteHost = () =>
@@ -67,6 +72,11 @@ export function HostSwitcher(props: {
 
   const triggerId = 'host-switcher-trigger';
   const popoverId = 'host-switcher-popover';
+  const tooltipKey = 'host-switcher';
+
+  onCleanup(() => {
+    railTip?.setOverlayOpen(tooltipKey, false);
+  });
 
   function pickHost(hostId: string | 'local') {
     hostMenu?.hidePopover?.();
@@ -86,6 +96,35 @@ export function HostSwitcher(props: {
   function routeTag(entry: RemoteHostPublicEntry): string {
     return connectionStatusLabel(resolveClientConnectionIndicator(entry.connectionState).status);
   }
+
+  const switchHostShortcut = () => {
+    const chord = resolveShortcutChord('switchHost', shortcutOverrides());
+    return chord ? formatShortcutDisplay(chord, t) : undefined;
+  };
+
+  const railTooltipContent = (): RailTooltipContent => {
+    const remote = activeRemoteHost();
+    if (remote) {
+      return {
+        label: remote.alias,
+        meta: routeTag(remote),
+        dotTone: resolveClientConnectionIndicator(remote.connectionState).status,
+        shortcut: switchHostShortcut(),
+      };
+    }
+    if (!hasRemoteHosts()) {
+      return {
+        label: t('desktop.base.app'),
+        meta: t('desktop.nav.thisMac'),
+      };
+    }
+    const pending = totalRemotePending();
+    return {
+      label: t('desktop.nav.thisMac'),
+      meta: pending > 0 ? `${t('desktop.base.inbox')} ${pending}` : undefined,
+      shortcut: switchHostShortcut(),
+    };
+  };
 
   const triggerTitle = () => {
     const remote = activeRemoteHost();
@@ -143,9 +182,17 @@ export function HostSwitcher(props: {
                 type="button"
                 popovertarget={popoverId}
                 aria-label={triggerTitle()}
-                title={triggerTitle()}
+                aria-describedby={railTip?.activeKey() === tooltipKey ? railTip.tooltipId : undefined}
+                title={railTip ? undefined : triggerTitle()}
+                onPointerEnter={(event) =>
+                  railTip?.onTriggerPointerEnter(tooltipKey, event.currentTarget, railTooltipContent, event)
+                }
+                onPointerLeave={() => railTip?.onTriggerPointerLeave(tooltipKey)}
+                onPointerDown={() => railTip?.onTriggerPointerDown()}
+                onFocus={(event) => railTip?.onTriggerFocus(tooltipKey, event.currentTarget, railTooltipContent)}
+                onBlur={() => railTip?.onTriggerBlur(tooltipKey)}
               >
-                <span class="brand-emblem" role="img" aria-label={t('desktop.base.app')}>
+                <span class="brand-emblem rail-item-glyph" role="img" aria-label={t('desktop.base.app')}>
                   <ClaspTideMark class="brand-emblem-mark" />
                 </span>
               </button>
@@ -160,13 +207,23 @@ export function HostSwitcher(props: {
               popovertarget={popoverId}
               aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
               aria-label={triggerTitle()}
-              title={triggerTitle()}
+              aria-describedby={railTip?.activeKey() === tooltipKey ? railTip.tooltipId : undefined}
+              title={railTip ? undefined : triggerTitle()}
+              onPointerEnter={(event) =>
+                railTip?.onTriggerPointerEnter(tooltipKey, event.currentTarget, railTooltipContent, event)
+              }
+              onPointerLeave={() => railTip?.onTriggerPointerLeave(tooltipKey)}
+              onPointerDown={() => railTip?.onTriggerPointerDown()}
+              onFocus={(event) => railTip?.onTriggerFocus(tooltipKey, event.currentTarget, railTooltipContent)}
+              onBlur={() => railTip?.onTriggerBlur(tooltipKey)}
             >
               <Show
                 when={activeRemoteHost()}
                 fallback={
                   <>
-                    <ClaspTideMark class="rail-host-brand-mark" />
+                    <span class="rail-item-glyph" aria-hidden="true">
+                      <ClaspTideMark class="rail-host-brand-mark" />
+                    </span>
                     <Show when={totalRemotePending() > 0}>
                       <span class="rail-host-pending-dot" aria-hidden="true" />
                     </Show>
@@ -175,7 +232,14 @@ export function HostSwitcher(props: {
               >
                 {(entry) => (
                   <>
-                    <Icon name="devices" size="lg" />
+                    <span class="rail-item-glyph" aria-hidden="true">
+                      <span
+                        class="rail-item-glyph-scale"
+                        style={{ '--rail-glyph-scale': String(resolveRailIconOpticalScale('devices')) }}
+                      >
+                        <Icon name="devices" size="xl" />
+                      </span>
+                    </span>
                     <span class="rail-host-status-dot">
                       <ConnectionDot status={resolveClientConnectionIndicator(entry().connectionState).status} />
                     </span>
@@ -193,6 +257,10 @@ export function HostSwitcher(props: {
           data-anchor={isRailIcon() ? 'rail' : 'sidebar'}
           id={popoverId}
           popover="auto"
+          onToggle={(event) => {
+            const nextState = (event as Event & { newState?: string }).newState;
+            railTip?.setOverlayOpen(tooltipKey, nextState === 'open');
+          }}
         >
           <button
             type="button"

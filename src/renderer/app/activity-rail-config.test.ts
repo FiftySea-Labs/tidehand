@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeRailTooltipPosition,
   DEFAULT_VISIBLE_RAIL_DOMAINS,
+  RAIL_ICON_OPTICAL_SCALE,
   RAIL_LAYOUT_STORAGE_KEY,
   isDefaultRailLayout,
   matchesSidebarFilter,
@@ -11,6 +13,7 @@ import {
   reorderRailDomain,
   resolveActiveRailDomain,
   resolveContextListMode,
+  resolveRailIconOpticalScale,
   resolveRailOverflowDomains,
   writeRailVisibleDomains,
 } from './activity-rail-config';
@@ -156,4 +159,63 @@ test('activity-rail-config matches inline sidebar filter case-insensitively', ()
   assert.equal(matchesSidebarFilter('harb', ['Harbor', 'Weekly']), true);
   assert.equal(matchesSidebarFilter('WEEKLY', ['Harbor', 'Weekly planning']), true);
   assert.equal(matchesSidebarFilter('zzz', ['Harbor', 'Weekly planning']), false);
+});
+
+test('activity-rail-config provides optical scale factors for all rail icons and clamps tooltip geometry', () => {
+  for (const name of [
+    'bot',
+    'flow',
+    'folder',
+    'chat',
+    'clock',
+    'inbox',
+    'history',
+    'library',
+    'more',
+    'sidebarLeft',
+    'settings',
+    'devices',
+    'download',
+  ]) {
+    const scale = resolveRailIconOpticalScale(name);
+    assert.equal(scale, RAIL_ICON_OPTICAL_SCALE[name]);
+    assert.ok(scale >= 0.9 && scale <= 1.12, `scale for ${name} should stay within optical bounds`);
+  }
+  assert.equal(resolveRailIconOpticalScale('unknown-glyph'), 1);
+
+  // Normal vertical centering to the right of the rail.
+  assert.deepEqual(
+    computeRailTooltipPosition({
+      anchorRight: 57,
+      anchorTop: 120,
+      anchorHeight: 42,
+      tooltipHeight: 30,
+      viewportHeight: 800,
+    }),
+    { x: 67, y: 126 },
+  );
+
+  // Top edge clamping.
+  assert.deepEqual(
+    computeRailTooltipPosition({
+      anchorRight: 57,
+      anchorTop: 0,
+      anchorHeight: 20,
+      tooltipHeight: 30,
+      viewportHeight: 800,
+    }),
+    { x: 67, y: 8 },
+  );
+
+  // Bottom edge clamping.
+  assert.deepEqual(
+    computeRailTooltipPosition({
+      anchorRight: 57,
+      anchorTop: 780,
+      anchorHeight: 42,
+      tooltipHeight: 30,
+      viewportHeight: 800,
+    }),
+    { x: 67, y: 762 },
+  );
 });

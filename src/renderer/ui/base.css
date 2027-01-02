@@ -136,6 +136,10 @@ strong {
   width: 24px;
   height: 24px;
 }
+.icon--xl {
+  width: 24px;
+  height: 24px;
+}
 .icon svg {
   display: block;
   max-width: 100%;

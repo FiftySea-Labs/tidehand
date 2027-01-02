@@ -2,6 +2,8 @@
  * Strictly semantic CSS tokens only (zero raw color literals). */
 
 .activity-rail {
+  --rail-item-size: 40px;
+  --rail-item-radius: 11px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -15,6 +17,10 @@
   -webkit-user-select: none;
   z-index: 3;
   transition: opacity var(--motion-fast) var(--ease-out);
+}
+.app-shell.is-desktop:not(.has-window-controls) .activity-rail {
+  --rail-item-size: 42px;
+  --rail-item-radius: 12px;
 }
 :root[data-vibrancy="true"] .app-shell.is-desktop .activity-rail {
   background: transparent;
@@ -50,6 +56,8 @@
   flex: none;
 }
 .rail-nav {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -65,6 +73,37 @@
 .rail-nav::-webkit-scrollbar {
   display: none;
 }
+.rail-active-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: var(--rail-item-radius, 12px);
+  border: 1px solid transparent;
+  background: var(--accent-wash);
+  z-index: 0;
+  pointer-events: none;
+  opacity: 1;
+  scale: 1;
+  transition:
+    translate var(--motion-base) var(--ease-spring-calm),
+    scale var(--motion-fast) var(--ease-out),
+    opacity var(--motion-fast) var(--ease-out);
+}
+.rail-active-pill[data-instant="true"] {
+  transition:
+    scale var(--motion-fast) var(--ease-out),
+    opacity var(--motion-fast) var(--ease-out);
+}
+.rail-active-pill.is-hidden {
+  opacity: 0;
+  scale: 0.84;
+  transition:
+    scale var(--motion-exit) var(--ease-in),
+    opacity var(--motion-exit) var(--ease-in);
+}
+:root[data-contrast="high"] .rail-active-pill {
+  border-color: var(--accent-outline);
+}
 .rail-bottom {
   display: flex;
   flex-direction: column;
@@ -76,12 +115,13 @@
 }
 .rail-item {
   position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
+  width: var(--rail-item-size, 42px);
+  height: var(--rail-item-size, 42px);
+  border-radius: var(--rail-item-radius, 12px);
   border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
@@ -89,14 +129,18 @@
   flex: none;
   -webkit-app-region: no-drag;
   transition:
-    background-color var(--motion-hover) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
     color var(--motion-fast) var(--ease-out),
     border-color var(--motion-fast) var(--ease-out),
-    opacity var(--motion-fast) var(--ease-out);
+    opacity var(--motion-fast) var(--ease-out),
+    transform var(--motion-instant) var(--ease-out);
 }
 .rail-item:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
+}
+.rail-item:active:not(:disabled) {
+  transform: scale(0.91);
 }
 .rail-item.is-active,
 .rail-item[aria-current="page"] {
@@ -108,9 +152,352 @@
   background: var(--accent-wash);
   color: var(--accent);
 }
+.rail-nav.has-active-pill > .rail-item.is-active,
+.rail-nav.has-active-pill > .rail-item[aria-current="page"],
+.rail-nav.has-active-pill > .rail-item.is-active:hover,
+.rail-nav.has-active-pill > .rail-item[aria-current="page"]:hover {
+  background: transparent;
+  border-color: transparent;
+}
+@keyframes railSettingsBloom {
+  from {
+    background: transparent;
+    transform: scale(0.88);
+  }
+  to {
+    background: var(--accent-wash);
+    transform: scale(1);
+  }
+}
+.rail-bottom > .rail-item.is-active {
+  animation: railSettingsBloom var(--motion-base) var(--ease-spring-calm) both;
+}
 :root[data-contrast="high"] .rail-item.is-active,
 :root[data-contrast="high"] .rail-item[aria-current="page"] {
   border-color: var(--accent-outline);
+}
+:root[data-contrast="high"] .rail-nav.has-active-pill > .rail-item.is-active,
+:root[data-contrast="high"] .rail-nav.has-active-pill > .rail-item[aria-current="page"] {
+  border-color: transparent;
+}
+.rail-item-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+.rail-item-glyph-scale {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: scale(var(--rail-glyph-scale, 1));
+}
+.rail-item:hover:not(:disabled):not(.is-active) .rail-item-glyph {
+  transform: scale(1.04);
+}
+
+/* Restrained single-shot per-icon micro-animations on click / route switch */
+@keyframes railAnimBotPop {
+  0% {
+    transform: scale(0.86) rotate(0deg);
+  }
+  42% {
+    transform: scale(1.1) rotate(-5deg);
+  }
+  72% {
+    transform: scale(0.98) rotate(2.5deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes railAnimBotBlink {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  45%,
+  58% {
+    transform: scaleY(0.15);
+  }
+}
+@keyframes railAnimFlowsTwist {
+  0% {
+    transform: scale(0.86) rotate(-24deg);
+  }
+  58% {
+    transform: scale(1.07) rotate(5deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes railAnimFolderLift {
+  0% {
+    transform: translateY(1.5px) scale(0.9);
+  }
+  48% {
+    transform: translateY(-2.5px) scale(1.09);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes railAnimChatPop {
+  0% {
+    transform: scale(0.84) rotate(-6deg);
+  }
+  52% {
+    transform: scale(1.1) rotate(2.5deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes railAnimClockTick {
+  0% {
+    transform: scale(0.9) rotate(-14deg);
+  }
+  45% {
+    transform: scale(1.08) rotate(9deg);
+  }
+  75% {
+    transform: scale(1) rotate(-3deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes railAnimInboxDrop {
+  0% {
+    transform: translateY(-2.5px) scale(0.92);
+  }
+  52% {
+    transform: translateY(1.5px) scale(1.07);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes railAnimRunsRewind {
+  0% {
+    transform: scale(0.9) rotate(26deg);
+  }
+  58% {
+    transform: scale(1.07) rotate(-5deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+@keyframes railAnimLibraryLift {
+  0% {
+    transform: translateY(2px) scale(0.88);
+  }
+  52% {
+    transform: translateY(-1.5px) scale(1.08);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes railAnimSettingsGear {
+  0% {
+    transform: scale(0.92) rotate(0deg);
+  }
+  65% {
+    transform: scale(1.06) rotate(52deg);
+  }
+  100% {
+    transform: scale(1) rotate(45deg);
+  }
+}
+@keyframes railAnimToggleLeft {
+  0% {
+    transform: translateX(0);
+  }
+  45% {
+    transform: translateX(-2.5px);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+@keyframes railAnimToggleRight {
+  0% {
+    transform: translateX(0);
+  }
+  45% {
+    transform: translateX(2.5px);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+@keyframes railAnimPulse {
+  0% {
+    transform: scale(0.92);
+  }
+  55% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.rail-item[data-rail-anim="bots"] .rail-item-glyph {
+  animation: railAnimBotPop 360ms var(--ease-spring-calm) both;
+}
+.rail-item[data-rail-anim="bots"] .bot-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: railAnimBotBlink 260ms ease 90ms both;
+}
+.rail-item[data-rail-anim="flows"] .rail-item-glyph {
+  animation: railAnimFlowsTwist 360ms var(--ease-spring-calm) both;
+}
+.rail-item[data-rail-anim="projects"] .rail-item-glyph {
+  animation: railAnimFolderLift 320ms var(--ease-spring-calm) both;
+}
+.rail-item[data-rail-anim="sessions"] .rail-item-glyph {
+  animation: railAnimChatPop 320ms var(--ease-spring-calm) both;
+}
+.rail-item[data-rail-anim="schedules"] .rail-item-glyph {
+  animation: railAnimClockTick 360ms var(--ease-spring-calm) both;
+}
+.rail-item[data-rail-anim="inbox"] .rail-item-glyph {
+  animation: railAnimInboxDrop 320ms var(--ease-spring-calm) both;
+}
+.rail-item[data-rail-anim="runs"] .rail-item-glyph {
+  animation: railAnimRunsRewind 340ms var(--ease-spring-calm) both;
+}
+.rail-item[data-rail-anim="library"] .rail-item-glyph {
+  animation: railAnimLibraryLift 320ms var(--ease-spring-calm) both;
+}
+.rail-item[data-rail-anim="settings"] .rail-item-glyph {
+  animation: railAnimSettingsGear 380ms var(--ease-spring-calm) both;
+}
+.rail-item[data-rail-anim="toggle-left"] .rail-item-glyph {
+  animation: railAnimToggleLeft 260ms var(--ease-out) both;
+}
+.rail-item[data-rail-anim="toggle-right"] .rail-item-glyph {
+  animation: railAnimToggleRight 260ms var(--ease-out) both;
+}
+.rail-item[data-rail-anim="pulse"] .rail-item-glyph {
+  animation: railAnimPulse 240ms var(--ease-spring-calm) both;
+}
+
+/* Right-anchored warm-inverse floating Activity Rail tooltip */
+.rail-tooltip-pos {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 155;
+  pointer-events: none;
+}
+.rail-tooltip-pos[data-gliding="true"] {
+  transition: translate 180ms var(--ease-spring-calm);
+}
+.rail-tooltip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  max-width: min(280px, calc(100vw - 96px));
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-text);
+  border: 1px solid var(--tooltip-border);
+  box-shadow: var(--shadow-tooltip);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  transform: translateX(-4px) scale(0.96);
+  transition:
+    opacity 120ms var(--ease-out),
+    transform 150ms var(--ease-spring-calm);
+}
+.rail-tooltip[data-state="open"] {
+  opacity: 1;
+  transform: translateX(0) scale(1);
+}
+.rail-tooltip[data-state="exiting"] {
+  opacity: 0;
+  transform: translateX(-3px) scale(0.97);
+  transition:
+    opacity 110ms var(--ease-in),
+    transform 110ms var(--ease-in);
+}
+.rail-tooltip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail-tooltip-meta {
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--tooltip-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail-tooltip-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--tooltip-kbd-bg);
+  color: var(--tooltip-kbd-text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.rail-tooltip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+.rail-tooltip-dot.is-lan {
+  background: var(--status-success);
+}
+.rail-tooltip-dot.is-relay {
+  background: var(--status-info);
+}
+.rail-tooltip-dot.is-connecting {
+  background: var(--status-warning);
+}
+
+:root[data-motion="reduce"] .rail-active-pill,
+:root[data-motion="reduce"] .rail-bottom > .rail-item.is-active,
+:root[data-motion="reduce"] .rail-item[data-rail-anim] .rail-item-glyph,
+:root[data-motion="reduce"] .rail-item[data-rail-anim] .bot-eye,
+:root[data-motion="reduce"] .rail-tooltip-pos,
+:root[data-motion="reduce"] .rail-tooltip {
+  animation: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-active-pill,
+  .rail-bottom > .rail-item.is-active,
+  .rail-item[data-rail-anim] .rail-item-glyph,
+  .rail-item[data-rail-anim] .bot-eye,
+  .rail-tooltip-pos,
+  .rail-tooltip {
+    animation: none;
+    transition: none;
+  }
 }
 .rail-item.is-open:not(.is-active) {
   background: var(--hover);
