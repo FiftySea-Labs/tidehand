@@ -8,6 +8,7 @@
 
 import { AVATAR_TONE_IDS, AVATAR_TONE_PALETTES } from '@tidehand/avatar-kit';
 import { APP_ICON_CATALOG, APP_ICON_IDS, DEFAULT_APP_ICON_ID, isAppIconId, type AppIconId } from './app-icons';
+import { resolveTooltipTokens } from './tooltip-tokens';
 import {
   type AccentPalette,
   type AppearanceSurfacePalette,
@@ -1054,6 +1055,14 @@ export function resolveAppearanceTokens(
     : resolvedScheme === 'dark'
       ? '0 2px 6px rgba(0, 0, 0, 0.28), 0 10px 26px rgba(0, 0, 0, 0.34)'
       : '0 1px 2px rgba(24, 20, 18, 0.04), 0 6px 20px rgba(24, 20, 18, 0.05)';
+  const tooltipTokens = resolveTooltipTokens({
+    surface,
+    scheme: resolvedScheme,
+    highContrast: resolvedHighContrast,
+    boostedMuted,
+    boostedFieldLine,
+    mixHexColors,
+  });
   const dangerBorderSoft = resolvedHighContrast
     ? SEMANTIC_EXEMPT_TOKENS[resolvedScheme]['--status-danger']
     : resolvedScheme === 'dark'
@@ -1097,6 +1106,7 @@ export function resolveAppearanceTokens(
     '--shadow-soft': surface.shadowSoft,
     '--shadow-float': surface.shadowFloat,
     '--shadow-l3': shadowL3,
+    ...tooltipTokens,
     '--rim-l3': resolvedHighContrast
       ? 'none'
       : resolvedScheme === 'dark'

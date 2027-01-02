@@ -1,7 +1,9 @@
-import { Show } from 'solid-js';
+import { onCleanup, Show } from 'solid-js';
+import { resolveRailIconOpticalScale } from '../../app/activity-rail-config';
 import { createHostQuery } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
+import { type RailTooltipContent, useRailTooltip } from '../../ui/RailTooltip';
 import { isSidebarUpdateBadgeVisible, resolveTargetUpdateVersion } from './format';
 import type { UpdateStateData } from './types';
 import { openUpdateDialog } from './update-dialog-store';
@@ -12,6 +14,11 @@ import { openUpdateDialog } from './update-dialog-store';
  */
 export function SidebarUpdateBadge(props: { desktop: boolean; variant?: 'pill' | 'rail' }) {
   const { t } = usePreferences();
+  const railTip = useRailTooltip();
+  const tooltipKey = 'rail-updates';
+  onCleanup(() => {
+    if (railTip?.activeKey() === tooltipKey) railTip.dismiss(true);
+  });
   const updates = createHostQuery<UpdateStateData>('updates.getState', () => (props.desktop ? {} : undefined), true);
 
   const visible = () => isSidebarUpdateBadgeVisible(updates.data());
@@ -60,6 +67,11 @@ export function SidebarUpdateBadge(props: { desktop: boolean; variant?: 'pill' |
       : t('desktop.settingsGeneral.softwareUpdates');
   };
 
+  const railTooltipContent = (): RailTooltipContent => ({
+    label: label(),
+    meta: tooltip(),
+  });
+
   return (
     <Show when={props.desktop && visible()}>
       <Show
@@ -82,11 +94,27 @@ export function SidebarUpdateBadge(props: { desktop: boolean; variant?: 'pill' |
           type="button"
           class="rail-item rail-update-btn"
           data-testid="sidebar-update-badge"
-          title={`${label()} · ${tooltip()}`}
+          data-rail-focusable="true"
+          title={railTip ? undefined : `${label()} · ${tooltip()}`}
           aria-label={`${label()} · ${tooltip()}`}
+          aria-describedby={railTip?.activeKey() === tooltipKey ? railTip.tooltipId : undefined}
+          onPointerEnter={(event) =>
+            railTip?.onTriggerPointerEnter(tooltipKey, event.currentTarget, railTooltipContent, event)
+          }
+          onPointerLeave={() => railTip?.onTriggerPointerLeave(tooltipKey)}
+          onPointerDown={() => railTip?.onTriggerPointerDown()}
+          onFocus={(event) => railTip?.onTriggerFocus(tooltipKey, event.currentTarget, railTooltipContent)}
+          onBlur={() => railTip?.onTriggerBlur(tooltipKey)}
           onClick={() => openUpdateDialog('update')}
         >
-          <Icon name="download" size="lg" />
+          <span class="rail-item-glyph" aria-hidden="true">
+            <span
+              class="rail-item-glyph-scale"
+              style={{ '--rail-glyph-scale': String(resolveRailIconOpticalScale('download')) }}
+            >
+              <Icon name="download" size="xl" />
+            </span>
+          </span>
           <span class={[dotClass(), 'rail-update-dot']} aria-hidden="true" />
         </button>
       </Show>

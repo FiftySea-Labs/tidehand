@@ -277,3 +277,55 @@ export function matchesSidebarFilter(query: string, fields: readonly (string | u
   }
   return false;
 }
+
+/**
+ * Per-glyph optical calibration scales for the 22px (`xl`) Activity Rail icons.
+ * Harmonizes visual ink bounding boxes to ~18.4-20.5px across full-bleed circles
+ * (`clock`), narrow folders/gears (`folder`, `settings`, `history`), open node
+ * graphs (`flow`), and the custom `bot` glyph.
+ */
+export const RAIL_ICON_OPTICAL_SCALE: Readonly<Record<string, number>> = {
+  bot: 1.02,
+  flow: 1.05,
+  folder: 1.04,
+  chat: 1.0,
+  clock: 0.94,
+  inbox: 0.98,
+  history: 1.08,
+  library: 0.98,
+  more: 1.06,
+  sidebarLeft: 1.02,
+  settings: 1.03,
+  devices: 0.98,
+  download: 0.98,
+};
+
+/**
+ * Resolves the optical scale multiplier for a rail icon name, defaulting to `1`.
+ */
+export function resolveRailIconOpticalScale(iconName: string): number {
+  return RAIL_ICON_OPTICAL_SCALE[iconName] ?? 1;
+}
+
+export interface RailTooltipRectInput {
+  anchorRight: number;
+  anchorTop: number;
+  anchorHeight: number;
+  tooltipHeight: number;
+  viewportHeight: number;
+  gap?: number;
+  edgePadding?: number;
+}
+
+/**
+ * Computes viewport-clamped fixed coordinates for a right-anchored Activity Rail tooltip.
+ */
+export function computeRailTooltipPosition(input: RailTooltipRectInput): { x: number; y: number } {
+  const gap = input.gap ?? 10;
+  const edgePadding = input.edgePadding ?? 8;
+  const x = Math.round(input.anchorRight + gap);
+  const rawY = Math.round(input.anchorTop + (input.anchorHeight - input.tooltipHeight) / 2);
+  const maxY = Math.max(edgePadding, Math.round(input.viewportHeight - input.tooltipHeight - edgePadding));
+  const y = Math.max(edgePadding, Math.min(rawY, maxY));
+  return { x, y };
+}
