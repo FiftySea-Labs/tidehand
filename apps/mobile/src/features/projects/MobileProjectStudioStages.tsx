@@ -1,11 +1,9 @@
 import type { Href } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { normalizeLocale } from '@tidehand/i18n';
 import { enSharedCatalog, translateForShared, type SharedStaticKey } from '@tidehand/i18n/shared';
 import type { StructuredContextRef } from '@tidehand/composer-kit';
-import { MobileBotAvatar, MobileGroupAvatar } from '../../components/EntityAvatar';
-import { Reicon } from '../../components/Reicon';
 import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
 import { mobileToast } from '../../components/toast';
 import { useRemoteActions } from '../../context/RemoteAppContext';
@@ -15,7 +13,7 @@ import type { MobileScheduleSummary } from '../flows/flowStore';
 import type { MobileGroupChat } from '../groups/groupChatStore';
 import { EmbeddedGroupChatView } from '../groups/EmbeddedGroupChatView';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import type { MobileTheme } from '../../theme/tokens';
 import type { MobileProjectSaveResult } from './editor/mobileEditorDomainHelpers';
 import type { MobilePropertyFieldSchema } from './editor/MobileFrontmatterEditor';
 import { MobileProjectComposerCollar, MobileProjectRolloverNotice } from './MobileProjectDetailHeader';
@@ -53,6 +51,17 @@ export function MobileProjectStudioViewerStage(props: {
   projectName?: string;
   file: MobileProjectFileReadResult;
   tabs?: readonly MobileProjectDocTab[];
+  closedTabs?: readonly string[];
+  secondaryRelPath?: string | null;
+  canDualDocSplit?: boolean;
+  dualDocRatio?: number;
+  pdfNotesWidth?: number;
+  contextRailOpen?: boolean;
+  showDockedContextRail?: boolean;
+  showContextAsSheet?: boolean;
+  contextRailWidth?: number;
+  supportsV10?: boolean;
+  fsRevision?: unknown;
   canHistoryBack?: boolean;
   canHistoryForward?: boolean;
   historyBackName?: string;
@@ -61,6 +70,17 @@ export function MobileProjectStudioViewerStage(props: {
   onHistoryForward?: () => void;
   onSelectTab?: (relPath: string) => void;
   onCloseTab?: (relPath: string) => void;
+  onOpenSecondary?: (relPath: string) => void;
+  onCloseSecondary?: () => void;
+  onCloseOtherTabs?: (keepRelPath: string) => void;
+  onCloseTabsToRight?: (anchorRelPath: string) => void;
+  onCloseAllTabs?: () => void;
+  onReopenClosedTab?: () => void;
+  onChangeDualDocRatio?: (nextRatio: number) => void;
+  onChangePdfNotesWidth?: (nextWidth: number) => void;
+  onToggleContextRail?: () => void;
+  onReloadCurrentFile?: () => void;
+  onOpenFileAtLine?: (relPath: string, lineNumber?: number) => void;
   onOpenFolderView?: (relDir: string) => void;
   onRevealInTree?: (relPath: string) => void;
   onCreateInDir?: (relDir: string) => void;
@@ -71,6 +91,8 @@ export function MobileProjectStudioViewerStage(props: {
   activeBot?: MobileBotSummary;
   activeGroup?: MobileGroupChat;
   activeGroupMembers?: readonly MobileBotSummary[];
+  padChatFloating?: boolean;
+  floatingChatClearance?: boolean;
   transcribeProgress?: {
     relPath: string;
     completedSegments: number;
@@ -320,7 +342,9 @@ export function MobileProjectStudioViewerStage(props: {
     [activeHostId, cacheFence?.aclVersion, cacheFence?.principalId, downloadProjectFile, projectId],
   );
 
-  const showFloatingChatPill = Boolean(wide && !props.padShowSplitChat && props.canChatInProject);
+  const showFloatingChatPill = Boolean(
+    props.floatingChatClearance ?? (wide && !props.padShowSplitChat && props.canChatInProject),
+  );
 
   return (
     <View style={{ flex: 1, position: 'relative' }}>
@@ -334,6 +358,17 @@ export function MobileProjectStudioViewerStage(props: {
         projectName={props.projectName}
         file={file}
         tabs={props.tabs}
+        closedTabs={props.closedTabs}
+        secondaryRelPath={props.secondaryRelPath}
+        canDualDocSplit={props.canDualDocSplit}
+        dualDocRatio={props.dualDocRatio}
+        pdfNotesWidth={props.pdfNotesWidth}
+        contextRailOpen={props.contextRailOpen}
+        showDockedContextRail={props.showDockedContextRail}
+        showContextAsSheet={props.showContextAsSheet}
+        contextRailWidth={props.contextRailWidth}
+        supportsV10={props.supportsV10}
+        fsRevision={props.fsRevision}
         canHistoryBack={props.canHistoryBack}
         canHistoryForward={props.canHistoryForward}
         historyBackName={props.historyBackName}
@@ -342,6 +377,17 @@ export function MobileProjectStudioViewerStage(props: {
         onHistoryForward={props.onHistoryForward}
         onSelectTab={props.onSelectTab}
         onCloseTab={props.onCloseTab}
+        onOpenSecondary={props.onOpenSecondary}
+        onCloseSecondary={props.onCloseSecondary}
+        onCloseOtherTabs={props.onCloseOtherTabs}
+        onCloseTabsToRight={props.onCloseTabsToRight}
+        onCloseAllTabs={props.onCloseAllTabs}
+        onReopenClosedTab={props.onReopenClosedTab}
+        onChangeDualDocRatio={props.onChangeDualDocRatio}
+        onChangePdfNotesWidth={props.onChangePdfNotesWidth}
+        onToggleContextRail={props.onToggleContextRail}
+        onReloadCurrentFile={props.onReloadCurrentFile}
+        onOpenFileAtLine={props.onOpenFileAtLine}
         onListDir={
           projectId && isOnline
             ? (d: string): Promise<MobileProjectDirResponse> => listProjectDir({ projectId, relDir: d })
@@ -359,6 +405,7 @@ export function MobileProjectStudioViewerStage(props: {
             : undefined
         }
         padShowSplitChat={props.padShowSplitChat}
+        padChatFloating={props.padChatFloating}
         floatingChatClearance={showFloatingChatPill}
         dailyNoteEnabled={props.dailyNoteEnabled}
         onExtractSelectionToNewNote={
@@ -531,38 +578,9 @@ export function MobileProjectStudioViewerStage(props: {
         onSaveCompanionNotes={props.onSaveCompanionNotes}
         onOpenPdfCitation={props.onOpenPdfCitation}
         onOpenWikiLink={props.onOpenWikiLink}
+        onRefreshDir={onRefreshDir}
         onSelectConversation={props.onSelectConversation}
       />
-      {showFloatingChatPill && props.onToggleSplit ? (
-        <Pressable
-          onPress={props.onToggleSplit}
-          testID="projectViewer.floatingAssistantPill"
-          style={[
-            stageStyles.floatingChatPill,
-            {
-              backgroundColor: theme.colors.surfaceL3,
-              borderColor: theme.colors.border,
-              shadowColor: MOBILE_OVERLAY_COLORS.shadow,
-            },
-          ]}
-        >
-          {props.activeBot ? (
-            <MobileBotAvatar bot={props.activeBot} size={18} />
-          ) : props.activeGroup && (props.activeGroupMembers?.length ?? 0) > 0 ? (
-            <MobileGroupAvatar
-              members={props.activeGroupMembers!}
-              fallbackId={props.activeGroup.id}
-              fallbackName={props.activeGroup.name}
-              size={18}
-            />
-          ) : (
-            <Reicon name="messageSquare" color={theme.colors.accent} size={14} boxSize={18} />
-          )}
-          <Text style={[stageStyles.floatingChatLabel, { color: theme.colors.text }]} numberOfLines={1}>
-            {props.activeAssistantName || tMobile(language, 'mobile.projects.tabChat')}
-          </Text>
-        </Pressable>
-      ) : null}
     </View>
   );
 }
@@ -653,6 +671,7 @@ export function MobileProjectStudioChatStage(props: {
   nudge: MobileProjectCrossTopicNudge | null;
   showRolloverNotice: boolean;
   rolloverFromSessionId?: string;
+  headerSlot?: ReactNode;
   onTriggerAction: (qa: MobileProjectQuickAction) => void;
   onDismissFocus: (relPath: string) => void;
   onAcceptNudge: (newRelPath?: string) => void;
@@ -742,15 +761,25 @@ export function MobileProjectStudioChatStage(props: {
     onOpenLocalPath: props.onOpenLocalPath,
     onRegisterDraftSetter: props.onRegisterDraftSetter,
   };
-  return activeEntity.kind === 'group' ? (
-    <EmbeddedGroupChatView
-      key={`${projectId ?? ''}:group:${activeEntity.id}`}
-      groupId={activeEntity.id}
-      onDraftCleared={props.onDraftCleared}
-      {...shared}
-    />
+  const chatNode =
+    activeEntity.kind === 'group' ? (
+      <EmbeddedGroupChatView
+        key={`${projectId ?? ''}:group:${activeEntity.id}`}
+        groupId={activeEntity.id}
+        onDraftCleared={props.onDraftCleared}
+        {...shared}
+      />
+    ) : (
+      <EmbeddedBotChatView key={`${projectId ?? ''}:bot:${activeEntity.id}`} botId={activeEntity.id} {...shared} />
+    );
+
+  return props.headerSlot ? (
+    <View style={{ flex: 1, minHeight: 0 }}>
+      {props.headerSlot}
+      <View style={{ flex: 1, minHeight: 0 }}>{chatNode}</View>
+    </View>
   ) : (
-    <EmbeddedBotChatView key={`${projectId ?? ''}:bot:${activeEntity.id}`} botId={activeEntity.id} {...shared} />
+    chatNode
   );
 }
 
@@ -759,26 +788,4 @@ const stageStyles = StyleSheet.create({
   chipsRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 12, paddingVertical: 6 },
   chipBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
   chipText: { fontSize: 12.5, fontWeight: '500' },
-  floatingChatPill: {
-    position: 'absolute',
-    right: 16,
-    bottom: 14,
-    height: 36,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    maxWidth: 210,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 12,
-    elevation: 6,
-  },
-  floatingChatLabel: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    flexShrink: 1,
-  },
 });

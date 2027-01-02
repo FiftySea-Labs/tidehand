@@ -64,9 +64,11 @@ export interface TabletShellContextValue {
   overlayDrawerOpen: boolean;
   /** True when the detail stage should hide duplicate inline master lists (e.g. expanded tabs root). */
   showSplitEmptyStage: boolean;
+  zenModeActive?: boolean;
   toggleSidebar: () => void;
   closeOverlayDrawer: () => void;
   setAutoCollapseReason: (reason: string, active: boolean) => void;
+  setZenModeActive?: (active: boolean) => void;
 }
 
 const DEFAULT_ROUTE_CONTEXT = resolveTabletRouteContext('/');
@@ -189,6 +191,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     userOverrideExpanded: false,
   });
   const [overlayDrawerOpen, setOverlayDrawerOpen] = useState(false);
+  const [zenModeActive, setZenModeActive] = useState(false);
   const [modalState, setModalState] = useState<TabletShellModalState>(INITIAL_TABLET_SHELL_MODAL_STATE);
 
   // Hydrate persisted sidebar width & collapse state once on startup.
@@ -716,13 +719,15 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
 
   const closeOverlayDrawer = useCallback(() => setOverlayDrawerOpen(false), []);
 
+  const showVisibleRail = geometry.showRail && !zenModeActive;
+
   // Deduplicate left safe-area inset inside `detail-stage` once `TabletNavigationRail` already consumes it.
   const detailSafeAreaInsets = useMemo(
     () => ({
       ...insets,
-      left: geometry.showRail ? 0 : insets.left,
+      left: showVisibleRail ? 0 : insets.left,
     }),
-    [geometry.showRail, insets],
+    [showVisibleRail, insets],
   );
 
   const contextValue = useMemo<TabletShellContextValue>(
@@ -731,11 +736,21 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
       routeContext,
       overlayDrawerOpen,
       showSplitEmptyStage: geometry.showDockedMaster && !routeContext.isDetail,
+      zenModeActive,
       toggleSidebar,
       closeOverlayDrawer,
       setAutoCollapseReason,
+      setZenModeActive,
     }),
-    [closeOverlayDrawer, geometry, overlayDrawerOpen, routeContext, setAutoCollapseReason, toggleSidebar],
+    [
+      closeOverlayDrawer,
+      geometry,
+      overlayDrawerOpen,
+      routeContext,
+      setAutoCollapseReason,
+      toggleSidebar,
+      zenModeActive,
+    ],
   );
 
   return (
@@ -743,10 +758,10 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
       <View style={[styles.shellRow, { backgroundColor: theme.colors.background }]} onLayout={handleShellLayout}>
         <View
           key="rail-slot"
-          pointerEvents={geometry.showRail ? 'auto' : 'none'}
-          style={geometry.showRail ? [styles.railSlot, { width: geometry.railWidth }] : styles.collapsedSlot}
+          pointerEvents={showVisibleRail ? 'auto' : 'none'}
+          style={showVisibleRail ? [styles.railSlot, { width: geometry.railWidth }] : styles.collapsedSlot}
         >
-          {geometry.showRail ? (
+          {showVisibleRail ? (
             <TabletNavigationRail
               activeDomain={effectiveRailDomain}
               language={language}

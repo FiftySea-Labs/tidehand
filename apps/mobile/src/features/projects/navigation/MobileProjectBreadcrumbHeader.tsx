@@ -8,6 +8,7 @@ import { mobileToast } from '../../../components/toast';
 import { useModalStepBack } from '../../navigation/useModalStepBack';
 import { translateForMobile, type MobileLanguage } from '../../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../../theme/tokens';
+import type { MobilePdfViewMode } from '../mobilePdfLayoutHelpers';
 import type { MobileProjectDirResponse, MobileProjectFileEntry } from '../projectClient';
 import { resolveProjectEntryIcon, splitClickablePathSegments } from '../tree/projectPinnedDirsStore';
 
@@ -24,6 +25,10 @@ export function MobileProjectBreadcrumbHeader(props: {
   fileName: string;
   isMarkdown: boolean;
   isHtml: boolean;
+  isCsv?: boolean;
+  isPdf?: boolean;
+  pdfMode?: MobilePdfViewMode;
+  onChangePdfMode?: (mode: MobilePdfViewMode) => void;
   editable: boolean;
   aiReadOnly?: boolean;
   offlineCached?: boolean;
@@ -34,6 +39,9 @@ export function MobileProjectBreadcrumbHeader(props: {
   isSpeaking?: boolean;
   canQuoteDoc?: boolean;
   padShowSplitChat?: boolean;
+  padChatFloating?: boolean;
+  contextRailOpen?: boolean;
+  onToggleContextRail?: () => void;
   hasRelatedDot?: boolean;
   canManageEntry?: boolean;
   onBackToFiles: () => void;
@@ -56,6 +64,7 @@ export function MobileProjectBreadcrumbHeader(props: {
   const insets = useSafeAreaInsets();
 
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [pdfModeMenuOpen, setPdfModeMenuOpen] = useState(false);
   type ActiveSheetHistoryItem =
     | { kind: 'file' }
     | { kind: 'ancestors' }
@@ -89,6 +98,7 @@ export function MobileProjectBreadcrumbHeader(props: {
   // Close breadcrumb/mode menus synchronously on scope or file change.
   useEffect(() => {
     setModeMenuOpen(false);
+    setPdfModeMenuOpen(false);
     setActiveSheet(null);
     setDirEntries(null);
   }, [props.scopeKey, relPath]);
@@ -135,13 +145,24 @@ export function MobileProjectBreadcrumbHeader(props: {
   }, [activeSheet, props.onListDir]);
 
   const modeLabel = useMemo(() => {
+    if (props.isCsv) {
+      return props.docMode === 'source' ? t('mobile.projects.csvModeSource') : t('mobile.projects.csvModeTable');
+    }
     if (props.docMode === 'live') return t('mobile.projects.modeLivePreview');
     if (props.docMode === 'split') return t('mobile.projects.modeSplit');
     if (props.docMode === 'source') return t('mobile.projects.modeSource');
     return t('mobile.projects.modeRead');
-  }, [props.docMode, t]);
+  }, [props.docMode, props.isCsv, t]);
 
-  const modeIcon: ReiconName = props.docMode === 'read' ? 'fileText' : props.docMode === 'source' ? 'fileCode' : 'edit';
+  const modeIcon: ReiconName = props.isCsv
+    ? props.docMode === 'source'
+      ? 'fileCode'
+      : 'table'
+    : props.docMode === 'read'
+      ? 'fileText'
+      : props.docMode === 'source'
+        ? 'fileCode'
+        : 'edit';
 
   const modeOptions = useMemo(() => {
     const opts: Array<{ id: MobileDocViewMode; label: string; shortcut?: string; icon: ReiconName }> = [];
@@ -155,9 +176,12 @@ export function MobileProjectBreadcrumbHeader(props: {
     } else if (props.isHtml) {
       opts.push({ id: 'read', label: t('mobile.projects.preview'), icon: 'globe' });
       opts.push({ id: 'source', label: t('mobile.projects.modeSource'), icon: 'fileCode' });
+    } else if (props.isCsv) {
+      opts.push({ id: 'read', label: t('mobile.projects.csvModeTable'), icon: 'table' });
+      opts.push({ id: 'source', label: t('mobile.projects.csvModeSource'), icon: 'fileCode' });
     }
     return opts;
-  }, [isWide, props.isHtml, props.isMarkdown, t]);
+  }, [isWide, props.isCsv, props.isHtml, props.isMarkdown, t]);
 
   const showManualSaveBtn =
     props.editable && props.dirty && (props.autoSaveState === 'off' || props.autoSaveState === 'conflict_paused');
@@ -317,7 +341,27 @@ export function MobileProjectBreadcrumbHeader(props: {
             </Pressable>
           ) : null}
 
-          {props.editable ? (
+          {isWide && props.isPdf && props.pdfMode && props.onChangePdfMode ? (
+            <Pressable
+              onPress={() => setPdfModeMenuOpen(true)}
+              hitSlop={4}
+              accessibilityRole="button"
+              testID="projectViewer.pdfModePill"
+              style={[styles.modePill, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+            >
+              <Reicon name="filePdf" color={c.text} size={13} boxSize={15} />
+              <Text style={[styles.modePillText, { color: c.text }]} numberOfLines={1}>
+                {t(
+                  props.pdfMode === 'split'
+                    ? 'mobile.projects.pdfSplitTab'
+                    : props.pdfMode === 'notes'
+                      ? 'mobile.projects.pdfNotesTab'
+                      : 'mobile.projects.pdfSourceTab',
+                )}
+              </Text>
+              <Reicon name="chevronDown" color={c.muted} size={11} boxSize={13} />
+            </Pressable>
+          ) : props.editable ? (
             modeOptions.length > 0 ? (
               <Pressable
                 onPress={() => setModeMenuOpen(true)}
@@ -365,20 +409,46 @@ export function MobileProjectBreadcrumbHeader(props: {
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={t(
-                props.padShowSplitChat ? 'mobile.projects.hideSplitChat' : 'mobile.projects.showSplitChat',
+                props.padShowSplitChat || props.padChatFloating
+                  ? 'mobile.projects.modeMinimizeChat'
+                  : 'mobile.projects.showSplitChat',
               )}
               testID="projectViewer.toggleSplitChat"
               style={[
                 styles.iconPill,
                 {
                   borderColor: c.border,
-                  backgroundColor: props.padShowSplitChat ? c.selected : undefined,
+                  backgroundColor: props.padShowSplitChat || props.padChatFloating ? c.selected : undefined,
                 },
               ]}
             >
               <Reicon
-                name="messageSquare"
-                color={props.padShowSplitChat ? c.text : c.textSecondary}
+                name={props.padChatFloating ? 'layers' : 'messageSquare'}
+                color={props.padShowSplitChat || props.padChatFloating ? c.accent : c.textSecondary}
+                size={14}
+                boxSize={18}
+              />
+            </Pressable>
+          ) : null}
+
+          {isWide && props.onToggleContextRail ? (
+            <Pressable
+              onPress={props.onToggleContextRail}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.projects.contextRailToggle')}
+              testID="projectViewer.toggleContextRail"
+              style={[
+                styles.iconPill,
+                {
+                  borderColor: c.border,
+                  backgroundColor: props.contextRailOpen ? c.selected : undefined,
+                },
+              ]}
+            >
+              <Reicon
+                name="sidebar"
+                color={props.contextRailOpen ? c.accent : c.textSecondary}
                 size={14}
                 boxSize={18}
               />
@@ -398,6 +468,56 @@ export function MobileProjectBreadcrumbHeader(props: {
           </Pressable>
         </View>
       </View>
+
+      {/* PDF View Mode Selector Sheet (Pad single-row header) */}
+      <SafeModal
+        visible={pdfModeMenuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPdfModeMenuOpen(false)}
+      >
+        <View style={[styles.backdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setPdfModeMenuOpen(false)} />
+          <View
+            style={[
+              styles.sheetCard,
+              {
+                backgroundColor: c.surfaceL3,
+                borderColor: c.fieldBorder,
+                marginBottom: Math.max(18, insets.bottom + 8),
+              },
+            ]}
+          >
+            <Text style={[styles.sheetTitle, { color: c.text }]}>{t('mobile.projects.viewModeTitle')}</Text>
+            {(
+              [
+                ['source', 'mobile.projects.pdfSourceTab', 'filePdf'],
+                ['split', 'mobile.projects.pdfSplitTab', 'sidebar'],
+                ['notes', 'mobile.projects.pdfNotesTab', 'fileText'],
+              ] as const
+            ).map(([id, labelKey, iconName]) => {
+              const selected = props.pdfMode === id;
+              return (
+                <Pressable
+                  key={id}
+                  testID={`projectPdfMode.${id}`}
+                  onPress={() => {
+                    setPdfModeMenuOpen(false);
+                    props.onChangePdfMode?.(id);
+                  }}
+                  style={[styles.sheetRow, selected ? { backgroundColor: c.selected } : null]}
+                >
+                  <Reicon name={iconName} color={selected ? c.text : c.textSecondary} size={15} boxSize={18} />
+                  <Text style={[styles.sheetRowLabel, { color: c.text, fontWeight: selected ? '600' : '500' }]}>
+                    {t(labelKey)}
+                  </Text>
+                  {selected ? <Reicon name="check" color={c.accent} size={14} boxSize={16} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </SafeModal>
 
       {/* Compact Mode Selector Sheet */}
       <SafeModal visible={modeMenuOpen} transparent animationType="fade" onRequestClose={() => setModeMenuOpen(false)}>

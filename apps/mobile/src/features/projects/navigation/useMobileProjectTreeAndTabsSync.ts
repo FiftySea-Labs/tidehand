@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ProjectPadRailTab } from '../layout/projectPadLayoutTypes';
 import type { MobileProjectEntryDialogState } from '../MobileProjectSheets';
 import type { MobileProjectDirResponse, MobileProjectFileEntry, MobileProjectFileReadResult } from '../projectClient';
 import {
@@ -32,7 +33,7 @@ export function useMobileProjectTreeAndTabsSync(params: {
   refreshDir: () => Promise<void>;
   openFileRelPath: (relPath: string, createNotesIfMissing?: boolean) => Promise<boolean>;
   setOpenedFile: (file: MobileProjectFileReadResult | null) => void;
-  setPadRailTab: (tab: 'files' | 'history' | 'flows' | 'tasks') => void;
+  setPadRailTab: (tab: ProjectPadRailTab) => void;
   setPhoneTab: (tab: 'chat' | 'files' | 'flows' | 'tasks') => void;
   setRelDir: (relDir: string) => void;
   setEntryDialog: (dialog: MobileProjectEntryDialogState) => void;
@@ -106,9 +107,25 @@ export function useMobileProjectTreeAndTabsSync(params: {
   }, [refreshDir, tree.refreshOpenBranches]);
 
   const tabsCtrl = useMobileProjectTabs(pinScopeKey);
+  const [stageFolderRelDir, setStageFolderRelDir] = useState<string | null>(null);
+  const restoredScopeRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setStageFolderRelDir(null);
+  }, [pinScopeKey]);
+
+  // Restore last active persisted document tab on initial project entry on Pad.
+  useEffect(() => {
+    if (!useWideSplit || !canLoadProject || restoredScopeRef.current === pinScopeKey) return;
+    restoredScopeRef.current = pinScopeKey;
+    if (!openedFile && tabsCtrl.restoredActiveRelPath) {
+      void openFileRelPath(tabsCtrl.restoredActiveRelPath, false);
+    }
+  }, [canLoadProject, openFileRelPath, openedFile, pinScopeKey, tabsCtrl.restoredActiveRelPath, useWideSplit]);
 
   useEffect(() => {
     if (openedFile?.relPath) {
+      setStageFolderRelDir(null);
       tabsCtrl.recordOpen(openedFile.relPath);
     }
   }, [openedFile?.relPath, tabsCtrl.recordOpen]);
@@ -138,6 +155,7 @@ export function useMobileProjectTreeAndTabsSync(params: {
 
   const handleSelectTab = useCallback(
     (relPath: string) => {
+      setStageFolderRelDir(null);
       if (relPath === openedFile?.relPath) return;
       confirmLeaveIfDirty(() => void openFileRelPath(relPath, false));
     },
@@ -174,28 +192,64 @@ export function useMobileProjectTreeAndTabsSync(params: {
     });
   }, [closeTabImmediate, confirmLeaveIfDirty, openedFile, setOpenedFile, useWideSplit]);
 
+  const handleCloseOtherTabs = useCallback(
+    (keepRelPath: string) => {
+      const next = tabsCtrl.closeOtherTabs(keepRelPath);
+      if (next && next !== openedFile?.relPath) {
+        confirmLeaveIfDirty(() => void openFileRelPath(next, false));
+      }
+    },
+    [confirmLeaveIfDirty, openFileRelPath, openedFile?.relPath, tabsCtrl],
+  );
+
+  const handleCloseTabsToRight = useCallback(
+    (anchorRelPath: string) => {
+      const next = tabsCtrl.closeTabsToRight(anchorRelPath, openedFile?.relPath);
+      if (next && next !== openedFile?.relPath) {
+        confirmLeaveIfDirty(() => void openFileRelPath(next, false));
+      }
+    },
+    [confirmLeaveIfDirty, openFileRelPath, openedFile?.relPath, tabsCtrl],
+  );
+
+  const handleCloseAllTabs = useCallback(() => {
+    confirmLeaveIfDirty(() => {
+      tabsCtrl.closeAllTabs();
+      setOpenedFile(null);
+    });
+  }, [confirmLeaveIfDirty, setOpenedFile, tabsCtrl]);
+
+  const handleReopenClosedTab = useCallback(() => {
+    const target = tabsCtrl.reopenLastClosedTab();
+    if (!target) return;
+    confirmLeaveIfDirty(() => void openFileRelPath(target, false));
+  }, [confirmLeaveIfDirty, openFileRelPath, tabsCtrl]);
+
   const handleOpenFolderView = useCallback(
     (dir: string) => {
-      if (useWideSplit) {
-        setPadRailTab('files');
-        setRelDir(dir);
-      } else {
-        confirmLeaveIfDirty(() => {
+      confirmLeaveIfDirty(() => {
+        if (useWideSplit) {
+          setStageFolderRelDir(dir);
+        } else {
           setPhoneTab('files');
           setRelDir(dir);
           setOpenedFile(null);
-        });
-      }
+        }
+      });
     },
-    [confirmLeaveIfDirty, setOpenedFile, setPadRailTab, setPhoneTab, setRelDir, useWideSplit],
+    [confirmLeaveIfDirty, setOpenedFile, setPhoneTab, setRelDir, useWideSplit],
   );
 
   const handleOpenEntryFolderView = useCallback(
     (entry: MobileProjectFileEntry) => {
-      setPadRailTab('files');
-      setRelDir(entry.relPath);
+      if (useWideSplit) {
+        confirmLeaveIfDirty(() => setStageFolderRelDir(entry.relPath));
+      } else {
+        setPadRailTab('files');
+        setRelDir(entry.relPath);
+      }
     },
-    [setPadRailTab, setRelDir],
+    [confirmLeaveIfDirty, setPadRailTab, setRelDir, useWideSplit],
   );
 
   const handleRevealInTree = useCallback(
@@ -295,6 +349,8 @@ export function useMobileProjectTreeAndTabsSync(params: {
   const viewerNavProps = {
     scopeKey: pinScopeKey,
     tabs: tabsCtrl.tabs,
+    closedTabs: tabsCtrl.closedTabs,
+    secondaryRelPath: tabsCtrl.secondaryRelPath,
     canHistoryBack: tabsCtrl.canGoBack,
     canHistoryForward: tabsCtrl.canGoForward,
     historyBackName: tabsCtrl.backTargetName,
@@ -303,6 +359,12 @@ export function useMobileProjectTreeAndTabsSync(params: {
     onHistoryForward: handleHistoryForward,
     onSelectTab: handleSelectTab,
     onCloseTab: handleCloseTab,
+    onOpenSecondary: tabsCtrl.setSecondaryRelPath,
+    onCloseSecondary: () => tabsCtrl.setSecondaryRelPath(null),
+    onCloseOtherTabs: handleCloseOtherTabs,
+    onCloseTabsToRight: handleCloseTabsToRight,
+    onCloseAllTabs: handleCloseAllTabs,
+    onReopenClosedTab: handleReopenClosedTab,
     onOpenFolderView: handleOpenFolderView,
     onRevealInTree: handleRevealInTree,
     onCreateInDir: handleCreateInDir,
@@ -315,6 +377,8 @@ export function useMobileProjectTreeAndTabsSync(params: {
     verifiedPinnedDirs,
     rootPinnedFiles,
     viewerNavProps,
+    stageFolderRelDir,
+    setStageFolderRelDir,
     isDirPinned,
     isEntryMenuTargetPinned,
     toggleDirPin,
@@ -323,6 +387,10 @@ export function useMobileProjectTreeAndTabsSync(params: {
     refreshDirAndTree,
     handleSelectTab,
     handleCloseTab,
+    handleCloseOtherTabs,
+    handleCloseTabsToRight,
+    handleCloseAllTabs,
+    handleReopenClosedTab,
     handleCloseActiveDoc,
     handleHistoryBack,
     handleHistoryForward,

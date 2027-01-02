@@ -81,10 +81,17 @@ export function useProjectReaderViewport(
     },
     [schedule],
   );
+  const scrollToRatio = useCallback((ratio: number) => {
+    const totalH = anchor.current.height;
+    if (!reader.current || totalH <= 0) return;
+    const clamped = Math.max(0, Math.min(1, ratio));
+    reader.current.scrollTo({ y: Math.max(0, Math.round(clamped * totalH) - 24), animated: true });
+  }, []);
   return {
     height,
     setHeight,
     lineOffset,
+    scrollToRatio,
     reader,
     progress,
     cancel,

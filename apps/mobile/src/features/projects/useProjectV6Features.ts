@@ -101,12 +101,12 @@ export function useProjectV6Features(params: {
   }, [detail?.manifest?.propertySchemas, relDir]);
 
   const handleCompileShare = useCallback(
-    async (format: MobileProjectCompileFormat) => {
+    async (format: MobileProjectCompileFormat, targetRelDir?: string) => {
       if (!projectId) return;
       try {
         const res = await compileProjectExport({
           projectId,
-          relDir,
+          relDir: targetRelDir ?? relDir,
           format,
           includeToc: true,
           pageBreakBetweenChapters: true,

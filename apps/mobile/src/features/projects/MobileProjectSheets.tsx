@@ -45,6 +45,7 @@ export function MobileProjectModals(props: {
   allProjects?: readonly MobileProjectSummary[];
   currentProjectId?: string;
   onSelectProject?: (projectId: string) => void;
+  onOpenAllProjectsOverview?: () => void;
   captureSheet: { title: string; targetDir: string; text: string } | null;
   onChangeCaptureText: (text: string) => void;
   onCloseCapture: () => void;
@@ -707,11 +708,37 @@ export function MobileProjectModals(props: {
                     ]}
                   >
                     <Reicon name="folder" color={theme.colors.textSecondary} size={15} boxSize={18} />
-                    <Text style={[styles.rowTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                    <Text style={[styles.rowTitle, { color: theme.colors.text, flex: 1 }]} numberOfLines={1}>
                       {p.name}
                     </Text>
+                    {p.id === props.currentProjectId ? (
+                      <Reicon name="check" color={theme.colors.accent} size={14} boxSize={16} />
+                    ) : null}
                   </Pressable>
                 ))}
+              {props.onOpenAllProjectsOverview ? (
+                <Pressable
+                  onPress={() => {
+                    props.onCloseProjectSwitcher?.();
+                    props.onOpenAllProjectsOverview?.();
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    {
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: theme.colors.border,
+                      marginTop: 6,
+                      paddingTop: 12,
+                    },
+                  ]}
+                  testID="projectSwitcher.allProjectsOverview"
+                >
+                  <Reicon name="grid" color={theme.colors.textSecondary} size={15} boxSize={18} />
+                  <Text style={[styles.rowTitle, { color: theme.colors.textSecondary }]}>
+                    {tMobile(language, 'mobile.projects.allProjectsOverview')}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           </View>
         </SafeModal>

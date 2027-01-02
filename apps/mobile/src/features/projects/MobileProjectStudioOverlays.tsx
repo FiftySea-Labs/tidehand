@@ -12,6 +12,7 @@ import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
 import { MobileConflictSheet } from './editor/MobileConflictSheet';
+import { markMobileProjectRemovedForAutoResume } from './layout/projectPadLayoutStore';
 import { MobileProjectAudioRecorderSheet } from './MobileProjectAudioRecorderSheet';
 import { MobileProjectConversationsSheet } from './MobileProjectConversationsSheet';
 import { MobileProjectSettingsSheet } from './MobileProjectSettingsSheet';
@@ -34,6 +35,7 @@ export function MobileProjectStudioOverlays(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   activeHostId?: string;
+  hostPrincipalScope?: string;
   cacheFence?: ProjectCacheSecurityFence | null;
   relDir?: string;
   projectId?: string;
@@ -85,6 +87,7 @@ export function MobileProjectStudioOverlays(props: {
   onSelectMember: (member: { kind: 'bot' | 'group'; id: string }) => void;
   onCloseProjectSwitcher: () => void;
   onSelectProject: (nextId: string) => void;
+  onOpenAllProjectsOverview?: () => void;
   onChangeCaptureText: (text: string) => void;
   onCloseCapture: () => void;
   onSubmitCapture: () => void;
@@ -195,6 +198,7 @@ export function MobileProjectStudioOverlays(props: {
         allProjects={props.projects.filter((p) => !p.archived || p.id === projectId)}
         currentProjectId={projectId}
         onSelectProject={props.onSelectProject}
+        onOpenAllProjectsOverview={props.onOpenAllProjectsOverview}
         captureSheet={props.captureSheet}
         onChangeCaptureText={props.onChangeCaptureText}
         onCloseCapture={props.onCloseCapture}
@@ -358,10 +362,16 @@ export function MobileProjectStudioOverlays(props: {
         }}
         onArchiveProject={async (archived) => {
           await archiveProject({ projectId: projectId!, archived });
+          if (archived && props.hostPrincipalScope && projectId) {
+            markMobileProjectRemovedForAutoResume(props.hostPrincipalScope, projectId);
+          }
           props.onNavigateBack();
         }}
         onDeleteProject={async (removeMetadataDir) => {
           await deleteProject({ projectId: projectId!, removeMetadataDir });
+          if (props.hostPrincipalScope && projectId) {
+            markMobileProjectRemovedForAutoResume(props.hostPrincipalScope, projectId);
+          }
           props.onNavigateBack();
         }}
         onClose={props.onCloseSettings}

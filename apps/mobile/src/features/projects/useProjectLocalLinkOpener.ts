@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import type { MobileProjectResolveFileResult } from '../files/diffAndFilesStore';
+import type { ProjectPadRailTab } from './layout/projectPadLayoutTypes';
 import { cachePinnedProjectFile } from './offlineCache';
 import type {
   MobileProjectBacklinkEntry,
@@ -39,7 +40,7 @@ export function useProjectLocalLinkOpener(params: {
   setRelDir: (relDir: string) => void;
   setDirData: (dir: MobileProjectDirResponse | null) => void;
   setPhoneTab: (tab: 'chat' | 'files' | 'flows' | 'tasks') => void;
-  setPadRailTab: (tab: 'files' | 'history' | 'flows' | 'tasks') => void;
+  setPadRailTab: (tab: ProjectPadRailTab) => void;
   onLineJump?: (relPath: string, lineStart: number, lineEnd?: number) => void;
   onOpenPhoneFile?: (params: {
     file: MobileProjectFileReadResult;

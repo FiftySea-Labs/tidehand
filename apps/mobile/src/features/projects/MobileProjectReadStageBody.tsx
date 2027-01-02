@@ -56,8 +56,10 @@ export function MobileProjectReadStageBody(props: {
   };
   viewport: ReturnType<typeof useProjectReaderViewport>;
   readingSelectionCtx: MobileInlineSelectionContextValue | null;
+  dailyNavNode?: ReactNode;
   frontmatterNode: ReactNode;
   backlinksFooterNode: ReactNode;
+  onSaveCsvContent?: (nextCsvText: string) => void;
   onSelectConversation: (conv: MobileProjectConversationSummary) => void;
   onRenderHtml?: (relPath: string, draftHtml?: string) => Promise<MobileProjectHtmlRenderResult>;
   onBundledHtmlChange: (bundled: string | null) => void;
@@ -147,11 +149,19 @@ export function MobileProjectReadStageBody(props: {
           </View>
         ) : null}
 
+        {props.dailyNavNode}
+
         {props.frontmatterNode}
 
         {file.capability.tier === 'editable' ? (
           file.csvPreview ? (
-            <MobileProjectCsvView theme={theme} language={language} file={file} />
+            <MobileProjectCsvView
+              theme={theme}
+              language={language}
+              file={file}
+              editable={props.editable}
+              onSaveCsvContent={props.onSaveCsvContent}
+            />
           ) : props.isHtml ? (
             props.htmlSourceMode ? (
               <MobileProjectCodeView theme={theme} file={file} />

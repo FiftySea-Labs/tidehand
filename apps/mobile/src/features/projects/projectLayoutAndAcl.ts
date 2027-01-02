@@ -1,5 +1,38 @@
 import type { EffectiveAclView, ProjectGrantMode } from '@tidehand/remote-protocol';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { PAD_WORKBENCH_MIN_WIDTH } from './layout/projectPadLayoutTypes';
 import { canEditProjectRemotely, type MobileProjectQuickAction } from './projectClient';
+
+export function buildMobileProjectTabOptions(
+  language: MobileLanguage,
+  pendingConsentCount: number,
+  supportsV10 = true,
+) {
+  return {
+    phoneTabOptions: [
+      { value: 'chat' as const, label: tMobile(language, 'mobile.projects.tabChat') },
+      { value: 'files' as const, label: tMobile(language, 'mobile.projects.tabFiles') },
+      { value: 'flows' as const, label: tMobile(language, 'mobile.projects.tabFlows') },
+      { value: 'tasks' as const, label: tMobile(language, 'mobile.projects.tabTasks'), dot: pendingConsentCount > 0 },
+    ],
+    padTopTabOptions: [
+      { value: 'home' as const, label: tMobile(language, 'mobile.projects.tabHome') },
+      { value: 'flows' as const, label: tMobile(language, 'mobile.projects.tabFlows') },
+      {
+        value: 'schedules' as const,
+        label: tMobile(language, 'mobile.projects.tabTasks'),
+        dot: pendingConsentCount > 0,
+      },
+    ],
+    padRailOptions: [
+      { value: 'files' as const, label: tMobile(language, 'mobile.projects.railFiles') },
+      { value: 'history' as const, label: tMobile(language, 'mobile.projects.railConversations') },
+      ...(supportsV10
+        ? [{ value: 'checklist' as const, label: tMobile(language, 'mobile.projects.railChecklist') }]
+        : []),
+    ],
+  };
+}
 
 export interface PadProjectGeometry {
   useWideSplit: boolean;
@@ -9,7 +42,7 @@ export interface PadProjectGeometry {
 }
 
 export function resolvePadProjectGeometry(width: number): PadProjectGeometry {
-  const useWideSplit = width >= 900;
+  const useWideSplit = width >= PAD_WORKBENCH_MIN_WIDTH;
   return {
     useWideSplit,
     padRailWidth: width >= 1200 ? 264 : 238,
