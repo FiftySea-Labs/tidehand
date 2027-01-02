@@ -5,10 +5,16 @@ import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { useProjectTopic } from '../../../src/features/projects/useProjectTopic';
 import { useIsFocused } from '@react-navigation/native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useSplitDetailRoot } from '../../../src/components/AdaptiveTabletShell';
+import { useSafeBack } from '../../../src/features/navigation/safeNavigation';
+import { buildProjectStudioScopeKey } from '../../../src/features/projects/projectStudioStore';
+import {
+  useProjectPhoneFileBridge,
+  useWideProjectPreventRemove,
+} from '../../../src/features/projects/useProjectPhoneFileBridge';
 import { useMobileProjectLocalLinkPreview } from '../../../src/features/projects/MobileProjectLocalPreviewHost';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useShallow } from 'zustand/react/shallow';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import type { MobileFlowSummary } from '../../../src/features/flows/flowStore';
@@ -33,9 +39,6 @@ import {
   MobileProjectStudioTasksStage,
   MobileProjectStudioViewerStage,
 } from '../../../src/features/projects/MobileProjectStudioStages';
-import { hostSupportsProjectsV3 } from '../../../src/features/projects/projectV3Client';
-import { hostSupportsProjectsV6 } from '../../../src/features/projects/projectV6Client';
-import { hasProjectsV10Capability } from '../../../src/features/projects/projectV10Client';
 import {
   buildInitialMobileProjectDetail,
   buildMobileProjectTabOptions,
@@ -47,26 +50,24 @@ import { useProjectBatchOcrHandler } from '../../../src/features/projects/usePro
 import { useProjectV6Features } from '../../../src/features/projects/useProjectV6Features';
 import {
   filterProjectQuickActionsByAcl,
-  resolveMobileProjectPermissions,
   resolvePadProjectGeometry,
 } from '../../../src/features/projects/projectLayoutAndAcl';
+import { useProjectDetailContext } from '../../../src/features/projects/useProjectDetailContext';
 import type { MobileProjectEntryDialogState } from '../../../src/features/projects/MobileProjectSheets';
 import { MobileProjectFileBrowser, MobileProjectFlowsView } from '../../../src/features/projects/ProjectMobileViews';
-import {
-  hostSupportsProjectsV2,
-  type MobileProjectBacklinkEntry,
-  type MobileProjectChangeSummary,
-  type MobileProjectConversationSummary,
-  type MobileProjectDetail,
-  type MobileProjectDirResponse,
-  type MobileProjectFileEntry,
-  type MobileProjectFileReadResult,
-  type MobileProjectFrontmatterValue,
-  type MobileProjectQuickAction,
-  type MobileProjectSchedulesSummary,
+import type {
+  MobileProjectBacklinkEntry,
+  MobileProjectChangeSummary,
+  MobileProjectConversationSummary,
+  MobileProjectDetail,
+  MobileProjectDirResponse,
+  MobileProjectFileEntry,
+  MobileProjectFileReadResult,
+  MobileProjectFrontmatterValue,
+  MobileProjectQuickAction,
+  MobileProjectSchedulesSummary,
 } from '../../../src/features/projects/projectClient';
 import { projectDetailStyles as styles } from '../../../src/features/projects/projectDetailStyles';
-import { resolveProjectCacheFence } from '../../../src/features/projects/projectOfflineCache';
 import {
   useProjectFileOpener,
   useProjectSearchAndTags,
@@ -80,35 +81,35 @@ import { useProjectPdfCitations } from '../../../src/features/projects/useProjec
 import { useProjectEntrySubmit } from '../../../src/features/projects/useProjectEntrySubmit';
 import { useProjectDetailOperations } from '../../../src/features/projects/useProjectDetailOperations';
 import { useProjectWikiResolver } from '../../../src/features/projects/useProjectWikiResolver';
-import {
-  makeProjectFsEventKey,
-  useFlowStore,
-  useHostSessionStore,
-  useRosterStore,
-} from '../../../src/stores/remoteStores';
-import {
-  useProjectActiveGroupMembers,
-  useProjectBoundMembers,
-  useProjectInitialSessionSync,
-} from '../../../src/features/projects/useProjectInitialSessionSync';
+import { useHostSessionStore, useRosterStore } from '../../../src/stores/remoteStores';
+import { useProjectInitialSessionSync } from '../../../src/features/projects/useProjectInitialSessionSync';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
 
 export default function ProjectDetailScreen() {
+  useSplitDetailRoot();
   const { projectId } = useLocalSearchParams<{ projectId: string }>();
   // Revoke all local results synchronously, including open sheets and pending requests.
-  const scope = useHostSessionStore((s) =>
-    JSON.stringify([s.demoMode, s.activeHost?.hostId, s.effectiveAcl, projectId]),
+  const scopeKey = useHostSessionStore((s) =>
+    buildProjectStudioScopeKey({
+      demoMode: s.demoMode,
+      hostId: s.activeHost?.hostId,
+      principalId: s.effectiveAcl?.principalId,
+      aclVersion: s.effectiveAcl?.aclVersion,
+      projectId,
+    }),
   );
-  return <ProjectVisit key={scope} />;
+  return <ProjectVisit key={scopeKey} scopeKey={scopeKey} />;
 }
 
-function ProjectVisit() {
+function ProjectVisit(props: { scopeKey: string }) {
+  const { scopeKey } = props;
   const {
     projectId,
     file: initialFileParam,
     sessionId: initialSessionIdParam,
   } = useLocalSearchParams<{ projectId: string; file?: string; sessionId?: string }>();
   const router = useRouter();
+  const safeBack = useSafeBack('/(tabs)/projects' as Href);
   const isFocused = useIsFocused();
   const { theme } = useMobileTheme();
   const adaptive = useAdaptiveLayout();
@@ -143,49 +144,47 @@ function ProjectVisit() {
     startFlow,
   } = useRemoteActions();
 
-  const { language, effectiveAcl, hostCapabilities, activeHost, connectionState, hostOnlineEpoch, demoMode } =
-    useHostSessionStore(
-      useShallow((s) => ({
-        language: s.language,
-        effectiveAcl: s.effectiveAcl,
-        hostCapabilities: s.hostCapabilities,
-        activeHost: s.activeHost,
-        connectionState: s.connectionState,
-        hostOnlineEpoch: s.hostOnlineEpoch,
-        demoMode: s.demoMode,
-      })),
-    );
-  const activeHostId = activeHost?.hostId ?? 'default';
-  const fsEventKey = projectId ? makeProjectFsEventKey(activeHostId, projectId) : '';
-  const { bots, groupChats, projects, projectFsEvent } = useRosterStore(
-    useShallow((s) => ({
-      bots: s.bots,
-      groupChats: s.groupChats,
-      projects: s.projects,
-      projectFsEvent: fsEventKey ? s.projectFsEventsByKey[fsEventKey] : undefined,
-    })),
-  );
-  const { flows, schedules: globalSchedules } = useFlowStore(
-    useShallow((s) => ({ flows: s.flows, schedules: s.schedules })),
-  );
-  const isOnline = connectionState.kind === 'online';
-  // Demo RPC reads are local. A paired host's late disconnect must not hide fixture conversations.
-  const canLoadProject = isOnline || demoMode;
-  const supportsV2 = hostSupportsProjectsV2(hostCapabilities);
-  const supportsV6 = hostSupportsProjectsV6(hostCapabilities);
-  const supportsV3 = hostSupportsProjectsV3(hostCapabilities);
-  const supportsV7 = hostCapabilities.has('projects-v7');
-  const supportsV9 = hostCapabilities.has('projects-v9');
-  const supportsV10 = hasProjectsV10Capability(hostCapabilities);
-  const cacheFence = useMemo(
-    () => (demoMode ? null : resolveProjectCacheFence(activeHost?.hostId, effectiveAcl)),
-    [activeHost?.hostId, effectiveAcl, demoMode],
-  );
-  const rosterSummary = useMemo(() => projects.find((p) => p.id === projectId) ?? null, [projectId, projects]);
-
   const [detail, setDetail] = useState<MobileProjectDetail | null>(() =>
-    buildInitialMobileProjectDetail(rosterSummary),
+    buildInitialMobileProjectDetail(useRosterStore.getState().projects.find((p) => p.id === projectId) ?? null),
   );
+  const [activeEntity, setActiveEntity] = useState<{ kind: 'bot' | 'group'; id: string } | null>(() => {
+    const initial = useRosterStore.getState().projects.find((p) => p.id === projectId);
+    return initial ? { kind: 'bot', id: initial.leadBotId } : null;
+  });
+  const {
+    language,
+    effectiveAcl,
+    hostCapabilities,
+    activeHostId,
+    hostOnlineEpoch,
+    fsEventKey,
+    bots,
+    groupChats,
+    projects,
+    projectFsEvent,
+    flows,
+    projectFlows,
+    canSwitchProject,
+    globalSchedules,
+    isOnline,
+    canLoadProject,
+    supportsV2,
+    supportsV3,
+    supportsV6,
+    supportsV7,
+    supportsV9,
+    supportsV10,
+    cacheFence,
+    fenceKey,
+    rosterSummary,
+    perms,
+    boundMembers,
+    activeBot,
+    activeGroup,
+    activeGroupMembers,
+    activeName,
+  } = useProjectDetailContext(projectId, detail, activeEntity);
+  const { canEdit, canChat: canChatInProject, showSettings, isOwner } = perms;
   const padGeo = resolvePadProjectGeometry(adaptive.width);
   const { useWideSplit, padRailWidth, padChatWidth } = padGeo;
   const [phoneTab, setPhoneTab] = useState<PhoneTab>('chat');
@@ -207,9 +206,6 @@ function ProjectVisit() {
   const [allConvs, setAllConvs] = useState<MobileProjectConversationSummary[]>([]);
   const [schedules, setSchedules] = useState<MobileProjectSchedulesSummary | null>(null);
   const [changes, setChanges] = useState<MobileProjectChangeSummary[]>([]);
-  const [activeEntity, setActiveEntity] = useState<{ kind: 'bot' | 'group'; id: string } | null>(() =>
-    rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null,
-  );
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>(initialSessionIdParam || undefined);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -221,32 +217,12 @@ function ProjectVisit() {
   const [focusDismissedFor, setFocusDismissedFor] = useState<string | undefined>();
   const [rolledOverHint, setRolledOverHint] = useState<{ sessionId: string; fromSessionId: string } | null>(null);
   const [savingFile, setSavingFile] = useState(false);
+  const [wideDocDirty, setWideDocDirty] = useState(false);
   const [loading, setLoading] = useState(() => !rosterSummary);
   const draftSetterRef = useRef<((value: string) => void) | null>(null);
-  const prevProjectIdRef = useRef(projectId);
   const metaSeqRef = useRef(0);
   const dirSeqRef = useRef(0);
 
-  useEffect(() => {
-    if (prevProjectIdRef.current === projectId) return;
-    prevProjectIdRef.current = projectId;
-    metaSeqRef.current += 1;
-    dirSeqRef.current += 1;
-    setDetail(null);
-    setAllConvs([]);
-    setDirData(null);
-    setPhoneTab('chat');
-    setSchedules(null);
-    setChanges([]);
-    setRelatedConvs([]);
-    setBacklinks([]);
-    setActiveSessionId(initialSessionIdParam || undefined);
-    setOpenedFile(null);
-    setRelDir('');
-    setRolledOverHint(null);
-    setFocusDismissedFor(undefined);
-    setActiveEntity(rosterSummary ? { kind: 'bot', id: rosterSummary.leadBotId } : null);
-  }, [initialSessionIdParam, projectId, rosterSummary]);
   useProjectInitialSessionSync({
     initialSessionId: initialSessionIdParam,
     conversations: allConvs,
@@ -305,7 +281,6 @@ function ProjectVisit() {
     },
     [projectId, readProjectFile],
   );
-
   useProjectLiveWatch({
     projectId,
     activeHostId,
@@ -322,7 +297,6 @@ function ProjectVisit() {
     refreshMetadata,
     onReloadOpenedFile: handleReloadOpenedFile,
   });
-
   const focusChatView = useCallback(() => {
     if (useWideSplit) setPadShowSplitChat(true);
     else setPhoneTab('chat');
@@ -343,7 +317,7 @@ function ProjectVisit() {
     setRunInputFlow(null);
   }, [isFocused]);
 
-  const openFileRelPath = useProjectFileOpener({
+  const rawOpenFileRelPath = useProjectFileOpener({
     projectId,
     activeHostId,
     cacheFence,
@@ -361,35 +335,65 @@ function ProjectVisit() {
     setRelatedConvs,
     setBacklinks,
   });
-
+  const handleAskAiPrompt = useCallback(
+    (prompt: string) => {
+      if (useWideSplit) setPadShowSplitChat(true);
+      else setPhoneTab('chat');
+      setTimeout(() => draftSetterRef.current?.(prompt), 40);
+    },
+    [useWideSplit],
+  );
+  const openConversationTarget = useCallback(
+    (kind: 'bot' | 'group', entityId: string, sessionId: string) => {
+      setActiveEntity({ kind, id: entityId });
+      setActiveSessionId(sessionId);
+      if (useWideSplit) setPadShowSplitChat(true);
+      else setPhoneTab('chat');
+    },
+    [useWideSplit],
+  );
+  const fileBridgeCallbacksRef = useRef({
+    refreshDirAndTree: async () => {},
+    handleEntryRelocated: (_o: string, _n: string) => {},
+    handleEntryDeleted: (_r: string) => {},
+  });
+  const phoneFileBridge = useProjectPhoneFileBridge({
+    scopeKey,
+    projectId,
+    useWideSplit,
+    isFocused,
+    detail,
+    activeEntity,
+    openedFile,
+    openedOffline,
+    relatedConvs,
+    backlinks,
+    rawOpenFileRelPath,
+    setOpenedFile,
+    setOpenedOffline,
+    setRelatedConvs,
+    setBacklinks,
+    setRelDir,
+    setPhoneTab,
+    onAskAiFromFile: handleAskAiPrompt,
+    onSelectConversationFromFile: (conv) => openConversationTarget(conv.kind, conv.entityId, conv.sessionId),
+    onRefreshDirFromFile: () => fileBridgeCallbacksRef.current.refreshDirAndTree(),
+    onEntryRelocatedFromFile: (oldRel, newRel) => fileBridgeCallbacksRef.current.handleEntryRelocated(oldRel, newRel),
+    onEntryDeletedFromFile: (rel) => fileBridgeCallbacksRef.current.handleEntryDeleted(rel),
+  });
+  const openFileRelPath = phoneFileBridge.openFileForViewport;
   const fileEditingRef = useRef<{ confirmLeaveIfDirty: (proceed: () => void) => void }>({
     confirmLeaveIfDirty: (fn) => fn(),
   });
-
   const openProjectFileFromSheet = useCallback(
     (relPath: string) => {
       setHistorySheetOpen(false);
       fileEditingRef.current.confirmLeaveIfDirty(() => {
-        if (!useWideSplit) setPhoneTab('files');
         void openFileRelPath(relPath);
       });
     },
-    [openFileRelPath, useWideSplit],
+    [openFileRelPath],
   );
-
-  const perms = useMemo(
-    () =>
-      resolveMobileProjectPermissions({
-        projectId,
-        isOnline,
-        effectiveAcl,
-        detailGrantMode: detail?.remoteGrantMode,
-        rosterGrantMode: rosterSummary?.remoteGrantMode,
-        demoMode,
-      }),
-    [demoMode, detail?.remoteGrantMode, effectiveAcl, isOnline, projectId, rosterSummary?.remoteGrantMode],
-  );
-  const { canEdit, canChat: canChatInProject, showSettings, isOwner } = perms;
 
   const convActions = useProjectConversationActions({
     projectId,
@@ -421,10 +425,8 @@ function ProjectVisit() {
   useEffect(() => {
     if (!projectId || !initialFileParam || openedInitialFileRef.current === `${projectId}:${initialFileParam}`) return;
     openedInitialFileRef.current = `${projectId}:${initialFileParam}`;
-    void openFileRelPath(initialFileParam, false).then(() => {
-      if (!useWideSplit) setPhoneTab('files');
-    });
-  }, [initialFileParam, openFileRelPath, projectId, useWideSplit]);
+    void openFileRelPath(initialFileParam, false);
+  }, [initialFileParam, openFileRelPath, projectId]);
 
   const handleViewerPatchFrontmatter = useProjectViewerFrontmatterPatch({
     projectId,
@@ -453,8 +455,7 @@ function ProjectVisit() {
   );
 
   const openSettingsSheet = useCallback(() => {
-    if (!projectId || !detail) return;
-    setSettingsOpen(true);
+    if (projectId && detail) setSettingsOpen(true);
   }, [detail, projectId]);
 
   const fileEditing = useMobileProjectFileEditing({
@@ -477,9 +478,11 @@ function ProjectVisit() {
   });
   fileEditingRef.current = fileEditing;
 
-  const fenceKey = demoMode
-    ? 'demo:owner:0'
-    : `${activeHost?.hostId || 'default'}:${cacheFence?.principalId ?? 'owner'}:${cacheFence?.aclVersion ?? 0}`;
+  const markBypassWidePreventRemove = useWideProjectPreventRemove({
+    enabled: useWideSplit && wideDocDirty,
+    confirmLeaveIfDirty: fileEditing.confirmLeaveIfDirty,
+  });
+
   const treeSync = useMobileProjectTreeAndTabsSync({
     useWideSplit,
     canLoadProject,
@@ -503,6 +506,11 @@ function ProjectVisit() {
     setEditorDirty: fileEditing.setEditorDirty,
     confirmLeaveIfDirty: fileEditing.confirmLeaveIfDirty,
   });
+  fileBridgeCallbacksRef.current = {
+    refreshDirAndTree: treeSync.refreshDirAndTree,
+    handleEntryRelocated: treeSync.handleEntryRelocated,
+    handleEntryDeleted: treeSync.handleEntryDeleted,
+  };
 
   const knownDirectory = !relDir || dirData?.relDir === relDir;
   const { submitEntryDialog, draft, setDraft } = useProjectEntrySubmit({
@@ -523,9 +531,7 @@ function ProjectVisit() {
   });
 
   const handleSelectFile = useCallback(
-    (entry: MobileProjectFileEntry) => {
-      void openFileRelPath(entry.relPath, false);
-    },
+    (entry: MobileProjectFileEntry) => void openFileRelPath(entry.relPath, false),
     [openFileRelPath],
   );
 
@@ -542,7 +548,10 @@ function ProjectVisit() {
     language,
     openedFile,
     useWideSplit,
-    onSwitchToFilesTab: () => setPhoneTab('files'),
+    onSwitchToFilesTab: () => {},
+    onOpenPhonePdf: (targetRel, page) => {
+      phoneFileBridge.pushPhoneProjectFile(targetRel, { targetPage: page });
+    },
     openFileRelPath,
     listProjectDir,
     readProjectFile,
@@ -551,16 +560,10 @@ function ProjectVisit() {
     refreshDir: treeSync.refreshDirAndTree,
   });
 
-  const boundMembers = useProjectBoundMembers(detail, bots, groupChats);
-
-  const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
-  const activeBot = activeEntity?.kind === 'bot' ? botsById.get(activeEntity.id) : undefined;
-  const activeGroup = activeEntity?.kind === 'group' ? groupChats.find((g) => g.id === activeEntity.id) : undefined;
-  const activeGroupMembers = useProjectActiveGroupMembers(activeGroup, botsById);
-
-  const activeName = boundMembers.find((m) => m.kind === activeEntity?.kind && m.id === activeEntity?.id)?.name ?? '';
-
-  const activeFocusRelPath = openedFile && focusDismissedFor !== openedFile.relPath ? openedFile.relPath : undefined;
+  const focusCandidateRelPath =
+    openedFile?.relPath ?? (!useWideSplit ? phoneFileBridge.phoneChatFocusRelPath : undefined);
+  const activeFocusRelPath =
+    focusCandidateRelPath && focusDismissedFor !== focusCandidateRelPath ? focusCandidateRelPath : undefined;
 
   const extraContextRefs = useMemo<StructuredContextRef[]>(
     () =>
@@ -590,11 +593,6 @@ function ProjectVisit() {
       void refreshMetadata();
     },
     [refreshMetadata],
-  );
-
-  const projectFlows = useMemo(
-    () => flows.filter((f) => detail?.project.flowIds?.includes(f.id)),
-    [detail?.project.flowIds, flows],
   );
 
   const { handleRunProjectFlow, submitCapture, handleApproveAutomation, handleRunScheduleNow } =
@@ -735,6 +733,16 @@ function ProjectVisit() {
     setDirData,
     setPhoneTab,
     setPadRailTab,
+    onOpenPhoneFile: ({ file, relatedConvs: relConvs, backlinks: links, offline, lineStart, lineEnd }) => {
+      phoneFileBridge.pushPhoneProjectFile(file.relPath, {
+        targetLine: lineStart,
+        targetLineEnd: lineEnd,
+        preloaded: { file, relatedConvs: relConvs, backlinks: links, offline },
+      });
+    },
+    onOpenAmbiguousPhoneFile: (relPath, lineStart, lineEnd) => {
+      phoneFileBridge.pushPhoneProjectFile(relPath, { targetLine: lineStart, targetLineEnd: lineEnd });
+    },
   });
 
   const renderChatPane = () => (
@@ -752,7 +760,10 @@ function ProjectVisit() {
       showRolloverNotice={showRolloverNotice}
       rolloverFromSessionId={rolloverFromSessionId}
       onTriggerAction={handleQuickAction}
-      onDismissFocus={setFocusDismissedFor}
+      onDismissFocus={(relPath) => {
+        setFocusDismissedFor(relPath);
+        phoneFileBridge.clearPhoneChatFocus();
+      }}
       onAcceptNudge={async () => {
         if (await handleCreateFreshSession()) dismissTopic();
       }}
@@ -761,7 +772,6 @@ function ProjectVisit() {
       onOpenPinnedFile={(relPath) =>
         fileEditing.confirmLeaveIfDirty(() => {
           void openFileRelPath(relPath, false);
-          if (!useWideSplit) setPhoneTab('files');
         })
       }
       onSessionResolved={handleSessionResolved}
@@ -771,15 +781,6 @@ function ProjectVisit() {
         draftSetterRef.current = setter;
       }}
     />
-  );
-
-  const handleAskAiPrompt = useCallback(
-    (prompt: string) => {
-      if (useWideSplit) setPadShowSplitChat(true);
-      else setPhoneTab('chat');
-      setTimeout(() => draftSetterRef.current?.(prompt), 40);
-    },
-    [useWideSplit],
   );
 
   const { wordCountSummary, activeDirDefaultView, handleCompileShare, handleCreateDailyForDate } = useProjectV6Features(
@@ -800,13 +801,6 @@ function ProjectVisit() {
       openFileRelPath,
     },
   );
-
-  const openConversationTarget = (kind: 'bot' | 'group', entityId: string, sessionId: string) => {
-    setActiveEntity({ kind, id: entityId });
-    setActiveSessionId(sessionId);
-    if (useWideSplit) setPadShowSplitChat(true);
-    else setPhoneTab('chat');
-  };
 
   const handleLoadProjectThumb = useCallback(
     (rel: string) => getProjectFileThumb(projectId, rel),
@@ -922,7 +916,10 @@ function ProjectVisit() {
         onPickInsertImage={fileEditing.handlePickInsertMarkdownImage}
         onResolveLocalImage={fileEditing.handleResolveLocalImage}
         onOpenDraftConflict={fileEditing.handleOpenDraftConflict}
-        onDirtyChange={treeSync.handleDirtyChange}
+        onDirtyChange={(dirty) => {
+          setWideDocDirty(dirty);
+          treeSync.handleDirtyChange(dirty);
+        }}
         onToggleTaskCheckbox={fileEditing.handleToggleReadCheckbox}
         onOpenLinkedFile={(rel) => fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(rel, false))}
         onOpenCompanionNotes={(rel, exists) =>
@@ -953,10 +950,7 @@ function ProjectVisit() {
   );
 
   const openChangedFile = (relPath: string) =>
-    fileEditing.confirmLeaveIfDirty(() => {
-      void openFileRelPath(relPath, false);
-      if (!useWideSplit) setPhoneTab('files');
-    });
+    fileEditing.confirmLeaveIfDirty(() => void openFileRelPath(relPath, false));
 
   const renderTasksView = () => (
     <MobileProjectStudioTasksStage
@@ -995,8 +989,6 @@ function ProjectVisit() {
     onHistoryForward: treeSync.handleHistoryForward,
   });
 
-  const phoneImmersiveDocOpen = !useWideSplit && phoneTab === 'files' && Boolean(openedFile);
-  const canSwitchProject = projects.some((p) => !p.archived && p.id !== projectId);
   return (
     <MobileProjectSecondaryLockScreen
       projectId={projectId}
@@ -1006,54 +998,54 @@ function ProjectVisit() {
       )}
       theme={theme}
       language={language}
-      onBack={() => router.back()}
+      onBack={safeBack}
     >
       <SafeAreaView style={[styles.root, { backgroundColor: theme.colors.background }]} edges={['top']}>
-        {!phoneImmersiveDocOpen ? (
-          <MobileProjectDetailHeader
-            theme={theme}
-            language={language}
-            detail={detail}
-            pendingConsentCount={pendingConsentCount}
-            useWideSplit={useWideSplit}
-            showNewChat={canChatInProject && (useWideSplit || phoneTab === 'chat')}
-            showTodayJournal={canEdit && isOnline && dailyJournalVisible}
-            showHistory={!useWideSplit && boundMembers.length > 0}
-            showSettings={showSettings}
-            hasMembers={boundMembers.length > 0}
-            activeBot={activeBot}
-            activeGroup={activeGroup}
-            activeGroupMembers={activeGroupMembers}
-            activeName={activeName}
-            onBack={() => fileEditing.confirmLeaveIfDirty(() => router.back())}
-            onSwitchProject={canSwitchProject ? () => setProjectSwitcherOpen(true) : undefined}
-            onOpenTodayJournal={() =>
-              fileEditing.confirmLeaveIfDirty(
-                () =>
-                  void runMobileOpenTodayJournal({
-                    projectId,
-                    detail,
-                    supportsV10,
-                    language,
-                    openOrCreateProjectJournal,
-                    createProjectEntry,
-                    refreshDir: treeSync.refreshDirAndTree,
-                    openFileRelPath,
-                    onAfterOpen: () => {
-                      if (!useWideSplit) setPhoneTab('files');
-                    },
-                  }),
-              )
-            }
-            onCreateFreshSession={() => void handleCreateFreshSession()}
-            onOpenHistory={() => {
-              setHistorySheetOpen(true);
-              void refreshMetadata();
-            }}
-            onOpenSwitcher={() => setSwitcherOpen(true)}
-            onOpenSettings={openSettingsSheet}
-          />
-        ) : null}
+        <MobileProjectDetailHeader
+          theme={theme}
+          language={language}
+          detail={detail}
+          pendingConsentCount={pendingConsentCount}
+          useWideSplit={useWideSplit}
+          showNewChat={canChatInProject && (useWideSplit || phoneTab === 'chat')}
+          showTodayJournal={canEdit && isOnline && dailyJournalVisible}
+          showHistory={!useWideSplit && boundMembers.length > 0}
+          showSettings={showSettings}
+          hasMembers={boundMembers.length > 0}
+          activeBot={activeBot}
+          activeGroup={activeGroup}
+          activeGroupMembers={activeGroupMembers}
+          activeName={activeName}
+          onBack={() =>
+            fileEditing.confirmLeaveIfDirty(() => {
+              markBypassWidePreventRemove();
+              safeBack();
+            })
+          }
+          onSwitchProject={canSwitchProject ? () => setProjectSwitcherOpen(true) : undefined}
+          onOpenTodayJournal={() =>
+            fileEditing.confirmLeaveIfDirty(
+              () =>
+                void runMobileOpenTodayJournal({
+                  projectId,
+                  detail,
+                  supportsV10,
+                  language,
+                  openOrCreateProjectJournal,
+                  createProjectEntry,
+                  refreshDir: treeSync.refreshDirAndTree,
+                  openFileRelPath,
+                }),
+            )
+          }
+          onCreateFreshSession={() => void handleCreateFreshSession()}
+          onOpenHistory={() => {
+            setHistorySheetOpen(true);
+            void refreshMetadata();
+          }}
+          onOpenSwitcher={() => setSwitcherOpen(true)}
+          onOpenSettings={openSettingsSheet}
+        />
 
         <MobileProjectOfflineBanner theme={theme} language={language} visible={!canLoadProject} detail={detail} />
         {draft && draft.projectId === projectId && canWriteOffline(draft, draft.projectId) && (
@@ -1067,7 +1059,7 @@ function ProjectVisit() {
           useWideSplit={useWideSplit}
           hasOpenedFile={Boolean(openedFile)}
           padShowSplitChat={padShowSplitChat}
-          phoneImmersiveDocOpen={phoneImmersiveDocOpen}
+          phoneImmersiveDocOpen={false}
           padRailWidth={padRailWidth}
           padChatWidth={padChatWidth}
           padRailTab={padRailTab}
@@ -1136,7 +1128,6 @@ function ProjectVisit() {
           onCloseStructuredCapture={() => setStructuredCapture(null)}
           onStructuredCaptureSaved={(relPath) =>
             fileEditing.confirmLeaveIfDirty(() => {
-              if (!useWideSplit) setPhoneTab('files');
               void openFileRelPath(relPath, false);
             })
           }
@@ -1157,7 +1148,10 @@ function ProjectVisit() {
           }}
           onCloseProjectSwitcher={() => setProjectSwitcherOpen(false)}
           onSelectProject={(nextId) =>
-            fileEditing.confirmLeaveIfDirty(() => router.replace(`/projects/${encodeURIComponent(nextId)}` as Href))
+            fileEditing.confirmLeaveIfDirty(() => {
+              markBypassWidePreventRemove();
+              router.replace(`/projects/${encodeURIComponent(nextId)}` as Href);
+            })
           }
           onChangeCaptureText={(text) => setCaptureSheet((cur) => (cur ? { ...cur, text } : null))}
           onCloseCapture={() => setCaptureSheet(null)}
@@ -1190,7 +1184,10 @@ function ProjectVisit() {
           onOpenRefFile={openProjectFileFromSheet}
           onRefreshMetadata={refreshMetadata}
           onRefreshDir={treeSync.refreshDirAndTree}
-          onNavigateBack={() => router.back()}
+          onNavigateBack={() => {
+            markBypassWidePreventRemove();
+            safeBack();
+          }}
           onPushRoute={(href) => router.push(href)}
         />
         {projectLocalPreviewOverlays}

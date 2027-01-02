@@ -1,6 +1,7 @@
 import { ProjectReading } from '../ProjectReading';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AppState, Pressable, Share, Text, View, Modal, ScrollView } from 'react-native';
+import { Alert, AppState, Pressable, Share, Text, View, ScrollView } from 'react-native';
+import { SafeModal } from '../../../components/SafeModal';
 import { mobileToast } from '../../../components/toast';
 import { useRemoteActions } from '../../../context/RemoteAppContext';
 import { tMobile, type MobileStaticCatalogKey } from '../../../i18n';
@@ -511,33 +512,36 @@ function UnlockedItems(props: OfflineItemsProps & { isCurrent: () => boolean }) 
           () => setExpanded(true),
         )
       )}
-      {expanded ? (
-        <Modal visible onRequestClose={() => setExpanded(false)} animationType="slide" presentationStyle="pageSheet">
-          <SafeAreaView style={{ flex: 1, backgroundColor: c.surface, padding: 20 }}>
-            <View
-              style={{
-                flexDirection: 'row',
-                width: '100%',
-                maxWidth: 640,
-                alignSelf: 'center',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <Text style={{ color: c.text, fontSize: 20, fontWeight: '600' }}>
-                {label('mobile.projects.syncManagement')}
-              </Text>
-              {command(label('common.action.back'), () => setExpanded(false))}
-            </View>
-            <ScrollView
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={{ paddingVertical: 16, width: '100%', maxWidth: 640, alignSelf: 'center' }}
-            >
-              {contents}
-            </ScrollView>
-          </SafeAreaView>
-        </Modal>
-      ) : null}
+      <SafeModal
+        visible={expanded}
+        onRequestClose={() => setExpanded(false)}
+        animationType="slide"
+        presentationStyle="pageSheet"
+      >
+        <SafeAreaView style={{ flex: 1, backgroundColor: c.surface, padding: 20 }}>
+          <View
+            style={{
+              flexDirection: 'row',
+              width: '100%',
+              maxWidth: 640,
+              alignSelf: 'center',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <Text style={{ color: c.text, fontSize: 20, fontWeight: '600' }}>
+              {label('mobile.projects.syncManagement')}
+            </Text>
+            {command(label('common.action.back'), () => setExpanded(false))}
+          </View>
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ paddingVertical: 16, width: '100%', maxWidth: 640, alignSelf: 'center' }}
+          >
+            {contents}
+          </ScrollView>
+        </SafeAreaView>
+      </SafeModal>
     </View>
   );
 }

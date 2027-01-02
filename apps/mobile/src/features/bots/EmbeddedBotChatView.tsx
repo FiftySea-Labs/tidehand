@@ -3,7 +3,8 @@ import { withConversationAccess } from '../sessions/withConversationAccess';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { type TextInput, View } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
-import { useRouter } from 'expo-router';
+import { type Href, useRouter } from 'expo-router';
+import { goBackGuarded } from '../navigation/safeNavigation';
 import { useIsFocused } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
@@ -949,7 +950,9 @@ function BotTranscript(props: EmbeddedBotChatViewProps) {
               isStreaming={isStreaming}
               isWaiting={activeStreamState.hasActionableWaiting}
               canCreateSession={canCreateSession && !bot?.archived}
-              onBackOrToggleSidebar={() => (shell.geometry.showRail ? shell.toggleSidebar() : router.back())}
+              onBackOrToggleSidebar={() =>
+                shell.geometry.showRail ? shell.toggleSidebar() : goBackGuarded(router, '/(tabs)/bots' as Href)
+              }
               onOpenSessions={handleOpenSessions}
               onCreateSession={() => void handleCreateSession()}
               onOpenMoreMenu={handleOpenHeaderMenu}

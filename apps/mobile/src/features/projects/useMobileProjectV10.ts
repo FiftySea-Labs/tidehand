@@ -93,9 +93,6 @@ export function dispatchMobileProjectQuickAction(params: {
       openFileRelPath: params.openFileRelPath,
       onOpenSimpleCapture: params.setCaptureSheet,
       onOpenStructuredCapture: params.setStructuredCapture,
-      onAfterOpenFile: () => {
-        if (!params.useWideSplit) params.setPhoneTab('files');
-      },
     });
     return;
   }

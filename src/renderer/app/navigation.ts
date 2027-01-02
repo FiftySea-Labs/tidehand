@@ -153,8 +153,77 @@ async function preloadRouteBounded(path: string, timeoutMs = 150): Promise<void>
   }
 }
 
-export function go(path: string, options?: { replace?: boolean }) {
+export type BeforeNavigateGuard = (targetPath: string, proceed: () => void) => boolean;
+
+const beforeNavigateGuards = new Set<BeforeNavigateGuard>();
+let hashLinkListenerAttached = false;
+
+function handleDocumentHashLinkClick(event: MouseEvent) {
+  if (
+    beforeNavigateGuards.size === 0 ||
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  ) {
+    return;
+  }
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const anchor = target.closest('a[href^="#/"]');
+  if (!anchor) return;
+  const rawHref = anchor.getAttribute('href');
+  if (!rawHref?.startsWith('#/') || rawHref === window.location.hash) return;
+  const nextPath = rawHref.slice(2);
+  const proceed = () => go(nextPath, { bypassGuards: true });
+  for (const guard of beforeNavigateGuards) {
+    if (guard(nextPath, proceed)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
+}
+
+function syncHashLinkListener() {
+  if (typeof document === 'undefined') return;
+  if (beforeNavigateGuards.size > 0 && !hashLinkListenerAttached) {
+    document.addEventListener('click', handleDocumentHashLinkClick, true);
+    hashLinkListenerAttached = true;
+  } else if (beforeNavigateGuards.size === 0 && hashLinkListenerAttached) {
+    document.removeEventListener('click', handleDocumentHashLinkClick, true);
+    hashLinkListenerAttached = false;
+  }
+}
+
+/**
+ * Registers a navigation guard invoked before `go()` or native `<a href="#/...">` clicks
+ * mutate the hash. Returning `true` intercepts navigation until the guard explicitly invokes `proceed()`.
+ */
+export function registerBeforeNavigateGuard(guard: BeforeNavigateGuard): () => void {
+  beforeNavigateGuards.add(guard);
+  syncHashLinkListener();
+  return () => {
+    beforeNavigateGuards.delete(guard);
+    syncHashLinkListener();
+  };
+}
+
+export function go(path: string, options?: { replace?: boolean; bypassGuards?: boolean }) {
   const nextHash = href(path);
+  if (
+    !options?.bypassGuards &&
+    beforeNavigateGuards.size > 0 &&
+    typeof window !== 'undefined' &&
+    window.location.hash !== nextHash
+  ) {
+    const proceed = () => go(path, { ...options, bypassGuards: true });
+    for (const guard of beforeNavigateGuards) {
+      if (guard(path, proceed)) return;
+    }
+  }
   const applyLocation = () => {
     if (options?.replace && typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
       window.history.replaceState(

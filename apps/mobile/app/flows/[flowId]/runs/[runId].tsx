@@ -7,7 +7,8 @@ import {
 } from '@tidehand/remote-protocol';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
+import { goBackGuarded } from '../../../../src/features/navigation/safeNavigation';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ArtifactPreviewModal,
@@ -524,9 +525,17 @@ export default function FlowRunDetailScreen() {
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top']}>
-      {/* Clean Header */}
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.iconBtn}>
+        <Pressable
+          onPress={() =>
+            goBackGuarded(router, (flowId ? `/flows/${encodeURIComponent(flowId)}` : '/(tabs)/flows') as Href)
+          }
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={tMobile(language, 'common.action.back')}
+          testID="flowRunDetail.backButton"
+          style={styles.iconBtn}
+        >
           <Reicon name="back" color={theme.colors.text} size={18} />
         </Pressable>
         <View style={{ flex: 1, alignItems: 'center' }}>

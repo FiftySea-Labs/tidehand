@@ -1142,7 +1142,10 @@ export function MobileProjectPdfView(props: {
         visible={fullscreenOpen && Boolean(pdfLocalUri)}
         transparent={false}
         animationType="fade"
-        onRequestClose={handleCloseFullscreen}
+        onRequestClose={() => {
+          if (editingAnn) setEditingAnn(null);
+          else handleCloseFullscreen();
+        }}
       >
         <View
           style={[

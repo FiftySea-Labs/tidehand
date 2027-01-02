@@ -3,6 +3,7 @@ import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import Animated, { FadeIn, FadeOut, SlideInLeft, SlideOutLeft } from 'react-native-reanimated';
+import { useNavigationState, useRoute } from '@react-navigation/native';
 import {
   type Href,
   useGlobalSearchParams,
@@ -21,6 +22,7 @@ import { useKeyCommand } from '../features/keyboard/useKeyCommand';
 import {
   clampMasterWidth,
   computeTabletShellGeometry,
+  isCrossDomainDetailPush,
   parseTabletShellPrefs,
   readRootStackDepth,
   resolveMasterSelectNavigationMode,
@@ -109,18 +111,26 @@ export function useTabletAutoCollapse(reason: string, active: boolean): void {
 
 /**
  * Disables horizontal swipe-back on split detail roots (`/bots/[botId]`, `/groups/[groupId]`,
- * `/flows/[flowId]`) while the Tablet Shell is active so users cannot swipe away the detail pane,
- * while preserving native swipe-back on compact phone viewports and nested sub-details.
+ * `/flows/[flowId]`, `/projects/[projectId]`, `/runs/[runId]`, `/schedules/[scheduleId]`) while
+ * the Tablet Shell is active so users cannot accidentally swipe away the detail pane, while
+ * preserving native swipe-back on compact phone viewports, nested sub-details, and cross-domain
+ * detail pushes (for example, opening a delegated run or schedule from a BOT chat).
  */
-export function useSplitDetailRoot(): void {
+export function useSplitDetailRoot(): { isCrossDomainPush: boolean } {
   const navigation = useNavigation();
-  const { geometry } = useTabletShell();
+  const route = useRoute();
+  const { geometry, routeContext } = useTabletShell();
+  const isCrossDomainPush = useNavigationState((state) =>
+    isCrossDomainDetailPush(state, routeContext.domain, route.key),
+  );
 
   useEffect(() => {
     navigation.setOptions({
-      gestureEnabled: !geometry.disableDetailRootSwipeBack,
+      gestureEnabled: !geometry.disableDetailRootSwipeBack || isCrossDomainPush,
     });
-  }, [geometry.disableDetailRootSwipeBack, navigation]);
+  }, [geometry.disableDetailRootSwipeBack, isCrossDomainPush, navigation]);
+
+  return { isCrossDomainPush };
 }
 
 /**
@@ -270,20 +280,38 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     }
   }, [geometry.canUseOverlayDrawer, overlayDrawerOpen]);
 
-  // Register modal key scope while the medium overlay drawer is open so Esc closes it cleanly.
+  const isStickySessionsDetail = stickySessionsSidebar && routeContext.domain === 'bots' && routeContext.isDetail;
+  const effectiveRailDomain: TabletDomain = isStickySessionsDetail ? 'sessions' : routeContext.domain;
+  const masterDomain: 'sessions' | 'bots' | 'flows' | 'schedules' | 'runs' =
+    routeContext.domain === 'sessions' || isStickySessionsDetail
+      ? 'sessions'
+      : routeContext.domain === 'flows'
+        ? 'flows'
+        : routeContext.domain === 'schedules'
+          ? 'schedules'
+          : routeContext.domain === 'runs'
+            ? 'runs'
+            : 'bots';
+  const offlinePreviewVisible = Boolean(geometry.showDockedMaster && masterDomain === 'sessions' && offlinePreview);
+
+  // Register modal key scope while the medium overlay drawer or inline offline preview is open so Esc closes it cleanly.
   useEffect(() => {
-    if (!overlayDrawerOpen) return;
+    if (!overlayDrawerOpen && !offlinePreviewVisible) return;
     return enterModalKeyScope();
-  }, [overlayDrawerOpen]);
+  }, [offlinePreviewVisible, overlayDrawerOpen]);
 
   useKeyCommand(
     'escape',
     () => {
+      if (offlinePreviewVisible) {
+        setOfflinePreview(undefined);
+        return true;
+      }
       if (!overlayDrawerOpen) return false;
       setOverlayDrawerOpen(false);
       return true;
     },
-    overlayDrawerOpen,
+    overlayDrawerOpen || offlinePreviewVisible,
   );
 
   const toggleSidebar = useCallback(() => {
@@ -434,13 +462,24 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   useEffect(() => {
     if (Platform.OS !== 'android' || !geometry.showRail) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const rootState = navContainerRef.getRootState();
+      const stackState =
+        rootState && Array.isArray(rootState.routes) && rootState.routes.length === 1 && rootState.routes[0]?.state
+          ? rootState.routes[0].state
+          : rootState;
       const action = resolveTabletAndroidBackAction({
         showRail: geometry.showRail,
-        hasModalScope: hasActiveModalKeyScope() && !overlayDrawerOpen,
+        hasModalScope: hasActiveModalKeyScope() && !overlayDrawerOpen && !offlinePreviewVisible,
+        offlinePreviewOpen: offlinePreviewVisible,
         overlayDrawerOpen,
+        isCrossDomainPush: isCrossDomainDetailPush(stackState, routeContext.domain),
         routeContext,
         showDockedMaster: geometry.showDockedMaster,
       });
+      if (action === 'closeOfflinePreview') {
+        setOfflinePreview(undefined);
+        return true;
+      }
       if (action === 'closeDrawer') {
         setOverlayDrawerOpen(false);
         return true;
@@ -452,7 +491,15 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
       return false;
     });
     return () => sub.remove();
-  }, [executeDomainNavigation, geometry.showDockedMaster, geometry.showRail, overlayDrawerOpen, routeContext]);
+  }, [
+    executeDomainNavigation,
+    geometry.showDockedMaster,
+    geometry.showRail,
+    navContainerRef,
+    offlinePreviewVisible,
+    overlayDrawerOpen,
+    routeContext,
+  ]);
 
   const navigateEntity = useCallback(
     (href: Href) => {
@@ -690,19 +737,6 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     }),
     [closeOverlayDrawer, geometry, overlayDrawerOpen, routeContext, setAutoCollapseReason, toggleSidebar],
   );
-
-  const isStickySessionsDetail = stickySessionsSidebar && routeContext.domain === 'bots' && routeContext.isDetail;
-  const effectiveRailDomain: TabletDomain = isStickySessionsDetail ? 'sessions' : routeContext.domain;
-  const masterDomain: 'sessions' | 'bots' | 'flows' | 'schedules' | 'runs' =
-    routeContext.domain === 'sessions' || isStickySessionsDetail
-      ? 'sessions'
-      : routeContext.domain === 'flows'
-        ? 'flows'
-        : routeContext.domain === 'schedules'
-          ? 'schedules'
-          : routeContext.domain === 'runs'
-            ? 'runs'
-            : 'bots';
 
   return (
     <TabletShellContext.Provider value={contextValue}>

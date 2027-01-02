@@ -40,6 +40,8 @@ export const zhCNMobileWorkspace = defineTranslation(enMobileWorkspace, {
   'mobile.workspace.shareExpandText': '展开',
   'mobile.workspace.shareCollapseText': '收起',
   'mobile.workspace.shareRemoveItem': '移除 {name}',
+  'mobile.workspace.shareCancelUploadDesc': '文件仍在上传中，现在离开将中止上传并取消本次分享。',
+  'mobile.workspace.shareCancelUploadAction': '中止上传',
   'mobile.workspace.shareSummaryImages': { other: '{count} 张图片' },
   'mobile.workspace.shareSummaryFiles': { other: '{count} 个文件' },
   'mobile.workspace.shareSummaryLink': '网页链接',

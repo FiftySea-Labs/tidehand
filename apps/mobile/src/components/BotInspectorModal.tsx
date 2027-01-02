@@ -34,6 +34,7 @@ import { BotInspectorOverviewTab, type BotInspectorActionRow } from './bot-inspe
 import { BotInspectorProactiveView } from './bot-inspector/BotInspectorProactiveView';
 import { botInspectorStyles as styles } from './bot-inspector/botInspectorStyles';
 import { MobileBotAvatar } from './EntityAvatar';
+import { useModalStepBack } from '../features/navigation/useModalStepBack';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
@@ -529,10 +530,17 @@ export function BotInspectorModal(props: {
     [botId, fetchMemories],
   );
 
+  const handleInspectorRequestClose = useModalStepBack({
+    canStepBack: proactiveSubpageOpen,
+    onStepBack: () => setProactiveSubpageOpen(false),
+    onClose: props.onClose,
+  });
+
   return (
     <KeyboardAwareBottomSheet
       visible={props.visible && Boolean(bot)}
       onClose={props.onClose}
+      onRequestClose={handleInspectorRequestClose}
       onDismiss={() => {
         props.onDismiss?.();
         modalTransitionRef.current.notifyDismissed();

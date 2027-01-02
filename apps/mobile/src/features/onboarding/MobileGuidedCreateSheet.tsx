@@ -4,6 +4,7 @@ import { translateForShared } from '@tidehand/i18n';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
+import { useModalStepBack } from '../navigation/useModalStepBack';
 import { Reicon } from '../../components/Reicon';
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
@@ -144,8 +145,20 @@ export function MobileGuidedCreateSheet(props: {
   const visibleFlowTemplates =
     selectedKind === 'flow' ? flowTemplates : selectedKind === 'auto' ? flowTemplates.slice(0, 2) : [];
 
+  const handleGuidedCreateRequestClose = useModalStepBack({
+    canStepBack: Boolean(blueprint),
+    onStepBack: () => setBlueprint(null),
+    onClose: props.onClose,
+    busy: committing,
+  });
+
   return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.88}>
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      onRequestClose={handleGuidedCreateRequestClose}
+      maxHeightRatio={0.88}
+    >
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {isFlowFocused

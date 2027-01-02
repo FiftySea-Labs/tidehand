@@ -6,6 +6,7 @@ import { MOBILE_BRAND_COLORS } from './theme/tokens';
 import {
   clampMasterWidth,
   computeTabletShellGeometry,
+  isCrossDomainDetailPush,
   parseTabletShellPrefs,
   resolveMasterSelectNavigationMode,
   resolveTabletAndroidBackAction,
@@ -265,7 +266,8 @@ test('Pad Phase 2 (AC-P2-5): resolveTabletAndroidBackAction enforces determinist
     'passthrough',
   );
 
-  // Non-bots domains return to BOTs instead of exiting the app abruptly.
+  // Non-bots top-level roots return to BOTs instead of exiting the app abruptly;
+  // non-BOT detail screens (flows, schedules, runs, projects) pass through to native stack.
   assert.equal(
     resolveTabletAndroidBackAction({
       showRail: true,
@@ -276,16 +278,24 @@ test('Pad Phase 2 (AC-P2-5): resolveTabletAndroidBackAction enforces determinist
     }),
     'navigateBots',
   );
-  assert.equal(
-    resolveTabletAndroidBackAction({
-      showRail: true,
-      hasModalScope: false,
-      overlayDrawerOpen: false,
-      routeContext: flowDetail,
-      showDockedMaster: true,
-    }),
-    'navigateBots',
-  );
+  for (const detailCtx of [
+    flowDetail,
+    resolveTabletRouteContext('/schedules/sched-1'),
+    resolveTabletRouteContext('/runs/run-1'),
+  ]) {
+    for (const showDockedMaster of [false, true]) {
+      assert.equal(
+        resolveTabletAndroidBackAction({
+          showRail: true,
+          hasModalScope: false,
+          overlayDrawerOpen: false,
+          routeContext: detailCtx,
+          showDockedMaster,
+        }),
+        'passthrough',
+      );
+    }
+  }
 
   // Medium BOT detail returns to BOTs root; BOTs root hands back to Android OS.
   assert.equal(
@@ -307,6 +317,125 @@ test('Pad Phase 2 (AC-P2-5): resolveTabletAndroidBackAction enforces determinist
       showDockedMaster: true,
     }),
     'passthrough',
+  );
+
+  // Inline offline preview closes before drawer or navigation.
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      offlinePreviewOpen: true,
+      overlayDrawerOpen: true,
+      routeContext: botsRoot,
+      showDockedMaster: true,
+    }),
+    'closeOfflinePreview',
+  );
+
+  // Full-canvas project detail, project file sub-detail, and cross-domain pushes pass through to stack.
+  const projectDetail = resolveTabletRouteContext('/projects/proj-1');
+  const projectFile = resolveTabletRouteContext('/projects/proj-1/file');
+  assert.equal(projectFile.isDetail, true);
+  assert.equal(projectFile.isSubDetail, true);
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      overlayDrawerOpen: false,
+      routeContext: projectDetail,
+      showDockedMaster: false,
+    }),
+    'passthrough',
+  );
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      overlayDrawerOpen: false,
+      routeContext: projectFile,
+      showDockedMaster: false,
+    }),
+    'passthrough',
+  );
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      overlayDrawerOpen: false,
+      isCrossDomainPush: true,
+      routeContext: resolveTabletRouteContext('/runs/run-1'),
+      showDockedMaster: true,
+    }),
+    'passthrough',
+  );
+
+  // Quick capture hides rail on tablets.
+  const quickCapture = resolveTabletRouteContext('/quick-capture');
+  assert.equal(quickCapture.domain, 'modal');
+  assert.equal(quickCapture.hideRail, true);
+
+  // Cross-domain detail push detection distinguishes BOT -> Run/Schedule from same-domain list -> detail.
+  assert.equal(
+    isCrossDomainDetailPush(
+      {
+        index: 2,
+        routes: [
+          { key: 't', name: '(tabs)' },
+          { key: 'b', name: 'bots/[botId]/index' },
+          { key: 'r', name: 'runs/[runId]' },
+        ],
+      },
+      'runs',
+      'r',
+    ),
+    true,
+  );
+  assert.equal(
+    isCrossDomainDetailPush(
+      {
+        index: 2,
+        routes: [
+          { key: 't', name: '(tabs)' },
+          { key: 'l', name: 'runs/index' },
+          { key: 'r', name: 'runs/[runId]' },
+        ],
+      },
+      'runs',
+      'r',
+    ),
+    false,
+  );
+  // Multi-layer stack: underlying screen checks its OWN domain (`bots`), not the top screen's pathname (`runs`).
+  assert.equal(
+    isCrossDomainDetailPush(
+      {
+        index: 2,
+        routes: [
+          { key: 't', name: '(tabs)' },
+          { key: 'b', name: 'bots/[botId]/index' },
+          { key: 'r', name: 'runs/[runId]' },
+        ],
+      },
+      'runs',
+      'b',
+    ),
+    false,
+  );
+  assert.equal(
+    isCrossDomainDetailPush(
+      {
+        index: 3,
+        routes: [
+          { key: 't', name: '(tabs)' },
+          { key: 'p', name: 'projects/[projectId]/index' },
+          { key: 'f', name: 'flows/[flowId]/index' },
+          { key: 'r', name: 'runs/[runId]' },
+        ],
+      },
+      'runs',
+      'f',
+    ),
+    true,
   );
 });
 

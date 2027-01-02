@@ -9,7 +9,8 @@ import {
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import * as Haptics from 'expo-haptics';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { goBackGuarded } from '../../../src/features/navigation/safeNavigation';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSplitDetailRoot, useTabletAutoCollapse, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
@@ -701,7 +702,7 @@ export default function FlowDetailScreen() {
         submitting={submitting}
         onPressLeading={() => {
           if (shell.geometry.showRail) shell.toggleSidebar();
-          else router.back();
+          else goBackGuarded(router, '/(tabs)/flows' as Href);
         }}
         onPressStop={(rid) => void cancelRun(rid)}
         onPressRun={() => void launchRun()}
@@ -1148,8 +1149,8 @@ export default function FlowDetailScreen() {
         onArchiveFlow={archiveFlow}
         onDeleteFlow={deleteFlow}
         onSaved={(updated) => setFlow(updated)}
-        onArchived={() => router.back()}
-        onDeleted={() => router.back()}
+        onArchived={() => goBackGuarded(router, '/(tabs)/flows' as Href)}
+        onDeleted={() => goBackGuarded(router, '/(tabs)/flows' as Href)}
         onClose={() => setShowEditFlow(false)}
       />
 

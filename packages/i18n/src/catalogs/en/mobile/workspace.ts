@@ -45,6 +45,9 @@ export const enMobileWorkspace = defineMessages('mobile.workspace', {
   'mobile.workspace.shareExpandText': 'Show more',
   'mobile.workspace.shareCollapseText': 'Show less',
   'mobile.workspace.shareRemoveItem': 'Remove {name}',
+  'mobile.workspace.shareCancelUploadDesc':
+    'Files are still uploading. Leaving now will cancel the upload and discard this shared batch.',
+  'mobile.workspace.shareCancelUploadAction': 'Cancel upload',
   'mobile.workspace.shareSummaryImages': { one: '{count} image', other: '{count} images' },
   'mobile.workspace.shareSummaryFiles': { one: '{count} file', other: '{count} files' },
   'mobile.workspace.shareSummaryLink': 'Link',

@@ -214,6 +214,7 @@ export function MobileProjectFileViewer(props: {
   onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
   onOpenWikiLink?: (target: string) => void;
   onOpenLinkedFile?: (relPath: string) => void;
+  onOpenSiblingFile?: (relPath: string) => void;
   onSelectConversation: (conv: MobileProjectConversationSummary) => void;
 }) {
   const { theme, language, file } = props;
@@ -934,7 +935,7 @@ export function MobileProjectFileViewer(props: {
         onToggleSplitChat={props.onToggleSplit}
         onOpenMore={() => setMoreSheetOpen(true)}
         onListDir={props.onListDir}
-        onOpenSiblingFile={(rel) => props.onOpenLinkedFile?.(rel)}
+        onOpenSiblingFile={(rel) => (props.onOpenSiblingFile ?? props.onOpenLinkedFile)?.(rel)}
         onOpenFolderView={props.onOpenFolderView}
         onRevealInTree={props.onRevealInTree}
         onCreateInDir={props.onCreateInDir}

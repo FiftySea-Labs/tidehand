@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
 import { SafeModal } from '../../components/SafeModal';
+import { useModalStepBack } from '../navigation/useModalStepBack';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
 import { createModalTransitionController, type ModalTransitionController } from '../ui/modalTransition';
@@ -100,6 +101,15 @@ export function MobileProjectModals(props: {
     setBrowsingMoveDir(false);
     props.onChangeEntryDialog(null);
   };
+
+  const handleEntryDialogRequestClose = useModalStepBack({
+    canStepBack: browsingMoveDir,
+    onStepBack: () => setBrowsingMoveDir(false),
+    onClose: () => {
+      setBrowsingMoveDir(false);
+      props.onChangeEntryDialog(null);
+    },
+  });
 
   return (
     <>
@@ -343,10 +353,7 @@ export function MobileProjectModals(props: {
         visible={Boolean(props.entryDialog)}
         transparent
         animationType="fade"
-        onRequestClose={() => {
-          setBrowsingMoveDir(false);
-          props.onChangeEntryDialog(null);
-        }}
+        onRequestClose={handleEntryDialogRequestClose}
         onDismiss={() => entryDialogTransitionRef.current?.notifyDismissed()}
       >
         <KeyboardAvoidingView

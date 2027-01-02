@@ -25,6 +25,8 @@ import { SafeModal } from './SafeModal';
 export function AdaptiveSheetModal(props: {
   visible: boolean;
   onClose: () => void;
+  /** Optional hardware-back / Escape / iOS pageSheet dismiss handler; defaults to `onClose`. */
+  onRequestClose?: () => void;
   onDismiss?: () => void;
   maxWidth?: number;
   showIosGrabber?: boolean;
@@ -58,7 +60,7 @@ export function AdaptiveSheetModal(props: {
       animationType={useAndroidTabletCard ? 'fade' : 'slide'}
       transparent={useAndroidTabletCard}
       presentationStyle={isIos ? 'pageSheet' : useAndroidTabletCard ? 'overFullScreen' : 'fullScreen'}
-      onRequestClose={props.onClose}
+      onRequestClose={props.onRequestClose ?? props.onClose}
       onDismiss={props.onDismiss}
     >
       {() => (

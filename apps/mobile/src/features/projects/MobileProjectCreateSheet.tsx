@@ -17,6 +17,7 @@ import { Reicon } from '../../components/Reicon';
 import { useAdaptiveLayout } from '../../components/ResponsiveLayout';
 import { SafeModal } from '../../components/SafeModal';
 import { mobileToast } from '../../components/toast';
+import { useModalStepBack } from '../navigation/useModalStepBack';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
 import type { MobileBotSummary } from '../bots/botChatStore';
@@ -292,8 +293,15 @@ export function MobileProjectCreateSheet(props: {
           ? tMobile(language, 'mobile.projects.importTitle')
           : tMobile(language, 'mobile.projects.createTitle');
 
+  const handleRequestClose = useModalStepBack({
+    canStepBack: step === 'details',
+    onStepBack: () => setStep('folder'),
+    onClose: props.onClose,
+    busy: submitting,
+  });
+
   return (
-    <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
+    <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={handleRequestClose}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={[

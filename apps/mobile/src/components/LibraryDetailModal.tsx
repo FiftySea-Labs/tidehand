@@ -413,6 +413,15 @@ export function LibraryDetailModal(props: {
   );
 
   const handleSheetClose = useCallback(() => {
+    // On iOS `pageSheet`, UIKit has already committed native swipe-down dismissal when
+    // `onRequestClose` fires, so sub-view state must reset and `props.onClose()` MUST run
+    // unconditionally to prevent React `visible` state from wedging at `true`.
+    if (Platform.OS === 'ios') {
+      if (imageLightboxOpen) setImageLightboxOpen(false);
+      if (fullscreenPdfOpen) setFullscreenPdfOpen(false);
+      props.onClose();
+      return;
+    }
     if (imageLightboxOpen) {
       setImageLightboxOpen(false);
       return;

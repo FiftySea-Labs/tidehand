@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeModal } from '../../components/SafeModal';
 import { useHostSessionStore, useRosterStore, useMobileLanguage } from '../../stores/remoteStores';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { tMobile } from '../../i18n';
@@ -21,7 +22,7 @@ export function ProjectSyncManager({ onClose }: { onClose: () => void }) {
   const fence = useMemo(() => resolveProjectCacheFence(host, acl), [host, acl]);
   const writable = listQuickCaptureWritableProjects(projects, acl);
   return (
-    <Modal visible presentationStyle="pageSheet" animationType="slide" onRequestClose={onClose}>
+    <SafeModal visible presentationStyle="pageSheet" animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={{ flex: 1, backgroundColor: c.surface, padding: 20, gap: 16 }}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}>
           <Pressable hitSlop={8} onPress={onClose}>
@@ -54,6 +55,6 @@ export function ProjectSyncManager({ onClose }: { onClose: () => void }) {
           )}
         </ScrollView>
       </SafeAreaView>
-    </Modal>
+    </SafeModal>
   );
 }

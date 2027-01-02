@@ -2,6 +2,7 @@ import type React from 'react';
 import type { ConnectionState } from '@tidehand/remote-protocol';
 import type { createBotChatController, MobileActiveRunStream } from '../../features/bots/botChatStore';
 import type { createFlowController } from '../../features/flows/flowStore';
+import { useProjectStudioStore } from '../../features/projects/projectStudioStore';
 import {
   type createStreamBatcher,
   type HostSessionStoreState,
@@ -113,6 +114,7 @@ export function resetActiveWorkspaceView(refs: ClearWorkspaceViewRefs, options?:
     flowGroups: [],
     schedules: [],
   });
+  useProjectStudioStore.getState().clearAll();
 
   const attentionStore = useAttentionStore.getState();
   attentionStore.syncAttentions([], attentionStore.allPendingAttentions);

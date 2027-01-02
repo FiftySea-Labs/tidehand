@@ -167,7 +167,7 @@ export function ProjectPage(props: {
     pendingSwitchAction,
     reset: resetGuard,
     registerDraftActions,
-  } = createProjectNavigationGuard(fileStageDirty);
+  } = createProjectNavigationGuard(fileStageDirty, () => props.project.id);
   const [fileRefreshTick, setFileRefreshTick] = createSignal(0);
   const [lastFsDelta, setLastFsDelta] = createSignal<{ seq: number; event: ProjectFsDeltaEvent }>();
   const [pdfJump, setPdfJump] = createSignal<{ page: number; seq: number }>();

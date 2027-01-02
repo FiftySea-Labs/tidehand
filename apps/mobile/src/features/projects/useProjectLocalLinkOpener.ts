@@ -41,6 +41,14 @@ export function useProjectLocalLinkOpener(params: {
   setPhoneTab: (tab: 'chat' | 'files' | 'flows' | 'tasks') => void;
   setPadRailTab: (tab: 'files' | 'history' | 'flows' | 'tasks') => void;
   onLineJump?: (relPath: string, lineStart: number, lineEnd?: number) => void;
+  onOpenPhoneFile?: (params: {
+    file: MobileProjectFileReadResult;
+    relatedConvs: MobileProjectConversationSummary[];
+    backlinks: MobileProjectBacklinkEntry[];
+    offline?: boolean;
+    lineStart?: number;
+    lineEnd?: number;
+  }) => void;
   onAmbiguousCandidates?: OpenProjectLocalLinkParams['onAmbiguousCandidates'];
   onFallbackOutsideProject?: (rawPath: string, senderBotId?: string) => Promise<boolean>;
 }) {
@@ -71,6 +79,7 @@ export function useProjectLocalLinkOpener(params: {
     setPhoneTab,
     setPadRailTab,
     onLineJump,
+    onOpenPhoneFile,
     onAmbiguousCandidates,
     onFallbackOutsideProject,
   } = params;
@@ -106,6 +115,10 @@ export function useProjectLocalLinkOpener(params: {
             }
           }
           confirmLeaveIfDirty(() => {
+            if (!useWideSplit && onOpenPhoneFile) {
+              onOpenPhoneFile({ file, relatedConvs, backlinks, offline, lineStart, lineEnd });
+              return;
+            }
             setOpenedFile(file);
             setOpenedOffline(Boolean(offline));
             setRelatedConvs(relatedConvs);
@@ -151,6 +164,7 @@ export function useProjectLocalLinkOpener(params: {
       onAmbiguousCandidates,
       onFallbackOutsideProject,
       onLineJump,
+      onOpenPhoneFile,
       pinnedFiles,
       projectId,
       readProjectFile,

@@ -252,6 +252,8 @@ function KeyboardAwareBottomSheetContent(props: {
 export function KeyboardAwareBottomSheet(props: {
   visible: boolean;
   onClose: () => void;
+  /** Optional hardware-back / Escape handler; defaults to `onClose` when omitted. */
+  onRequestClose?: () => void;
   onDismiss?: () => void;
   children: React.ReactNode;
   sheetStyle?: StyleProp<ViewStyle>;
@@ -265,7 +267,7 @@ export function KeyboardAwareBottomSheet(props: {
       visible={props.visible}
       transparent
       animationType="fade"
-      onRequestClose={props.onClose}
+      onRequestClose={props.onRequestClose ?? props.onClose}
       onDismiss={props.onDismiss}
     >
       {() => (

@@ -37,6 +37,7 @@ import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { HighlightedCodeText } from './RichMessageContent';
+import { useModalStepBack } from '../features/navigation/useModalStepBack';
 import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
 
 /**
@@ -690,8 +691,28 @@ export function WorkspaceFilesModal(props: {
     [expandedDirs, query, theme, visibleNodes.length],
   );
 
+  const handleWorkspaceFilesRequestClose = useModalStepBack({
+    canStepBack: Boolean(selectedFile),
+    onStepBack: () => {
+      setSelectedFile(null);
+      setReadError(null);
+    },
+    onResetSubViews: () => {
+      setSelectedFile(null);
+      setReadError(null);
+    },
+    onClose: props.onClose,
+    isPageSheet: true,
+  });
+
   return (
-    <AdaptiveSheetModal visible={props.visible} onClose={props.onClose} showIosGrabber maxWidth={860}>
+    <AdaptiveSheetModal
+      visible={props.visible}
+      onClose={props.onClose}
+      onRequestClose={handleWorkspaceFilesRequestClose}
+      showIosGrabber
+      maxWidth={860}
+    >
       <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
         <Pressable
           onPress={() => {

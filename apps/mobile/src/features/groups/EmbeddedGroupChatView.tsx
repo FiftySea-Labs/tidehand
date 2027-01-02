@@ -5,7 +5,8 @@ import { Platform, type TextInput, View, type NativeScrollEvent, type NativeSynt
 import type { LegendListRef } from '@legendapp/list';
 import { useIsFocused } from '@react-navigation/native';
 import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
+import { type Href, useRouter } from 'expo-router';
+import { goBackGuarded } from '../navigation/safeNavigation';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
@@ -981,7 +982,9 @@ function GroupTranscript(props: EmbeddedGroupChatViewProps) {
             sessionsCount={sessions.length}
             connectionState={connectionState}
             canCreateSession={writable}
-            onBackOrToggleSidebar={() => (shell.geometry.showRail ? shell.toggleSidebar() : router.back())}
+            onBackOrToggleSidebar={() =>
+              shell.geometry.showRail ? shell.toggleSidebar() : goBackGuarded(router, '/(tabs)/bots' as Href)
+            }
             onOpenSessions={() => {
               setInspectorMode('sessions');
               setShowInspector(true);

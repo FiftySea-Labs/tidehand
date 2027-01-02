@@ -11,6 +11,7 @@ import type {
 } from '../features/bots/subagentStepMeta';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { useModalStepBack } from '../features/navigation/useModalStepBack';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
@@ -409,10 +410,17 @@ export function SubagentStepsSheet(props: {
     }
   }
 
+  const handleSubagentRequestClose = useModalStepBack({
+    canStepBack: Boolean(selected),
+    onStepBack: () => setSelected(null),
+    onClose: props.onClose,
+  });
+
   return (
     <KeyboardAwareBottomSheet
       visible={props.visible}
       onClose={props.onClose}
+      onRequestClose={handleSubagentRequestClose}
       maxHeightRatio={0.74}
       maxWidth={560}
       testID="subagentStepsSheet"

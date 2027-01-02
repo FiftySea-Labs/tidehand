@@ -1,10 +1,11 @@
 import * as Clipboard from 'expo-clipboard';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Reicon, type ReiconName } from '../../../components/Reicon';
 import { SafeModal } from '../../../components/SafeModal';
 import { mobileToast } from '../../../components/toast';
+import { useModalStepBack } from '../../navigation/useModalStepBack';
 import { translateForMobile, type MobileLanguage } from '../../../i18n';
 import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../../theme/tokens';
 import type { MobileProjectDirResponse, MobileProjectFileEntry } from '../projectClient';
@@ -55,11 +56,35 @@ export function MobileProjectBreadcrumbHeader(props: {
   const insets = useSafeAreaInsets();
 
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
-  const [activeSheet, setActiveSheet] = useState<
-    { kind: 'dir'; relDir: string; label: string } | { kind: 'file' } | { kind: 'ancestors' } | null
-  >(null);
+  type ActiveSheetHistoryItem =
+    | { kind: 'file' }
+    | { kind: 'ancestors' }
+    | { kind: 'dir'; relDir: string; label: string };
+  type ActiveSheetState =
+    | { kind: 'dir'; relDir: string; label: string; history: ActiveSheetHistoryItem[] }
+    | { kind: 'file' }
+    | { kind: 'ancestors' };
+  const [activeSheet, setActiveSheet] = useState<ActiveSheetState | null>(null);
   const [dirEntries, setDirEntries] = useState<MobileProjectFileEntry[] | null>(null);
   const [dirLoading, setDirLoading] = useState(false);
+
+  const canStepBackActiveSheet = activeSheet?.kind === 'dir' && activeSheet.history.length > 0;
+  const handleStepBackActiveSheet = useCallback(() => {
+    setActiveSheet((cur) => {
+      if (cur?.kind !== 'dir' || cur.history.length === 0) return null;
+      const nextHistory = cur.history.slice(0, -1);
+      const prev = cur.history[cur.history.length - 1]!;
+      if (prev.kind === 'dir') {
+        return { ...prev, history: nextHistory };
+      }
+      return prev;
+    });
+  }, []);
+  const handleRequestCloseActiveSheet = useModalStepBack({
+    canStepBack: canStepBackActiveSheet,
+    onStepBack: handleStepBackActiveSheet,
+    onClose: () => setActiveSheet(null),
+  });
 
   // Close breadcrumb/mode menus synchronously on scope or file change.
   useEffect(() => {
@@ -175,6 +200,7 @@ export function MobileProjectBreadcrumbHeader(props: {
                         kind: 'dir',
                         relDir: visibleAncestors.leading!.relDir,
                         label: visibleAncestors.leading!.label,
+                        history: [],
                       })
                     }
                     style={styles.crumbBtn}
@@ -198,7 +224,7 @@ export function MobileProjectBreadcrumbHeader(props: {
                 <View key={seg.relDir} style={styles.crumbSegmentWrap}>
                   <Pressable
                     hitSlop={4}
-                    onPress={() => setActiveSheet({ kind: 'dir', relDir: seg.relDir, label: seg.label })}
+                    onPress={() => setActiveSheet({ kind: 'dir', relDir: seg.relDir, label: seg.label, history: [] })}
                     style={styles.crumbBtn}
                     testID={`projectBreadcrumb.dir.${seg.relDir}`}
                   >
@@ -420,7 +446,7 @@ export function MobileProjectBreadcrumbHeader(props: {
         visible={activeSheet !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => setActiveSheet(null)}
+        onRequestClose={handleRequestCloseActiveSheet}
       >
         <View style={[styles.backdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setActiveSheet(null)} />
@@ -438,7 +464,14 @@ export function MobileProjectBreadcrumbHeader(props: {
               <>
                 <Text style={[styles.sheetTitle, { color: c.text }]}>{relPath}</Text>
                 <Pressable
-                  onPress={() => setActiveSheet({ kind: 'dir', relDir: '', label: t('mobile.projects.backToRoot') })}
+                  onPress={() =>
+                    setActiveSheet({
+                      kind: 'dir',
+                      relDir: '',
+                      label: t('mobile.projects.backToRoot'),
+                      history: [{ kind: 'ancestors' }],
+                    })
+                  }
                   style={styles.sheetRow}
                 >
                   <Reicon name="folder" color={c.textSecondary} size={15} boxSize={18} />
@@ -447,7 +480,14 @@ export function MobileProjectBreadcrumbHeader(props: {
                 {dirSegments.map((seg) => (
                   <Pressable
                     key={seg.relDir}
-                    onPress={() => setActiveSheet({ kind: 'dir', relDir: seg.relDir, label: seg.label })}
+                    onPress={() =>
+                      setActiveSheet({
+                        kind: 'dir',
+                        relDir: seg.relDir,
+                        label: seg.label,
+                        history: [{ kind: 'ancestors' }],
+                      })
+                    }
                     style={styles.sheetRow}
                   >
                     <Reicon name="folder" color={c.textSecondary} size={15} boxSize={18} />
@@ -460,10 +500,27 @@ export function MobileProjectBreadcrumbHeader(props: {
             ) : activeSheet?.kind === 'dir' ? (
               <>
                 <View style={styles.sheetHeaderRow}>
+                  {canStepBackActiveSheet ? (
+                    <Pressable
+                      onPress={handleStepBackActiveSheet}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('common.action.back')}
+                      testID="projectBreadcrumb.sheetBack"
+                      style={styles.sheetBackBtn}
+                    >
+                      <Reicon name="chevronLeft" color={c.text} size={16} boxSize={18} />
+                    </Pressable>
+                  ) : null}
                   <Text style={[styles.sheetTitle, { color: c.text, flex: 1 }]} numberOfLines={1}>
                     {activeSheet.label || t('mobile.projects.backToRoot')}
                   </Text>
-                  <Pressable onPress={() => setActiveSheet(null)} hitSlop={8}>
+                  <Pressable
+                    onPress={() => setActiveSheet(null)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('common.action.close')}
+                  >
                     <Reicon name="x" color={c.muted} size={15} boxSize={18} />
                   </Pressable>
                 </View>
@@ -481,7 +538,15 @@ export function MobileProjectBreadcrumbHeader(props: {
                           key={entry.relPath}
                           onPress={() => {
                             if (entry.kind === 'dir') {
-                              setActiveSheet({ kind: 'dir', relDir: entry.relPath, label: entry.name });
+                              setActiveSheet({
+                                kind: 'dir',
+                                relDir: entry.relPath,
+                                label: entry.name,
+                                history: [
+                                  ...activeSheet.history,
+                                  { kind: 'dir', relDir: activeSheet.relDir, label: activeSheet.label },
+                                ],
+                              });
                             } else {
                               setActiveSheet(null);
                               if (!current) props.onOpenSiblingFile?.(entry.relPath);
@@ -572,6 +637,7 @@ export function MobileProjectBreadcrumbHeader(props: {
                         kind: 'dir',
                         relDir: parentDir,
                         label: parentDir.split('/').pop() || t('mobile.projects.backToRoot'),
+                        history: [{ kind: 'file' }],
                       })
                     }
                     style={styles.sheetRow}
@@ -794,6 +860,14 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 4,
     paddingHorizontal: 4,
+  },
+  sheetBackBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: -4,
   },
   sheetTitle: {
     fontSize: 15,
