@@ -24,6 +24,7 @@ import { useMobileHtmlDeferredAssets } from './useMobileHtmlDeferredAssets';
 export function MobileProjectHtmlView(props: {
   theme: MobileTheme;
   language: MobileLanguage;
+  scopeKey?: string;
   file: MobileProjectFileReadResult;
   rawHtml: string;
   draftMode?: boolean;
@@ -31,13 +32,18 @@ export function MobileProjectHtmlView(props: {
   supportsV2?: boolean;
   isOnline?: boolean;
   onRenderHtml?: (relPath: string, draftHtml?: string) => Promise<MobileProjectHtmlRenderResult>;
-  onDownloadAsset?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
+  onDownloadAsset?: (
+    relPath: string,
+    onProgress: (percent: number) => void,
+    cacheHint?: { sha256?: string; fileName?: string },
+  ) => Promise<{ localUri: string }>;
   onRenderedHtmlChange?: (bundledHtml: string | null) => void;
   onShareHtml?: () => void;
 }) {
   const {
     theme,
     language,
+    scopeKey,
     file,
     rawHtml,
     draftMode,
@@ -142,9 +148,23 @@ export function MobileProjectHtmlView(props: {
   const optimizedAssetCount = rendered && rendered.relPath === file.relPath ? (rendered.optimizedAssetCount ?? 0) : 0;
 
   const hasDeferredAssets = activeDeferredAssets.length > 0;
+  const inlineWebViewKey = `${scopeKey ?? 'default'}:${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}:${hasDeferredAssets ? 'def' : 'in'}`;
+  const modalWebViewKey = `full:${inlineWebViewKey}`;
+
+  // Reset ready ticks whenever the WebView remounts (key change or fullscreen toggle) so deferred
+  // hydration never injects into an unmounted WebView or restarts duplicate E2EE downloads.
+  useEffect(() => {
+    setInlineReadyTick(0);
+  }, [inlineWebViewKey]);
+
+  useEffect(() => {
+    setModalReadyTick(0);
+  }, [fullscreen, modalWebViewKey]);
+
+  const hydrationFenceScope = `${scopeKey ?? 'default'}:${file.relPath}:${file.sha256 ?? ''}:${allowExternalAssets ? 'ext' : 'off'}`;
 
   const inlineHydration = useMobileHtmlDeferredAssets({
-    scopeKey: `${file.relPath}:${file.sha256 ?? ''}:${allowExternalAssets ? 'ext' : 'off'}`,
+    scopeKey: hydrationFenceScope,
     deferredAssets: activeDeferredAssets,
     isOnline: Boolean(isOnline),
     readyTick: inlineReadyTick,
@@ -153,7 +173,7 @@ export function MobileProjectHtmlView(props: {
   });
 
   useMobileHtmlDeferredAssets({
-    scopeKey: `modal:${file.relPath}:${file.sha256 ?? ''}:${allowExternalAssets ? 'ext' : 'off'}`,
+    scopeKey: `modal:${hydrationFenceScope}`,
     deferredAssets: fullscreen ? activeDeferredAssets : [],
     isOnline: Boolean(isOnline),
     readyTick: fullscreen ? modalReadyTick : 0,
@@ -296,7 +316,7 @@ export function MobileProjectHtmlView(props: {
           <View style={{ height, backgroundColor: c.surface }}>
             <SandboxedWebView
               ref={inlineWebViewRef}
-              key={`${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}:${hasDeferredAssets ? 'def' : 'in'}`}
+              key={inlineWebViewKey}
               language={language}
               originWhitelist={['about:blank', 'data:*']}
               source={{ html: sandboxedHtml }}
@@ -335,7 +355,7 @@ export function MobileProjectHtmlView(props: {
         <View style={{ flex: 1, minHeight: 460, backgroundColor: c.surface }}>
           <SandboxedWebView
             ref={modalWebViewRef}
-            key={`full:${file.relPath}:${allowExternalAssets ? 'ext' : 'off'}:${hasDeferredAssets ? 'def' : 'in'}`}
+            key={modalWebViewKey}
             slotPriority="modal"
             language={language}
             originWhitelist={['about:blank', 'data:*']}

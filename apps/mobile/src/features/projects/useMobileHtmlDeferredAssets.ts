@@ -32,7 +32,11 @@ export function useMobileHtmlDeferredAssets(params: {
   isOnline: boolean;
   readyTick: number;
   webViewRef: RefObject<SandboxedWebViewHandle | null>;
-  onDownloadAsset?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
+  onDownloadAsset?: (
+    relPath: string,
+    onProgress: (percent: number) => void,
+    cacheHint?: { sha256?: string; fileName?: string },
+  ) => Promise<{ localUri: string }>;
 }) {
   const { scopeKey, deferredAssets, isOnline, readyTick, webViewRef, onDownloadAsset } = params;
   const [progress, setProgress] = useState<MobileHtmlHydrationProgress>({
@@ -71,7 +75,10 @@ export function useMobileHtmlDeferredAssets(params: {
       cache: memoryBase64CacheRef.current,
       fetchBase64: async (asset, signal) => {
         if (signal.aborted) throw new Error('ABORTED');
-        const dl = await onDownloadAsset(asset.relPath, () => {});
+        const dl = await onDownloadAsset(asset.relPath, () => {}, {
+          sha256: asset.sha256,
+          fileName: asset.relPath.split('/').pop() || 'asset',
+        });
         if (signal.aborted) throw new Error('ABORTED');
         return readLocalUriAsBase64(dl.localUri);
       },

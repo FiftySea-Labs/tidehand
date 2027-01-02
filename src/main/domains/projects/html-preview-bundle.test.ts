@@ -13,6 +13,7 @@ import type { ProjectRecord } from '../../../shared/projects';
 import {
   clearRemoteArtifactCacheForHost,
   getCachedRemoteArtifactAsset,
+  getOrFetchRemoteArtifactAsset,
   setCachedRemoteArtifactAsset,
 } from '../../desktop/artifact-remote-cache';
 import {
@@ -588,6 +589,116 @@ test('P2 bundleProjectHtmlPreviewAsync optimizes 6 large PNGs in Layer 2A and pr
     clearRemoteArtifactCacheForHost();
   } finally {
     rmSync(dataRoot, { recursive: true, force: true });
+    env.cleanup();
+  }
+});
+
+test('CR Round-1 regressions (P0-1, P0-2, P0-3, P0-5, P2-3): video poster+src, unquoted style url(), srcset/CSS deferred rewrite, anti-resurrection cache, remote FILE_TOO_LARGE, and 0-byte asset', async () => {
+  const env = makeTempProject();
+  clearArtifactViews();
+  clearRemoteArtifactCacheForHost();
+  try {
+    mkdirSync(join(env.root, 'assets'), { recursive: true });
+    writeFileSync(join(env.root, 'assets', 'bg.png'), TINY_PNG_BYTES);
+    writeFileSync(join(env.root, 'assets', 'hero.png'), TINY_PNG_BYTES);
+    writeFileSync(join(env.root, 'assets', 'hero-2x.png'), TINY_PNG_BYTES);
+    writeFileSync(join(env.root, 'assets', 'demo.mp4'), Buffer.from('FAKE_MP4_BYTES'));
+    writeFileSync(join(env.root, 'style.css'), '.panel{background:url("./assets/bg.png")}', 'utf8');
+    writeFileSync(join(env.root, 'empty.css'), '', 'utf8');
+
+    const html = [
+      '<!doctype html><html><head><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="./empty.css"></head><body>',
+      '<div style="background-image: url(\'./assets/bg.png\')"></div>',
+      '<img src="./assets/hero.png" srcset="./assets/hero.png 1x, ./assets/hero-2x.png 2x">',
+      '<video poster="./assets/hero.png" src="./assets/demo.mp4"></video>',
+      '<!-- var(--th-asset-a0) -->',
+      '<script>const lit = "var(--th-asset-a0)";</script>',
+      '</body></html>',
+    ].join('');
+    writeFileSync(join(env.root, 'page.html'), html, 'utf8');
+
+    // P0-1 & P0-2: Remote Desktop preferDeferredAssets mode
+    const rd = await bundleProjectHtmlPreviewAsync(env.project, 'page.html', {
+      isRemote: true,
+      preferDeferredAssets: true,
+    });
+    const rels = (rd.deferredAssets ?? []).map((a) => a.relPath);
+    // Relative srcset stripped without registering orphan hero-2x.png; nested CSS bg.png is registered!
+    assert.ok(!rd.html.includes('srcset='));
+    assert.ok(!rels.includes('assets/hero-2x.png'));
+    assert.ok(rels.includes('assets/bg.png'));
+    assert.ok(rels.includes('assets/hero.png'));
+    assert.ok(rels.includes('assets/demo.mp4'));
+    // Video uses independent data-th-deferred-poster & data-th-deferred
+    assert.ok(rd.html.includes('data-th-deferred-poster='));
+    assert.ok(rd.html.includes('data-th-deferred='));
+
+    const viewId = '33333333-3333-3333-3333-333333333333';
+    const rewritten = rewriteDeferredHtmlToProtocolUrls(rd.html, viewId, rd.deferredAssets!);
+    // Unquoted url(...) inside style="..." preserves valid HTML attribute quotes.
+    assert.ok(
+      /style="background-image:\s*url\(tidehand-artifact:\/\/sandbox\/a\/33333333-3333-3333-3333-333333333333\/a\d+\.png\)"/.test(
+        rewritten,
+      ),
+    );
+    // Video poster gets .png and src gets .mp4 accurately!
+    assert.ok(
+      /<video[^>]*poster="tidehand-artifact:\/\/sandbox\/a\/33333333-3333-3333-3333-333333333333\/a\d+\.png"[^>]*src="tidehand-artifact:\/\/sandbox\/a\/33333333-3333-3333-3333-333333333333\/a\d+\.mp4"/.test(
+        rewritten,
+      ),
+    );
+    // Comment and <script> literal remain untouched.
+    assert.ok(rewritten.includes('<!-- var(--th-asset-a0) -->'));
+    assert.ok(rewritten.includes('const lit = "var(--th-asset-a0)";'));
+    // Rewritten external CSS has nested bg.png pointing to protocol URL.
+    assert.ok(
+      /\.panel\{background:url\(tidehand-artifact:\/\/sandbox\/a\/33333333-3333-3333-3333-333333333333\/a\d+\.png\)\}/.test(
+        rewritten,
+      ),
+    );
+
+    // P0-3: Cache anti-resurrection when clearRemoteArtifactCacheForHost fires while fetch is in flight
+    let resolveFetch!: (v: { bytes: Buffer; mimeType: string }) => void;
+    const inflightPromise = getOrFetchRemoteArtifactAsset({
+      hostScope: 'host-X:member-1:v1',
+      sha256: 'abc123',
+      mimeType: 'image/png',
+      fetcher: () =>
+        new Promise((r) => {
+          resolveFetch = r;
+        }),
+    });
+    clearRemoteArtifactCacheForHost('host-X');
+    resolveFetch({ bytes: Buffer.from('SECRET_REVOKED'), mimeType: 'image/png' });
+    await inflightPromise;
+    assert.equal(getCachedRemoteArtifactAsset('host-X:member-1:v1', 'abc123'), undefined);
+
+    // P0-5: Remote raw HTML > 560 KiB throws FILE_TOO_LARGE instead of returning oversized payload
+    writeFileSync(join(env.root, 'giant.html'), `<div>${'x'.repeat(800_000)}</div>`, 'utf8');
+    await assert.rejects(
+      () => bundleProjectHtmlPreviewAsync(env.project, 'giant.html', { isRemote: true, preferDeferredAssets: true }),
+      (err: { code?: string }) => err?.code === 'FILE_TOO_LARGE',
+    );
+
+    // P2-3: 0-byte local static asset returns HTTP 200 (Content-Length: 0) and 416 on Range
+    writeFileSync(join(env.root, 'zero.js'), '', 'utf8');
+    writeFileSync(join(env.root, 'empty-script.html'), '<script src="./zero.js"></script>', 'utf8');
+    const prepZero = prepareProjectHtmlProtocolView(env.project, 'empty-script.html');
+    registerArtifactView(prepZero.html, undefined, {
+      viewId: prepZero.viewId,
+      assets: prepZero.assets,
+      hostScope: 'local',
+    });
+    const zeroUrl = prepZero.html.match(/tidehand-artifact:\/\/sandbox\/a\/[a-f0-9-]+\/a\d+\.js/i)?.[0];
+    assert.ok(zeroUrl);
+    const zeroOk = await handleArtifactRequest(new Request(zeroUrl));
+    assert.equal(zeroOk.status, 200);
+    assert.equal(zeroOk.headers.get('Content-Length'), '0');
+    const zeroRange = await handleArtifactRequest(new Request(zeroUrl, { headers: { Range: 'bytes=0-0' } }));
+    assert.equal(zeroRange.status, 416);
+  } finally {
+    clearArtifactViews();
+    clearRemoteArtifactCacheForHost();
     env.cleanup();
   }
 });

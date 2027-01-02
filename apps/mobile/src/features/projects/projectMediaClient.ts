@@ -359,6 +359,17 @@ export interface MobileProjectRichPreviewResult {
   reason?: string;
 }
 
+export interface MobileProjectMediaCacheHint {
+  sha256?: string;
+  fileName?: string;
+}
+
+export type MobileProjectMediaDownloader = (
+  relPath: string,
+  onProgress: (percent: number) => void,
+  cacheHint?: MobileProjectMediaCacheHint,
+) => Promise<{ localUri: string }>;
+
 export interface MobileProjectHtmlRenderResult {
   relPath: string;
   name: string;
@@ -552,6 +563,46 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return chunks.join('');
 }
 
+function buildFencedProjectMediaUri(params: {
+  cacheDirectory: string;
+  hostId: string;
+  principalId?: string;
+  aclVersion?: number;
+  sha256: string;
+  fileName: string;
+}): { dir: string; localUri: string } {
+  const safeHost = (params.hostId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safePrincipal = (params.principalId || 'owner').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const aclSeg = `v${params.aclVersion ?? 0}`;
+  const dir = `${params.cacheDirectory}${PROJECT_MEDIA_CACHE_SUBDIR}${safeHost}/${safePrincipal}/${aclSeg}/`;
+  const safeName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-64);
+  const localUri = `${dir}${params.sha256.slice(0, 16)}-${safeName}`;
+  return { dir, localUri };
+}
+
+/**
+ * Checks whether a SHA-256-addressed project media asset already exists inside the
+ * caller's `hostId:principalId:aclVersion`-fenced disk cache (zero network I/O on hit).
+ */
+export async function lookupFencedProjectMediaUri(params: {
+  hostId: string;
+  principalId?: string;
+  aclVersion?: number;
+  sha256: string;
+  fileName: string;
+}): Promise<string | undefined> {
+  if (!params.sha256) return undefined;
+  const fsMod = loadExpoFileSystemSafe();
+  if (!fsMod?.cacheDirectory) return undefined;
+  const { localUri } = buildFencedProjectMediaUri({ ...params, cacheDirectory: fsMod.cacheDirectory });
+  try {
+    const info = await fsMod.getInfoAsync(localUri);
+    return info.exists ? localUri : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function persistFencedProjectMediaBytes(params: {
   hostId: string;
   principalId?: string;
@@ -562,13 +613,8 @@ export async function persistFencedProjectMediaBytes(params: {
 }): Promise<string> {
   const fsMod = loadExpoFileSystemSafe();
   if (!fsMod?.cacheDirectory) throw new Error('Cache directory unavailable');
-  const safeHost = (params.hostId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const safePrincipal = (params.principalId || 'owner').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const aclSeg = `v${params.aclVersion ?? 0}`;
-  const dir = `${fsMod.cacheDirectory}${PROJECT_MEDIA_CACHE_SUBDIR}${safeHost}/${safePrincipal}/${aclSeg}/`;
+  const { dir, localUri } = buildFencedProjectMediaUri({ ...params, cacheDirectory: fsMod.cacheDirectory });
   await fsMod.makeDirectoryAsync(dir, { intermediates: true });
-  const safeName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-64);
-  const localUri = `${dir}${params.sha256.slice(0, 16)}-${safeName}`;
   const info = await fsMod.getInfoAsync(localUri);
   if (!info.exists) {
     await fsMod.writeAsStringAsync(localUri, uint8ToBase64(params.bytes), {

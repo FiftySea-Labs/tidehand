@@ -34,6 +34,7 @@ import type {
   MobileProjectSchedulesSummary,
 } from './projectClient';
 import {
+  lookupFencedProjectMediaUri,
   persistFencedProjectMediaBytes,
   type MobileProjectPdfAnnotation,
   type MobileProjectPdfHighlightColor,
@@ -327,8 +328,22 @@ export function MobileProjectStudioViewerStage(props: {
   );
 
   const handleDownloadProjectMedia = useCallback(
-    async (relPath: string, onProgress: (pct: number) => void): Promise<{ localUri: string }> => {
+    async (
+      relPath: string,
+      onProgress: (pct: number) => void,
+      cacheHint?: { sha256?: string; fileName?: string },
+    ): Promise<{ localUri: string }> => {
       if (!projectId) throw new Error('Missing projectId');
+      if (cacheHint?.sha256) {
+        const cachedUri = await lookupFencedProjectMediaUri({
+          hostId: activeHostId,
+          principalId: cacheFence?.principalId,
+          aclVersion: cacheFence?.aclVersion,
+          sha256: cacheHint.sha256,
+          fileName: cacheHint.fileName || relPath.split('/').pop() || 'asset',
+        });
+        if (cachedUri) return { localUri: cachedUri };
+      }
       const downloaded = await downloadProjectFile({ projectId, relPath, onProgress });
       const localUri = await persistFencedProjectMediaBytes({
         hostId: activeHostId,

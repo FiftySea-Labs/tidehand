@@ -25,6 +25,7 @@ import { computeLinuxLanguageEnv, sessionBrowserUserAgent } from './browser/iden
 import { createElectronAppIconController, type DesktopAppIconController } from './desktop/app-icon';
 import { buildDesktopApplicationMenu } from './desktop/app-menu';
 import { ARTIFACT_SCHEME, ARTIFACT_SCHEME_PRIVILEGES, handleArtifactRequest } from './desktop/artifact-sandbox';
+import { syncRemoteArtifactSandboxState } from './desktop/remote-html-sandbox-bridge';
 import { handlePreviewRequest, PREVIEW_SCHEME } from './desktop/preview-protocol';
 import { createDeepLinkDispatcher } from './desktop/deep-link-dispatcher';
 import {
@@ -949,7 +950,10 @@ async function startDesktopApp() {
     appVersion,
     getProxyMode: () => host?.getRelayProxyMode() ?? 'auto',
     resolveSystemProxy: resolveElectronSystemProxy,
-    onChange: () => notifyRenderer({ scopes: ['remote_clients'] }),
+    onChange: () => {
+      syncRemoteArtifactSandboxState(remoteClients);
+      notifyRenderer({ scopes: ['remote_clients'] });
+    },
     onActiveHostOnline: () => notifyRenderer({ hostContextChanged: true }),
     onRemoteTopicEvent: (hostId, event) => {
       if (remoteClients?.activeHostId !== hostId) return;

@@ -114,6 +114,8 @@ test('buildSandboxedArtifactHtml enables blob: and hydration bridge only when re
     includeDeferredHydrationBridge: true,
   });
   assert.ok(hydrated.includes('__thHydrateChunk'));
+  assert.ok(hydrated.includes('data-th-deferred-poster'));
+  assert.ok(hydrated.includes('parentElement.load'));
   assert.ok(hydrated.includes('img-src data: blob:'));
   assert.ok(hydrated.includes("connect-src 'none'"));
   assert.ok(hydrated.includes("webrtc 'block'"));

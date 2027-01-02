@@ -52,6 +52,7 @@ export function ProjectHtmlStageView(props: {
   html: string;
   sandboxUrl?: string;
   registerError?: string;
+  preRegisteredManaged?: boolean;
   skippedAssets?: readonly SkippedHtmlAssetInfo[];
   oversized?: boolean;
   allowExternalAssets?: boolean;
@@ -95,6 +96,7 @@ export function ProjectHtmlStageView(props: {
           html={props.html}
           preRegisteredUrl={props.sandboxUrl}
           preRegisteredError={props.registerError}
+          preRegisteredManaged={props.preRegisteredManaged}
           skippedAssets={props.skippedAssets}
           allowExternalAssets={props.allowExternalAssets}
           blockedExternalCount={props.blockedExternalCount}

@@ -308,5 +308,31 @@ describe('Direct HTML file rendering (Desktop stage & Workspace modal)', () => {
     view = undefined;
     await flushUi(2);
     expect(releasedIds).toContain('owned-99');
+
+    // 4. CR P1-1: preRegisteredManaged suppresses registerView even while preRegisteredUrl is still pending.
+    const managedCalls: unknown[] = [];
+    view = renderWithProviders(
+      () => (
+        <HtmlArtifactFrame
+          variant="stage"
+          title="pending.html"
+          html="<p>raw html</p>"
+          preRegisteredManaged={true}
+          preRegisteredUrl={undefined}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'artifactSandbox.registerView': (p) => {
+            managedCalls.push(p);
+            return { id: 'should-not-run', url: 'tidehand-artifact://sandbox/should-not-run.html' };
+          },
+        },
+      },
+    );
+    await flushUi(4);
+    expect(managedCalls.length).toBe(0);
+    expect(view.container.querySelector('.artifact-iframe-placeholder.is-stage')).not.toBeNull();
   });
 });

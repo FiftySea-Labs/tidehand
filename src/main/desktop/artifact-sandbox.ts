@@ -380,7 +380,7 @@ async function serveLocalFileAsset(
   try {
     fh = await open(asset.realAbsPath, flags);
     const st = await fh.stat();
-    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) {
+    if (!st.isFile() || st.size < 0 || st.size > maxBytes) {
       await fh.close();
       return new Response('Not Found', { status: 404 });
     }
@@ -393,6 +393,16 @@ async function serveLocalFileAsset(
     const total = st.size;
     const method = request.method.toUpperCase();
     const rangeHeader = request.headers.get('range');
+    if (total === 0) {
+      await fh.close();
+      if (rangeHeader) {
+        return new Response('Range Not Satisfiable', {
+          status: 416,
+          headers: buildAssetHeaders('text/plain; charset=utf-8', { 'Content-Range': 'bytes */0' }),
+        });
+      }
+      return new Response(null, { status: 200, headers: buildAssetHeaders(mimeType, { 'Content-Length': '0' }) });
+    }
     let start = 0;
     let end = total - 1;
     let status = 200;

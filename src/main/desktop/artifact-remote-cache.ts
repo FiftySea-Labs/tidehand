@@ -1,6 +1,10 @@
 /**
  * Host/principal/ACL-fenced LRU cache and single-flight deduplicator for Remote Desktop
  * on-demand `tidehand-artifact://` HTML subresource downloads.
+ *
+ * Uses monotonic per-host and global generations so an in-flight download started before
+ * host switch, disconnect, revocation, or `acl.updated` can never resurrect stale entries
+ * back into the cache upon completion.
  */
 
 export const MAX_REMOTE_ARTIFACT_CACHE_BYTES = 64 * 1024 * 1024;
@@ -18,7 +22,18 @@ interface CacheEntry extends CachedRemoteArtifactAsset {
 
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<CachedRemoteArtifactAsset>>();
+const hostGenerations = new Map<string, number>();
+let globalGeneration = 0;
 let totalCachedBytes = 0;
+
+function extractHostId(hostScope: string): string {
+  const idx = hostScope.indexOf(':');
+  return idx === -1 ? hostScope : hostScope.slice(0, idx);
+}
+
+function getHostGeneration(hostId: string): number {
+  return hostGenerations.get(hostId) ?? 0;
+}
 
 function makeKey(hostScope: string, sha256: string): string {
   return `${hostScope}\u0000${sha256.toLowerCase()}`;
@@ -42,7 +57,6 @@ export function getCachedRemoteArtifactAsset(hostScope: string, sha256: string):
   const key = makeKey(hostScope, sha256);
   const hit = cache.get(key);
   if (!hit) return undefined;
-  // Refresh LRU recency.
   cache.delete(key);
   cache.set(key, hit);
   return { bytes: hit.bytes, mimeType: hit.mimeType };
@@ -67,8 +81,12 @@ export async function getOrFetchRemoteArtifactAsset(params: {
   hostScope: string;
   sha256: string;
   mimeType: string;
+  signal?: AbortSignal;
   fetcher: () => Promise<CachedRemoteArtifactAsset>;
 }): Promise<CachedRemoteArtifactAsset> {
+  if (params.signal?.aborted) {
+    throw new Error('RPC_CANCELLED');
+  }
   const cached = getCachedRemoteArtifactAsset(params.hostScope, params.sha256);
   if (cached) return cached;
 
@@ -76,10 +94,21 @@ export async function getOrFetchRemoteArtifactAsset(params: {
   const existing = inflight.get(key);
   if (existing) return existing;
 
+  const hostId = extractHostId(params.hostScope);
+  const startGlobalGen = globalGeneration;
+  const startHostGen = getHostGeneration(hostId);
+
   const promise = params
     .fetcher()
     .then((result) => {
-      setCachedRemoteArtifactAsset(params.hostScope, params.sha256, result.bytes, result.mimeType || params.mimeType);
+      const stillValid =
+        !params.signal?.aborted &&
+        globalGeneration === startGlobalGen &&
+        getHostGeneration(hostId) === startHostGen &&
+        inflight.get(key) === promise;
+      if (stillValid) {
+        setCachedRemoteArtifactAsset(params.hostScope, params.sha256, result.bytes, result.mimeType || params.mimeType);
+      }
       return result;
     })
     .finally(() => {
@@ -93,16 +122,18 @@ export async function getOrFetchRemoteArtifactAsset(params: {
 }
 
 /**
- * Purges all cached remote artifact assets belonging to `hostId` (or all hosts when omitted).
- * Must be invoked on host switch, disconnect, removal, or `acl.updated`.
+ * Purges all cached remote artifact assets belonging to `hostId` (or all hosts when omitted)
+ * and bumps cache generation so any in-flight fetch cannot resurrect purged entries.
  */
 export function clearRemoteArtifactCacheForHost(hostId?: string): void {
   if (!hostId) {
+    globalGeneration += 1;
     cache.clear();
     inflight.clear();
     totalCachedBytes = 0;
     return;
   }
+  hostGenerations.set(hostId, getHostGeneration(hostId) + 1);
   const prefix = `${hostId}:`;
   for (const [key, entry] of cache.entries()) {
     if (entry.hostScope === hostId || entry.hostScope.startsWith(prefix)) {

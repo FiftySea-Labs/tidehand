@@ -32,6 +32,7 @@ import { SelectionActionDock } from '../selection/SelectionActionDock';
 import type { DeferredHtmlAssetDescriptor, SkippedHtmlAssetInfo } from '@tidehand/remote-protocol';
 import { SandboxedWebView, type SandboxedWebViewHandle } from './SandboxedWebView';
 import { useMobileHtmlDeferredAssets } from '../../features/projects/useMobileHtmlDeferredAssets';
+import { useHostSessionStore } from '../../stores/remoteStores';
 import {
   buildMobileArtifactThemeCss,
   buildSandboxedArtifactHtml,
@@ -68,10 +69,15 @@ export interface MobileArtifactPreviewPayload {
   lineEnd?: number;
   text?: string;
   localUri?: string;
+  scopeKey?: string;
   deferredAssets?: DeferredHtmlAssetDescriptor[];
   skippedAssets?: SkippedHtmlAssetInfo[];
   optimizedAssetCount?: number;
-  onDownloadDeferredAsset?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
+  onDownloadDeferredAsset?: (
+    relPath: string,
+    onProgress: (percent: number) => void,
+    cacheHint?: { sha256?: string; fileName?: string },
+  ) => Promise<{ localUri: string }>;
   caption?: string;
   width?: number;
   height?: number;
@@ -200,13 +206,22 @@ export function SimpleMediaPreviewModal(props: {
     setHtmlReadyTick(0);
   }, [props.payload?.localUri, props.payload?.name, props.payload?.kind]);
 
+  const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId ?? 'default');
+  const aclPrincipal = useHostSessionStore((s) => s.effectiveAcl?.principalId ?? 'owner');
+  const aclVersion = useHostSessionStore((s) => s.effectiveAcl?.aclVersion ?? 0);
   const activeHtmlDeferred = useMemo(
     () => (payload?.kind === 'html' ? (payload.deferredAssets ?? []) : []),
     [payload?.deferredAssets, payload?.kind],
   );
   const hasHtmlDeferred = activeHtmlDeferred.length > 0;
+  const htmlWebViewKey = `${activeHostId}:${aclPrincipal}:v${aclVersion}:${payload?.scopeKey ?? ''}:${payload?.displayPath ?? payload?.name ?? ''}:${hasHtmlDeferred ? 'def' : 'in'}`;
+
+  useEffect(() => {
+    setHtmlReadyTick(0);
+  }, [htmlWebViewKey, viewMode]);
+
   const htmlHydration = useMobileHtmlDeferredAssets({
-    scopeKey: `${payload?.displayPath ?? payload?.name ?? ''}:${payload?.kind ?? ''}`,
+    scopeKey: htmlWebViewKey,
     deferredAssets: props.payload && viewMode === 'preview' ? activeHtmlDeferred : [],
     isOnline: true,
     readyTick: props.payload && viewMode === 'preview' ? htmlReadyTick : 0,
@@ -824,6 +839,7 @@ export function SimpleMediaPreviewModal(props: {
             ) : null}
             <SandboxedWebView
               ref={htmlWebViewRef}
+              key={htmlWebViewKey}
               slotPriority="modal"
               language={props.language}
               originWhitelist={['about:blank', 'data:*']}

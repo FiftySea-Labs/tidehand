@@ -173,6 +173,11 @@ export const ARTIFACT_DEFERRED_HYDRATION_SCRIPT = `(function(){
     var blob = new Blob([bytes], { type: mime || 'application/octet-stream' });
     var url = URL.createObjectURL(blob);
     blobUrls.push(url);
+    var posterEls = document.querySelectorAll('[data-th-deferred-poster="' + id + '"]');
+    for (var p = 0; p < posterEls.length; p += 1) {
+      posterEls[p].setAttribute('poster', url);
+      posterEls[p].removeAttribute('data-th-deferred-poster');
+    }
     var els = document.querySelectorAll('[data-th-deferred="' + id + '"]');
     for (var i = 0; i < els.length; i += 1) {
       var el = els[i];
@@ -183,6 +188,11 @@ export const ARTIFACT_DEFERRED_HYDRATION_SCRIPT = `(function(){
         el.setAttribute('src', url);
         if (tag === 'IMG') {
           el.addEventListener('load', notifyResize, { once: true });
+        } else if (tag === 'SOURCE' && el.parentElement) {
+          var pTag = el.parentElement.tagName ? el.parentElement.tagName.toUpperCase() : '';
+          if ((pTag === 'VIDEO' || pTag === 'AUDIO') && typeof el.parentElement.load === 'function') {
+            try { el.parentElement.load(); } catch (_) {}
+          }
         }
       }
       el.removeAttribute('data-th-deferred');

@@ -452,7 +452,11 @@ export function WorkspaceFilePreviewModal(props: {
       })
         .then((res) => {
           if (cancelled) {
-            void invoke('artifactSandbox.releaseView', { id: res.id }).catch(() => {});
+            if (res?.id) void invoke('artifactSandbox.releaseView', { id: res.id }).catch(() => {});
+            return;
+          }
+          if (!res || typeof res.url !== 'string' || !res.url) {
+            setHtmlDirectUnsupported(true);
             return;
           }
           const prevId = ownedHtmlViewId;
@@ -476,7 +480,7 @@ export function WorkspaceFilePreviewModal(props: {
               : err instanceof Error && err.message
                 ? err.message
                 : 'ARTIFACT_UNAVAILABLE';
-          if (code === 'ACTION_UNAVAILABLE' || code === 'ACTION_UNSUPPORTED') {
+          if (code === 'ACTION_UNAVAILABLE' || code === 'ACTION_UNSUPPORTED' || code === 'REMOTE_ACTION_NOT_ALLOWED') {
             setHtmlDirectUnsupported(true);
             return;
           }
@@ -873,6 +877,7 @@ export function WorkspaceFilePreviewModal(props: {
                         title={file().name}
                         preRegisteredUrl={htmlSandboxUrl()}
                         preRegisteredError={htmlSandboxError()}
+                        preRegisteredManaged={!htmlDirectUnsupported()}
                         skippedAssets={effectiveHtmlSkippedAssets()}
                         allowExternalAssets={allowExternalAssets()}
                         blockedExternalCount={htmlExternalInfo().count}

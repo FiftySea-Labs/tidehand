@@ -16,7 +16,6 @@ import {
 } from '../../policy/sensitive-paths';
 import { resolveSafeProjectPath } from './files';
 import {
-  bundleRemoteHybridHtmlAssets,
   cleanRelativeHrefPath,
   escapeInlineScriptBody,
   escapeInlineStyleBody,
@@ -33,6 +32,7 @@ import {
   type ProtocolHtmlViewPrepared,
   type ResolvedLocalHtmlAsset,
 } from './html-asset-rewriter';
+import { bundleRemoteHybridHtmlAssets } from './html-remote-hybrid';
 
 export type { ProtocolHtmlViewPrepared, ResolvedLocalHtmlAsset };
 
@@ -43,7 +43,6 @@ export const MAX_LOCAL_HTML_BUNDLE_BYTES = 4 * 1024 * 1024; // 4 MiB
 /** Kept safely below gateway.ts 700 KiB plaintext frame ceiling after JSON escaping & metadata overhead. */
 export const MAX_REMOTE_HTML_BUNDLE_BYTES = 560 * 1024; // 560 KiB
 export const MAX_HTML_DRAFT_INPUT_BYTES = 2 * 1024 * 1024; // 2 MiB
-export const MAX_REMOTE_HTML_RAW_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB raw HTML cap for remote hybrid mode
 
 export interface BundleHtmlPreviewResult {
   relPath: string;
@@ -583,7 +582,7 @@ export async function bundleProjectHtmlPreviewAsync(
   }
   const { realRoot, relPath, name, rawHtml } = loadProjectHtmlSource(project, rawRelPath, {
     draftHtml: options.draftHtml,
-    maxRawBytes: MAX_REMOTE_HTML_RAW_FILE_BYTES,
+    maxRawBytes: MAX_REMOTE_HTML_BUNDLE_BYTES,
     maxDraftBytes: MAX_REMOTE_HTML_BUNDLE_BYTES,
     excludedSubdirs: options.excludedSubdirs,
   });
@@ -642,6 +641,7 @@ export async function bundleWorkspaceHtmlPreviewAsync(params: {
   rawHtml: string;
   isRemote?: boolean;
   preferDeferredAssets?: boolean;
+  maxTotalBytes?: number;
   dataRoot?: string;
   scopeId?: string;
   encoder?: ImageEncoderAdapter;
@@ -651,16 +651,24 @@ export async function bundleWorkspaceHtmlPreviewAsync(params: {
     return bundleWorkspaceHtmlPreview(params);
   }
   const realRoot = realpathSync(params.rootPath);
+  const effectiveMaxTotal = Math.min(
+    MAX_REMOTE_HTML_BUNDLE_BYTES,
+    params.maxTotalBytes ?? MAX_REMOTE_HTML_BUNDLE_BYTES,
+  );
   return bundleRemoteHybridHtmlAssets({
     relPath: params.relPath.replace(/\\/g, '/'),
     name: params.name,
     rawHtml: params.rawHtml,
-    maxTotalBytes: MAX_REMOTE_HTML_BUNDLE_BYTES,
+    maxTotalBytes: effectiveMaxTotal,
     maxSingleAssetBytes: MAX_REMOTE_HTML_SINGLE_ASSET_BYTES,
     preferDeferredAssets: params.preferDeferredAssets === true,
-    dataRoot: params.dataRoot,
+    dataRoot: optionsScope(params.dataRoot),
     scopeId: params.scopeId ?? 'workspace',
     encoder: params.encoder,
     resolveAssetDetailed: createWorkspaceAssetResolver({ realRoot, isExcluded: params.isExcluded }),
   });
+}
+
+function optionsScope(dataRoot?: string): string | undefined {
+  return dataRoot;
 }

@@ -124,7 +124,11 @@ export function useProjectHtmlPreview(params: {
       })
         .then((res) => {
           if (cancelled) {
-            void invoke('artifactSandbox.releaseView', { id: res.id }).catch(() => {});
+            if (res?.id) void invoke('artifactSandbox.releaseView', { id: res.id }).catch(() => {});
+            return;
+          }
+          if (!res || typeof res.url !== 'string' || !res.url) {
+            setUseLegacyFallback(true);
             return;
           }
           const prevId = ownedViewId;
@@ -138,7 +142,7 @@ export function useProjectHtmlPreview(params: {
         .catch((err) => {
           if (cancelled) return;
           const code = extractFailureCode(err);
-          if (code === 'ACTION_UNAVAILABLE' || code === 'ACTION_UNSUPPORTED') {
+          if (code === 'ACTION_UNAVAILABLE' || code === 'ACTION_UNSUPPORTED' || code === 'REMOTE_ACTION_NOT_ALLOWED') {
             setUseLegacyFallback(true);
             return;
           }
@@ -313,6 +317,7 @@ export function useProjectHtmlPreview(params: {
       oversized: isOversizedError(),
       sandboxUrl: sandboxUrl(),
       registerError: registerError(),
+      preRegisteredManaged: !useLegacyFallback(),
       skippedAssets: skippedAssets(),
       renderedHtml: renderedHtml(),
       blockedExternalCount: externalInfo().count,

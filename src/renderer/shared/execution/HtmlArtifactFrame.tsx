@@ -75,6 +75,8 @@ export function HtmlArtifactFrame(props: {
   preRegisteredUrl?: string;
   /** Optional error code surfaced by a direct Project/Workspace pre-registration attempt. */
   preRegisteredError?: string;
+  /** When true, parent manages sandbox registration lifecycle; never fall back to `artifactSandbox.registerView` while pending. */
+  preRegisteredManaged?: boolean;
   /** Local relative assets skipped/missing/blocked during rewriting. */
   skippedAssets?: readonly SkippedHtmlAssetInfo[];
   allowExternalAssets?: boolean;
@@ -200,6 +202,7 @@ export function HtmlArtifactFrame(props: {
       html: props.html,
       preRegisteredUrl: props.preRegisteredUrl,
       preRegisteredError: props.preRegisteredError,
+      preRegisteredManaged: props.preRegisteredManaged === true,
       allowExternalAssets: props.allowExternalAssets === true,
       reloadSeq: (props.reloadSeq ?? 0) + retrySeq(),
       active:
@@ -208,8 +211,8 @@ export function HtmlArtifactFrame(props: {
         !useStaticSvgImg() &&
         (isStage() || nearViewport() || expanded()),
     }),
-    ({ html, preRegisteredUrl, preRegisteredError, allowExternalAssets, reloadSeq, active }) => {
-      if (preRegisteredUrl || preRegisteredError) {
+    ({ html, preRegisteredUrl, preRegisteredError, preRegisteredManaged, allowExternalAssets, reloadSeq, active }) => {
+      if (preRegisteredManaged || preRegisteredUrl || preRegisteredError) {
         registeredKey = undefined;
         releaseOwnedView();
         setLocalSandboxUrl(undefined);

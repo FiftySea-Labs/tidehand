@@ -40,6 +40,7 @@ export function ProjectEditableDocView(props: {
     oversized: boolean;
     sandboxUrl?: string;
     registerError?: string;
+    preRegisteredManaged?: boolean;
     skippedAssets: readonly SkippedHtmlAssetInfo[];
     renderedHtml?: string;
     blockedExternalCount: number;
@@ -238,6 +239,7 @@ export function ProjectEditableDocView(props: {
             html={props.htmlState?.renderedHtml ?? props.file.content ?? ''}
             sandboxUrl={props.htmlState?.sandboxUrl}
             registerError={props.htmlState?.registerError}
+            preRegisteredManaged={props.htmlState?.preRegisteredManaged}
             skippedAssets={props.htmlState?.skippedAssets}
             oversized={props.htmlState?.oversized}
             allowExternalAssets={props.htmlState?.allowExternalAssets}
@@ -285,6 +287,7 @@ export function ProjectEditableDocView(props: {
                 html={props.htmlState?.renderedHtml ?? props.editDraft}
                 preRegisteredUrl={props.htmlState?.sandboxUrl}
                 preRegisteredError={props.htmlState?.registerError}
+                preRegisteredManaged={props.htmlState?.preRegisteredManaged}
                 skippedAssets={props.htmlState?.skippedAssets}
                 allowExternalAssets={props.htmlState?.allowExternalAssets}
                 blockedExternalCount={props.htmlState?.blockedExternalCount}

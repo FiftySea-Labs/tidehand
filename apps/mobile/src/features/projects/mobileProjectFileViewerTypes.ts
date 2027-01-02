@@ -14,6 +14,7 @@ import type {
 import type { ProjectCacheSecurityFence } from './projectOfflineCache';
 import type {
   MobileProjectHtmlRenderResult,
+  MobileProjectMediaDownloader,
   MobileProjectOcrPdfPagesResult,
   MobileProjectPdfAnnotation,
   MobileProjectPdfHighlightColor,
@@ -125,7 +126,7 @@ export interface MobileProjectFileViewerProps {
   onToggleTaskCheckbox?: (taskIndex: number) => void;
   onOpenCompanionNotes?: (relPath: string, exists: boolean) => void;
   onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
-  onDownloadProjectMedia?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
+  onDownloadProjectMedia?: MobileProjectMediaDownloader;
   onLoadPdfInfo?: (relPath: string) => Promise<MobileProjectPdfInfoResult>;
   pdfAnnotations?: readonly MobileProjectPdfAnnotation[];
   onCreatePdfHighlight?: (params: {

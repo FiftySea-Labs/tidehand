@@ -356,17 +356,23 @@ export function createWorkspaceFileOpsHandlers(deps: WorkspaceFileOpsDeps): Hand
         }
         if (body.previewKind === 'html' && typeof body.text === 'string' && !body.truncated && matchedRoot) {
           if (isRemote) {
-            pendingRemoteHtmlBundle = bundleWorkspaceHtmlPreviewAsync({
-              rootPath: matchedRoot.root,
-              relPath,
-              name,
-              rawHtml: body.text,
-              isRemote: true,
-              preferDeferredAssets: input.preferDeferredAssets === true,
-              dataRoot,
-              scopeId: botId,
-              isExcluded: isExcludedForInput ? (abs) => Boolean(isExcludedForInput(botId, abs, input)) : undefined,
-            });
+            const rawTextBytes = Buffer.byteLength(body.text, 'utf8');
+            // Reserve space so `text + renderedHtml` combined strictly stays below the 700 KiB gateway ceiling.
+            const remainingBudgetForRendered = MAX_REMOTE_HTML_PREVIEW_BYTES - rawTextBytes;
+            if (remainingBudgetForRendered >= rawTextBytes) {
+              pendingRemoteHtmlBundle = bundleWorkspaceHtmlPreviewAsync({
+                rootPath: matchedRoot.root,
+                relPath,
+                name,
+                rawHtml: body.text,
+                isRemote: true,
+                preferDeferredAssets: input.preferDeferredAssets === true,
+                maxTotalBytes: remainingBudgetForRendered,
+                dataRoot,
+                scopeId: botId,
+                isExcluded: isExcludedForInput ? (abs) => Boolean(isExcludedForInput(botId, abs, input)) : undefined,
+              });
+            }
           } else {
             const bundled = bundleWorkspaceHtmlPreview({
               rootPath: matchedRoot.root,

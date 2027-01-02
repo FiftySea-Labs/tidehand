@@ -6,6 +6,7 @@ import {
   type SkippedHtmlAssetInfo,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse } from '../../shared/host';
+import { replaceOutsideBlocks } from '../domains/projects/html-asset-rewriter';
 import type { DesktopRemoteClientPool } from '../remote-client/pool';
 import { downloadProjectFileFromRemoteHost, downloadWorkspaceFileFromRemoteHost } from '../remote-client/transfers';
 import { getOrFetchRemoteArtifactAsset } from './artifact-remote-cache';
@@ -19,11 +20,12 @@ import {
 } from './artifact-sandbox';
 
 const lastObservedRemoteHostScopes = new Map<string, string>();
+const lastObservedRemoteHostConnected = new Map<string, boolean>();
 
 /**
  * Reconciles active Desktop remote host states and immediately purges cached sandbox views
- * and remote E2EE asset buffers whenever a host's principal, `aclVersion`, revocation status,
- * or pairing membership changes.
+ * and remote E2EE asset buffers whenever a host disconnects, changes principal/`aclVersion`,
+ * is revoked, or is removed.
  */
 export function syncRemoteArtifactSandboxState(remoteClients?: DesktopRemoteClientPool): void {
   if (!remoteClients) return;
@@ -32,15 +34,19 @@ export function syncRemoteArtifactSandboxState(remoteClients?: DesktopRemoteClie
   for (const host of pub.hosts) {
     seen.add(host.hostId);
     const sig = `${host.effectiveAcl?.principalId ?? 'owner'}:v${host.effectiveAcl?.aclVersion ?? 0}`;
-    const prev = lastObservedRemoteHostScopes.get(host.hostId);
-    if (prev !== undefined && prev !== sig) {
+    const prevSig = lastObservedRemoteHostScopes.get(host.hostId);
+    const isConnected = host.connectionState.kind === 'online';
+    const prevConnected = lastObservedRemoteHostConnected.get(host.hostId);
+    if ((prevSig !== undefined && prevSig !== sig) || (prevConnected === true && !isConnected)) {
       clearArtifactViewsByHost(host.hostId);
     }
     lastObservedRemoteHostScopes.set(host.hostId, sig);
+    lastObservedRemoteHostConnected.set(host.hostId, isConnected);
   }
   for (const hostId of [...lastObservedRemoteHostScopes.keys()]) {
     if (!seen.has(hostId)) {
       lastObservedRemoteHostScopes.delete(hostId);
+      lastObservedRemoteHostConnected.delete(hostId);
       clearArtifactViewsByHost(hostId);
     }
   }
@@ -82,9 +88,14 @@ function buildRemoteHostScope(remoteClients: DesktopRemoteClientPool, activeHost
 }
 
 /**
- * Rewrites `data-th-deferred` / `var(--th-asset-*)` placeholders emitted by a remote host
- * under `html-preview-v2` into Desktop `tidehand-artifact://sandbox/a/<viewId>/<id><ext>`
- * URLs served lazily over E2EE chunked transfers.
+ * Rewrites `data-th-deferred`, `data-th-deferred-poster`, and `var(--th-asset-*)`
+ * placeholders emitted by a remote host under `html-preview-v2` into Desktop
+ * `tidehand-artifact://sandbox/a/<viewId>/<id><ext>` URLs served lazily over E2EE chunks.
+ *
+ * Security & HTML hygiene:
+ * - Masks HTML comments and `<script>` blocks before rewriting CSS `var(--th-asset-*)`.
+ * - Uses unquoted `url(tidehand-artifact://...)` so inline `style="..."` quotes are never broken.
+ * - Handles `data-th-deferred-poster` independently from `data-th-deferred` (`src`) on `<video>`.
  */
 export function rewriteDeferredHtmlToProtocolUrls(
   rawHtml: string,
@@ -94,58 +105,91 @@ export function rewriteDeferredHtmlToProtocolUrls(
   if (deferredAssets.length === 0) return rawHtml;
   const urlById = new Map<string, string>();
   for (const asset of deferredAssets) {
-    urlById.set(asset.id, artifactAssetUrl(viewId, asset.id, extname(asset.relPath)));
+    urlById.set(asset.id.toLowerCase(), artifactAssetUrl(viewId, asset.id.toLowerCase(), extname(asset.relPath)));
   }
 
-  let html = rawHtml;
-
-  // 1. <link rel="stylesheet" data-th-deferred="a0">
-  html = html.replace(
-    /<link\b([^<>]*)\bdata-th-deferred="(a[0-9]{1,3})"([^<>]*)\/?>/gi,
-    (full, pre: string, id: string, post: string) => {
-      const url = urlById.get(id.toLowerCase());
-      if (!url) return full;
-      return `<link${pre}href="${url}"${post}>`;
-    },
+  // Pass 1: Rewrite <link rel="stylesheet" data-th-deferred="a0"> outside comments/<script>/<style>.
+  let html = replaceOutsideBlocks(
+    rawHtml,
+    /<!--[\s\S]*?-->|<script\b[^<>]*>[\s\S]*?<\/script>|<style\b[^<>]*>[\s\S]*?<\/style>/gi,
+    (chunk) =>
+      chunk.replace(
+        /<link\b([^<>]*)\bdata-th-deferred="(a[0-9]{1,3})"([^<>]*)\/?>/gi,
+        (full, pre: string, id: string, post: string) => {
+          const url = urlById.get(id.toLowerCase());
+          if (!url) return full;
+          return `<link${pre}href="${url}"${post}>`;
+        },
+      ),
   );
 
-  // 2. <script data-th-deferred="a1" (data-th-deferred-type="module")></script>
-  html = html.replace(
-    /<script\b([^<>]*)\bdata-th-deferred="(a[0-9]{1,3})"([^<>]*)><\/script>/gi,
-    (full, pre: string, id: string, post: string) => {
-      const url = urlById.get(id.toLowerCase());
-      if (!url) return full;
-      const isModule = /\bdata-th-deferred-type="module"/i.test(`${pre}${post}`);
-      const cleanPre = pre.replace(/\s*data-th-deferred-type="[^"]*"/gi, '');
-      const cleanPost = post.replace(/\s*data-th-deferred-type="[^"]*"/gi, '');
-      return `<script${cleanPre}src="${url}"${isModule ? ' type="module"' : ''}${cleanPost}></script>`;
-    },
+  // Pass 2: Rewrite <script data-th-deferred="a1"> outside comments/<style>.
+  html = replaceOutsideBlocks(html, /<!--[\s\S]*?-->|<style\b[^<>]*>[\s\S]*?<\/style>/gi, (chunk) =>
+    chunk.replace(
+      /<script\b([^<>]*)\bdata-th-deferred="(a[0-9]{1,3})"([^<>]*)><\/script>/gi,
+      (full, pre: string, id: string, post: string) => {
+        const url = urlById.get(id.toLowerCase());
+        if (!url) return full;
+        const isModule = /\bdata-th-deferred-type="module"/i.test(`${pre}${post}`);
+        const cleanPre = pre.replace(/\s*data-th-deferred-type="[^"]*"/gi, '');
+        const cleanPost = post.replace(/\s*data-th-deferred-type="[^"]*"/gi, '');
+        return `<script${cleanPre}src="${url}"${isModule ? ' type="module"' : ''}${cleanPost}></script>`;
+      },
+    ),
   );
 
-  // 3. <img|source|video|audio ... src="..." data-th-deferred="a2" (data-th-deferred-attr="poster")>
-  html = html.replace(
-    /<(img|source|video|audio)\b([^<>]*\bdata-th-deferred="(a[0-9]{1,3})"[^<>]*)>/gi,
-    (full, tag: string, attrs: string, id: string) => {
-      const url = urlById.get(id.toLowerCase());
-      if (!url) return full;
-      const isPoster = /\bdata-th-deferred-attr="poster"/i.test(attrs);
-      const attrName = isPoster ? 'poster' : 'src';
-      const attrRe = new RegExp(`((?:^|[\\s/])${attrName}\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^\\s"'=<>\\x60]+)`, 'i');
-      const cleaned = attrs
-        .replace(/\s*data-th-deferred="[^"]*"/gi, '')
-        .replace(/\s*data-th-deferred-attr="[^"]*"/gi, '');
-      const nextAttrs = attrRe.test(cleaned)
-        ? cleaned.replace(attrRe, `$1"${url}"`)
-        : `${cleaned} ${attrName}="${url}"`;
-      return `<${tag}${nextAttrs}>`;
-    },
+  // Pass 3: Rewrite <img|source|video|audio> handling poster & src independently outside comments/<script>/<style>.
+  html = replaceOutsideBlocks(
+    html,
+    /<!--[\s\S]*?-->|<script\b[^<>]*>[\s\S]*?<\/script>|<style\b[^<>]*>[\s\S]*?<\/style>/gi,
+    (chunk) =>
+      chunk.replace(
+        /<(img|source|video|audio)\b([^<>]*\bdata-th-deferred(?:-poster)?="a[0-9]{1,3}"[^<>]*)>/gi,
+        (_full, tag: string, attrs: string) => {
+          let nextAttrs = attrs;
+
+          // 3a. Independent poster placeholder (`data-th-deferred-poster="aN"`).
+          const posterIdMatch = /\bdata-th-deferred-poster="(a[0-9]{1,3})"/i.exec(nextAttrs);
+          if (posterIdMatch?.[1]) {
+            const posterUrl = urlById.get(posterIdMatch[1].toLowerCase());
+            if (posterUrl) {
+              nextAttrs = nextAttrs.replace(/\s*data-th-deferred-poster="a[0-9]{1,3}"/gi, '');
+              const posterRe = /((?:^|[\s/])poster\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/i;
+              nextAttrs = posterRe.test(nextAttrs)
+                ? nextAttrs.replace(posterRe, `$1"${posterUrl}"`)
+                : `${nextAttrs} poster="${posterUrl}"`;
+            }
+          }
+
+          // 3b. Standard `data-th-deferred="aN"` (`src`, or legacy `data-th-deferred-attr="poster"`).
+          const srcIdMatch = /\bdata-th-deferred="(a[0-9]{1,3})"/i.exec(nextAttrs);
+          if (srcIdMatch?.[1]) {
+            const srcUrl = urlById.get(srcIdMatch[1].toLowerCase());
+            if (srcUrl) {
+              const legacyPoster = /\bdata-th-deferred-attr="poster"/i.test(nextAttrs);
+              const attrName = legacyPoster ? 'poster' : 'src';
+              nextAttrs = nextAttrs
+                .replace(/\s*data-th-deferred="a[0-9]{1,3}"/gi, '')
+                .replace(/\s*data-th-deferred-attr="[^"]*"/gi, '');
+              const attrRe = new RegExp(`((?:^|[\\s/])${attrName}\\s*=\\s*)(?:"[^"]*"|'[^']*'|[^\\s"'=<>\\x60]+)`, 'i');
+              nextAttrs = attrRe.test(nextAttrs)
+                ? nextAttrs.replace(attrRe, `$1"${srcUrl}"`)
+                : `${nextAttrs} ${attrName}="${srcUrl}"`;
+            }
+          }
+
+          return `<${tag}${nextAttrs}>`;
+        },
+      ),
   );
 
-  // 4. CSS var(--th-asset-a3) -> url("tidehand-artifact://sandbox/a/<viewId>/a3.ext")
-  html = html.replace(/var\(--th-asset-(a[0-9]{1,3})\)/gi, (full, id: string) => {
-    const url = urlById.get(id.toLowerCase());
-    return url ? `url("${url}")` : full;
-  });
+  // Pass 4: CSS var(--th-asset-aN) -> unquoted url(tidehand-artifact://...) outside comments & <script>.
+  html = replaceOutsideBlocks(html, /<!--[\s\S]*?-->|<script\b[^<>]*>[\s\S]*?<\/script>/gi, (chunk) =>
+    chunk.replace(/var\(--th-asset-(a[0-9]{1,3})\)/gi, (full, id: string) => {
+      const url = urlById.get(id.toLowerCase());
+      return url ? `url(${url})` : full;
+    }),
+  );
 
   return html;
 }
@@ -194,20 +238,24 @@ export async function handleRemoteArtifactSandboxRegisterProjectFile(
           if (signal.aborted) throw new HostError('RPC_CANCELLED');
           const liveSession = remoteClients.getSession(activeHostId);
           if (!liveSession) throw new HostError('HOST_OFFLINE');
-          const res = await getOrFetchRemoteArtifactAsset({
+          return getOrFetchRemoteArtifactAsset({
             hostScope,
             sha256: item.sha256,
             mimeType: item.mimeType,
+            signal,
             fetcher: async () => {
               const dl = await downloadProjectFileFromRemoteHost(liveSession.rpc, {
                 projectId,
                 relPath: item.relPath,
                 transport: liveSession.route,
+                signal,
               });
+              if (item.sha256 && dl.sha256.toLowerCase() !== item.sha256.toLowerCase()) {
+                throw new HostError('CHECKSUM_MISMATCH', { relPath: item.relPath });
+              }
               return { bytes: dl.bytes, mimeType: dl.mimeType || item.mimeType };
             },
           });
-          return res;
         },
       });
     }
@@ -307,13 +355,18 @@ export async function handleRemoteArtifactSandboxRegisterWorkspaceFile(
             hostScope,
             sha256: item.sha256,
             mimeType: item.mimeType,
+            signal,
             fetcher: async () => {
               const dl = await downloadWorkspaceFileFromRemoteHost(liveSession.rpc, {
                 botId,
                 relativePath: item.relPath,
                 ...(sessionId ? { sessionId } : {}),
                 transport: liveSession.route,
+                signal,
               });
+              if (item.sha256 && dl.sha256.toLowerCase() !== item.sha256.toLowerCase()) {
+                throw new HostError('CHECKSUM_MISMATCH', { relPath: item.relPath });
+              }
               return { bytes: dl.bytes, mimeType: dl.mimeType || item.mimeType };
             },
           });

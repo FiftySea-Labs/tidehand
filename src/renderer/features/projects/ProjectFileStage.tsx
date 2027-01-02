@@ -1071,6 +1071,7 @@ export function ProjectFileStage(props: ProjectFileStageProps) {
                             html={htmlPreview.renderedHtml() ?? f().content ?? ''}
                             sandboxUrl={htmlPreview.sandboxUrl()}
                             registerError={htmlPreview.registerError()}
+                            preRegisteredManaged={htmlPreview.stageState(f().relPath, () => {}).preRegisteredManaged}
                             skippedAssets={htmlPreview.skippedAssets()}
                             oversized={htmlPreview.isOversizedError()}
                             allowExternalAssets={htmlPreview.allowExternalAssets()}

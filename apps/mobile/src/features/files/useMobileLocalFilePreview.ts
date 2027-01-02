@@ -384,6 +384,7 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
             sourceTag,
             text: res.renderedHtml ?? res.text ?? '',
             truncated: res.truncated,
+            scopeKey: `${opts.targetBotId}:${sessionId ?? ''}`,
             deferredAssets: deferred.length > 0 ? deferred : undefined,
             skippedAssets: res.skippedAssets && res.skippedAssets.length > 0 ? res.skippedAssets : undefined,
             optimizedAssetCount: res.optimizedAssetCount,

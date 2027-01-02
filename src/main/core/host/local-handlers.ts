@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, relative, resolve } from 'node:path';
 import { classifyLocalImageHref, isDangerousExecutableFileName } from '@tidehand/composer-kit';
+import { detectExternalHtmlResources } from '@tidehand/remote-protocol';
 import { MAX_ATTACHMENT_BYTES } from '../../../shared/attachments';
 import { findAppCatalogEntry } from '../../../shared/app-catalog';
 import { HostError, type Data, type Handlers, type ObjectRef, type Runs, type Store } from '../../../shared/host';
@@ -271,11 +272,41 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       }
       const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
       const allowExternalAssets = input.allowExternalAssets === true;
+
+      // External fileToken targets outside approved workspaces must NEVER mount sibling directory assets.
+      if (resolved.isExternal) {
+        const registered = registerArtifactView(rawHtml, themeCss, {
+          allowExternalAssets,
+          hostScope: 'local',
+        });
+        const external = detectExternalHtmlResources(rawHtml);
+        return {
+          id: registered.id,
+          url: registered.url,
+          relPath: resolved.relPath || fileName,
+          name: fileName,
+          bytes: Buffer.byteLength(rawHtml, 'utf8'),
+          protocolAssetCount: 0,
+          inlinedAssetCount: 0,
+          inlinedRelPaths: [],
+          missingLocalAssets: [],
+          skippedAssets: [],
+          blockedExternalCount: external.count,
+          blockedExternalOrigins: external.origins,
+          truncated: false,
+        };
+      }
+
       const prepared = prepareWorkspaceHtmlProtocolView({
         rootPath: resolved.matchedRoot.root,
         relPath: resolved.relPath || fileName,
         name: fileName,
         rawHtml,
+        isExcluded: (abs) =>
+          isHardBlockedPreviewPath(abs, undefined, {
+            dataRoot: root,
+            workspacePath: resolved.matchedRoot.root,
+          }),
       });
       const registered = registerArtifactView(prepared.html, themeCss, {
         allowExternalAssets,
