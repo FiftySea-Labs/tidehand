@@ -204,7 +204,7 @@ object ResumableApkDownloader {
     return null
   }
 
-  fun requestCancel(deletePartial: Boolean, updatesDir: File? = null, version: String? = null, expectedSha256: String? = null) {
+  fun requestCancel(deletePartial: Boolean, updatesDir: File? = null, version: String? = null, expectedSha256: String? = null): CachedApkInspection? {
     cancelDeletePartial.set(deletePartial)
     cancelRequested.set(true)
     workerThreadRef.get()?.interrupt()
@@ -227,7 +227,13 @@ object ResumableApkDownloader {
           }
         }
       }
+      return null
     }
+    val req = lastRequestRef.get()
+    if (!deletePartial && targetDir != null && req != null) {
+      return inspectCachedUpdate(targetDir, req.version, req.expectedSha256, req.expectedSize)
+    }
+    return null
   }
 
   fun downloadOrResume(
@@ -710,6 +716,7 @@ object ResumableApkDownloader {
         totalBytes = finalLen,
       )
     } finally {
+      Thread.interrupted()
       workerThreadRef.set(null)
       activeConnection.set(null)
       activeFlag.set(false)

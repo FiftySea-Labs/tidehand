@@ -117,8 +117,8 @@ class TideHandUpdateDownloadService : Service() {
       }
       ACTION_NOTIFICATION_CANCEL -> {
         desiredForeground.set(false)
-        ResumableApkDownloader.requestCancel(deletePartial = false)
-        ResumableApkDownloader.onNotificationControl?.invoke("cancel", null)
+        val snapshot = ResumableApkDownloader.requestCancel(deletePartial = false)
+        ResumableApkDownloader.onNotificationControl?.invoke("cancel", snapshot)
         teardownForeground()
         return START_NOT_STICKY
       }
