@@ -210,4 +210,188 @@ describe('Direct HTML file rendering (Desktop stage & Workspace modal)', () => {
     expect(modalConfirm).not.toBeNull();
     expect(modalConfirm?.textContent).toContain('https://example.com/docs');
   });
+
+  it('P0/P1: HtmlArtifactFrame surfaces real error codes (never 512 KB), L1 skipped-assets rail, preRegisteredUrl, and releaseView', async () => {
+    const releasedIds: string[] = [];
+    const registerViewCalls: unknown[] = [];
+    const onOpenExternal = vi.fn();
+    const onSwitchToSource = vi.fn();
+
+    // 1. Real ARTIFACT_TOO_LARGE renders structured L2 error card with 4 MiB limit (never 512 KB).
+    view = renderWithProviders(
+      () => (
+        <HtmlArtifactFrame
+          variant="stage"
+          title="huge.html"
+          html="<div>oversized</div>"
+          onOpenExternal={onOpenExternal}
+          onSwitchToSource={onSwitchToSource}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'artifactSandbox.registerView': () => {
+            throw new Error('ARTIFACT_TOO_LARGE');
+          },
+        },
+      },
+    );
+    await flushUi(4);
+
+    const errCard = view.container.querySelector('.artifact-error-card');
+    expect(errCard).not.toBeNull();
+    expect(errCard?.textContent).toContain('4 MiB');
+    expect(errCard?.textContent).not.toContain('512 KB');
+    (view.container.querySelector('.artifact-error-cta') as HTMLButtonElement).click();
+    expect(onOpenExternal).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    // 2. preRegisteredUrl bypasses artifactSandbox.registerView and renders L1 skipped-assets rail with expandable details.
+    view = renderWithProviders(
+      () => (
+        <HtmlArtifactFrame
+          variant="stage"
+          title="guide.html"
+          html="<img src='missing.png'>"
+          preRegisteredUrl="tidehand-artifact://sandbox/direct-view-1.html"
+          skippedAssets={[{ href: './missing.png', reason: 'missing' }]}
+          onOpenExternal={onOpenExternal}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'artifactSandbox.registerView': (p) => {
+            registerViewCalls.push(p);
+            return { id: 'unused', url: 'tidehand-artifact://sandbox/unused.html' };
+          },
+          'artifactSandbox.releaseView': (p) => {
+            releasedIds.push(String((p as { id?: string }).id));
+            return { released: true };
+          },
+        },
+      },
+    );
+    await flushUi(4);
+
+    expect(registerViewCalls.length).toBe(0);
+    const iframe = view.container.querySelector('iframe.artifact-iframe.is-stage') as HTMLIFrameElement | null;
+    expect(iframe?.getAttribute('src')).toBe('tidehand-artifact://sandbox/direct-view-1.html');
+    const skippedRail = view.container.querySelector('.artifact-local-rail');
+    expect(skippedRail).not.toBeNull();
+    expect(skippedRail?.textContent).toContain('1 local asset(s)');
+
+    // Expanding details reveals the missing href and reason.
+    (skippedRail!.querySelector('.artifact-external-btn') as HTMLButtonElement).click();
+    await flushUi(2);
+    expect(view.container.querySelector('.artifact-local-rail-list')?.textContent).toContain('./missing.png');
+    expect(view.container.querySelector('.artifact-local-rail-list')?.textContent).toContain('File not found');
+    view.unmount();
+
+    // 3. Owned view registered via registerView releases cleanly on unmount.
+    view = renderWithProviders(() => <HtmlArtifactFrame variant="stage" title="owned.html" html="<p>owned</p>" />, {
+      language: 'en',
+      handlers: {
+        'artifactSandbox.registerView': () => ({
+          id: 'owned-99',
+          url: 'tidehand-artifact://sandbox/owned-99.html',
+        }),
+        'artifactSandbox.releaseView': (p) => {
+          releasedIds.push(String((p as { id?: string }).id));
+          return { released: true };
+        },
+      },
+    });
+    await flushUi(4);
+    view.unmount();
+    view = undefined;
+    await flushUi(2);
+    expect(releasedIds).toContain('owned-99');
+
+    // 4. CR P1-1: preRegisteredManaged suppresses registerView even while preRegisteredUrl is still pending.
+    const managedCalls: unknown[] = [];
+    view = renderWithProviders(
+      () => (
+        <HtmlArtifactFrame
+          variant="stage"
+          title="pending.html"
+          html="<p>raw html</p>"
+          preRegisteredManaged={true}
+          preRegisteredUrl={undefined}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'artifactSandbox.registerView': (p) => {
+            managedCalls.push(p);
+            return { id: 'should-not-run', url: 'tidehand-artifact://sandbox/should-not-run.html' };
+          },
+        },
+      },
+    );
+    await flushUi(4);
+    expect(managedCalls.length).toBe(0);
+    expect(view.container.querySelector('.artifact-iframe-placeholder.is-stage')).not.toBeNull();
+  });
+
+  it('WorkspaceFilePreviewModal hides stale workspace.previewFile skippedAssets once registerWorkspaceFile succeeds with zero skips', async () => {
+    const rawHtml = '<img src="./a.png"><img src="./b.png"><img src="./c.png">';
+    view = renderWithProviders(
+      () => (
+        <WorkspaceFilePreviewModal
+          botId="bot-1"
+          entry={{
+            path: '/ws/guide.html',
+            displayPath: 'guide.html',
+            name: 'guide.html',
+            rootLabel: 'ws',
+            size: rawHtml.length,
+            mtimeMs: Date.now(),
+            kind: 'file',
+            writable: true,
+          }}
+          canMention={false}
+          onClose={() => {}}
+        />
+      ),
+      {
+        language: 'en',
+        handlers: {
+          'workspace.previewFile': () => ({
+            path: '/ws/guide.html',
+            displayPath: 'guide.html',
+            name: 'guide.html',
+            mimeType: 'text/html',
+            bytes: rawHtml.length,
+            mtimeMs: Date.now(),
+            writable: true,
+            editable: true,
+            previewKind: 'html',
+            text: rawHtml,
+            renderedHtml: rawHtml,
+            skippedAssets: [
+              { href: './a.png', reason: 'too_large', bytes: 1_500_000 },
+              { href: './b.png', reason: 'budget_exceeded', bytes: 1_800_000 },
+              { href: './c.png', reason: 'budget_exceeded', bytes: 1_200_000 },
+            ],
+          }),
+          'artifactSandbox.registerWorkspaceFile': () => ({
+            id: 'ws-direct-1',
+            url: 'tidehand-artifact://sandbox/ws-direct-1.html',
+            skippedAssets: [],
+            blockedExternalCount: 0,
+            blockedExternalOrigins: [],
+          }),
+          'artifactSandbox.releaseView': () => ({ released: true }),
+        },
+      },
+    );
+
+    await flushUi(6);
+    const iframe = view.container.querySelector('iframe.artifact-iframe.is-stage') as HTMLIFrameElement | null;
+    expect(iframe?.getAttribute('src')).toBe('tidehand-artifact://sandbox/ws-direct-1.html');
+    expect(view.container.querySelector('.artifact-local-rail')).toBeNull();
+  });
 });

@@ -1,6 +1,7 @@
 import { isThemeAwareSvgMarkup } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from 'solid-js';
-import { invoke } from '../../app/host';
+import type { HtmlAssetSkipReason, SkippedHtmlAssetInfo } from '@tidehand/remote-protocol';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
+import { HostFailure, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { useResolvedTheme } from '../../theme/context';
 import { buildHtmlArtifactThemeCss, buildHtmlArtifactThemePayload } from '../../theme/rich-bridge';
@@ -70,6 +71,14 @@ export function HtmlArtifactFrame(props: {
   initialHeight?: number;
   defaultView?: 'preview' | 'code';
   streaming?: boolean;
+  /** Optional pre-registered `tidehand-artifact://` URL from direct Project/Workspace registration (avoids multi-MB IPC round-trip). */
+  preRegisteredUrl?: string;
+  /** Optional error code surfaced by a direct Project/Workspace pre-registration attempt. */
+  preRegisteredError?: string;
+  /** When true, parent manages sandbox registration lifecycle; never fall back to `artifactSandbox.registerView` while pending. */
+  preRegisteredManaged?: boolean;
+  /** Local relative assets skipped/missing/blocked during rewriting. */
+  skippedAssets?: readonly SkippedHtmlAssetInfo[];
   allowExternalAssets?: boolean;
   blockedExternalCount?: number;
   blockedExternalOrigins?: readonly string[];
@@ -77,6 +86,8 @@ export function HtmlArtifactFrame(props: {
   expandSeq?: number;
   onToggleAllowExternalAssets?: (next: boolean) => void;
   onOpenExternal?: () => void;
+  onSwitchToSource?: () => void;
+  onRetry?: () => void;
   onSendMessage?: (text: string) => void;
   onInsertDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
@@ -92,8 +103,10 @@ export function HtmlArtifactFrame(props: {
       : DEFAULT_HEIGHT,
   );
   const [expanded, setExpanded] = createSignal(false);
-  const [sandboxUrl, setSandboxUrl] = createSignal<string>();
-  const [loadError, setLoadError] = createSignal<string>();
+  const [localSandboxUrl, setLocalSandboxUrl] = createSignal<string>();
+  const [localLoadError, setLocalLoadError] = createSignal<string>();
+  const [retrySeq, setRetrySeq] = createSignal(0);
+  const [skippedDetailsOpen, setSkippedDetailsOpen] = createSignal(false);
   const [staticSvgError, setStaticSvgError] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const [pendingLink, setPendingLink] = createSignal<string>();
@@ -104,6 +117,21 @@ export function HtmlArtifactFrame(props: {
   let modalIframeRef: HTMLIFrameElement | undefined;
   let lastMessagePromptAt = 0;
   let lastExpandSeq = untrack(() => props.expandSeq ?? 0);
+  let ownedViewId: string | undefined;
+
+  const sandboxUrl = () => props.preRegisteredUrl ?? localSandboxUrl();
+  const loadError = () => props.preRegisteredError ?? localLoadError();
+
+  function releaseOwnedView() {
+    if (!ownedViewId) return;
+    const idToRelease = ownedViewId;
+    ownedViewId = undefined;
+    void invoke('artifactSandbox.releaseView', { id: idToRelease }).catch(() => {});
+  }
+
+  onCleanup(() => {
+    releaseOwnedView();
+  });
 
   createEffect(
     () => props.expandSeq,
@@ -167,32 +195,45 @@ export function HtmlArtifactFrame(props: {
   // Register a fresh sandbox view whenever preview mode becomes active (near viewport or expanded)
   // or when `props.html`, `props.allowExternalAssets`, or `props.reloadSeq` changes, and drop the
   // cached URL when unmounting off-screen so re-entry never hits a 404 from the main process's FIFO store.
+  // Skips IPC registration when a parent already registered a direct protocol-backed view (`preRegisteredUrl`).
   let registeredKey: string | undefined;
   createEffect(
     () => ({
       html: props.html,
+      preRegisteredUrl: props.preRegisteredUrl,
+      preRegisteredError: props.preRegisteredError,
+      preRegisteredManaged: props.preRegisteredManaged === true,
       allowExternalAssets: props.allowExternalAssets === true,
-      reloadSeq: props.reloadSeq ?? 0,
+      reloadSeq: (props.reloadSeq ?? 0) + retrySeq(),
       active:
         (isStage() || viewMode() === 'preview') &&
         !props.streaming &&
         !useStaticSvgImg() &&
         (isStage() || nearViewport() || expanded()),
     }),
-    ({ html, allowExternalAssets, reloadSeq, active }) => {
+    ({ html, preRegisteredUrl, preRegisteredError, preRegisteredManaged, allowExternalAssets, reloadSeq, active }) => {
+      if (preRegisteredManaged || preRegisteredUrl || preRegisteredError) {
+        registeredKey = undefined;
+        releaseOwnedView();
+        setLocalSandboxUrl(undefined);
+        setLocalLoadError(undefined);
+        return;
+      }
       if (!active || !html.trim()) {
         registeredKey = undefined;
-        setSandboxUrl(undefined);
+        releaseOwnedView();
+        setLocalSandboxUrl(undefined);
         return;
       }
       const nextKey = `${allowExternalAssets ? '1' : '0'}:${reloadSeq}:${html}`;
-      if (registeredKey === nextKey && untrack(sandboxUrl)) {
+      if (registeredKey === nextKey && untrack(localSandboxUrl)) {
         return;
       }
       let cancelled = false;
       registeredKey = undefined;
-      setSandboxUrl(undefined);
-      setLoadError(undefined);
+      releaseOwnedView();
+      setLocalSandboxUrl(undefined);
+      setLocalLoadError(undefined);
       const initialCss = buildHtmlArtifactThemeCss(untrack(appearanceResolved));
       void invoke<{ id: string; url: string }>('artifactSandbox.registerView', {
         html,
@@ -200,16 +241,25 @@ export function HtmlArtifactFrame(props: {
         ...(allowExternalAssets ? { allowExternalAssets: true } : {}),
       })
         .then((res) => {
-          if (!cancelled) {
-            registeredKey = nextKey;
-            setSandboxUrl(res.url);
+          if (cancelled) {
+            void invoke('artifactSandbox.releaseView', { id: res.id }).catch(() => {});
+            return;
           }
+          registeredKey = nextKey;
+          ownedViewId = res.id;
+          setLocalSandboxUrl(res.url);
         })
         .catch((err) => {
           if (!cancelled) {
             registeredKey = undefined;
-            setSandboxUrl(undefined);
-            setLoadError(err instanceof Error ? err.message : 'ARTIFACT_UNAVAILABLE');
+            setLocalSandboxUrl(undefined);
+            const code =
+              err instanceof HostFailure
+                ? err.code
+                : err instanceof Error && err.message
+                  ? err.message
+                  : 'ARTIFACT_UNAVAILABLE';
+            setLocalLoadError(code);
           }
         });
       return () => {
@@ -324,6 +374,54 @@ export function HtmlArtifactFrame(props: {
       props.onInsertDraft(text);
     } else if (props.onSendMessage) {
       props.onSendMessage(text);
+    }
+  }
+
+  const skippedAssets = () => props.skippedAssets ?? [];
+  const showSkippedRail = () => skippedAssets().length > 0;
+
+  function skipReasonLabel(reason: HtmlAssetSkipReason): string {
+    switch (reason) {
+      case 'missing':
+        return t('desktop.projects.htmlLocalAssetReasonMissing');
+      case 'too_large':
+        return t('desktop.projects.htmlLocalAssetReasonTooLarge');
+      case 'budget_exceeded':
+        return t('desktop.projects.htmlLocalAssetReasonBudget');
+      case 'blocked_path':
+        return t('desktop.projects.htmlLocalAssetReasonBlocked');
+      case 'unsupported_type':
+        return t('desktop.projects.htmlLocalAssetReasonUnsupported');
+    }
+  }
+
+  function formatAssetBytes(bytes?: number): string {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+  }
+
+  const isTooLargeError = createMemo(() => {
+    const code = loadError();
+    return Boolean(code && /ARTIFACT_TOO_LARGE|FILE_TOO_LARGE/i.test(code));
+  });
+
+  function handleRetry() {
+    if (props.onRetry) {
+      props.onRetry();
+    } else {
+      setLocalLoadError(undefined);
+      setRetrySeq((n) => n + 1);
+    }
+  }
+
+  function handleSwitchToSource() {
+    if (props.onSwitchToSource) {
+      props.onSwitchToSource();
+    } else {
+      setUserToggledView(true);
+      setViewMode('code');
     }
   }
 
@@ -461,6 +559,49 @@ export function HtmlArtifactFrame(props: {
         </div>
       </Show>
 
+      <Show when={showSkippedRail()}>
+        <div class="artifact-local-rail" role="status">
+          <div class="artifact-local-rail-head">
+            <span class="artifact-external-copy">
+              <Icon name="alertCircle" size="xs" />
+              <span>{t('desktop.projects.htmlLocalAssetsSkipped', { count: skippedAssets().length })}</span>
+            </span>
+            <div class="artifact-external-actions">
+              <button
+                type="button"
+                class="artifact-external-btn"
+                onClick={() => setSkippedDetailsOpen((open) => !open)}
+              >
+                {skippedDetailsOpen()
+                  ? t('desktop.projects.htmlLocalAssetsHideDetails')
+                  : t('desktop.projects.htmlLocalAssetsShowDetails')}
+              </button>
+              <Show when={props.onOpenExternal}>
+                <button type="button" class="artifact-external-btn" onClick={() => props.onOpenExternal?.()}>
+                  <Icon name="arrowUpRight" size="xs" />
+                  <span>{t('desktop.projects.htmlOpenInBrowser')}</span>
+                </button>
+              </Show>
+            </div>
+          </div>
+          <Show when={skippedDetailsOpen()}>
+            <ul class="artifact-local-rail-list">
+              <For each={skippedAssets()}>
+                {(item) => (
+                  <li>
+                    <code>{item.href}</code>
+                    <span class="artifact-local-rail-reason">
+                      {skipReasonLabel(item.reason)}
+                      {item.bytes ? ` · ${formatAssetBytes(item.bytes)}` : ''}
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+        </div>
+      </Show>
+
       <Show when={!expanded()}>{renderConfirmBars()}</Show>
 
       <Show
@@ -475,10 +616,39 @@ export function HtmlArtifactFrame(props: {
           when={!loadError()}
           fallback={
             <div class="artifact-fallback">
-              <p class="muted">{t('desktop.execution.previewUnavailableContentMayExceed')}</p>
-              <pre class="md-code-pre">
-                <code>{props.html.slice(0, 4000)}</code>
-              </pre>
+              <div class="artifact-error-card" role="alert">
+                <Icon name="alertCircle" size="sm" />
+                <div class="artifact-error-copy">
+                  <strong>
+                    {isTooLargeError()
+                      ? t('desktop.execution.previewUnavailableTooLarge', { maxSize: '4 MiB' })
+                      : t('desktop.execution.previewUnavailableWithCode', {
+                          code: loadError() ?? 'ARTIFACT_UNAVAILABLE',
+                        })}
+                  </strong>
+                  <div class="artifact-error-actions">
+                    <Show when={props.onOpenExternal}>
+                      <button type="button" class="artifact-error-cta" onClick={() => props.onOpenExternal?.()}>
+                        <Icon name="arrowUpRight" size="xs" />
+                        <span>{t('desktop.projects.htmlOpenInBrowser')}</span>
+                      </button>
+                    </Show>
+                    <Show when={props.onSwitchToSource || !isStage()}>
+                      <button type="button" class="artifact-external-btn" onClick={handleSwitchToSource}>
+                        {t('desktop.execution.previewViewSource')}
+                      </button>
+                    </Show>
+                    <button type="button" class="artifact-external-btn" onClick={handleRetry}>
+                      {t('desktop.execution.previewRetry')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <Show when={props.html.trim().length > 0}>
+                <pre class="md-code-pre">
+                  <code>{props.html.slice(0, 4000)}</code>
+                </pre>
+              </Show>
             </div>
           }
         >
@@ -531,7 +701,7 @@ export function HtmlArtifactFrame(props: {
       </Show>
 
       <Show when={expanded() && (staticSvgDataUrl() || sandboxUrl())}>
-        <Modal title={props.title} class="modal-wide" onClose={() => setExpanded(false)}>
+        <Modal title={props.title} class="modal-wide artifact-expand-modal" onClose={() => setExpanded(false)}>
           {renderConfirmBars()}
           <Show
             when={!useStaticSvgImg()}

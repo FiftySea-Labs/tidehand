@@ -34,6 +34,8 @@ import type {
   MobileProjectSchedulesSummary,
 } from './projectClient';
 import {
+  encodeProjectMediaBytesBase64,
+  lookupFencedProjectMediaUri,
   persistFencedProjectMediaBytes,
   type MobileProjectPdfAnnotation,
   type MobileProjectPdfHighlightColor,
@@ -327,9 +329,31 @@ export function MobileProjectStudioViewerStage(props: {
   );
 
   const handleDownloadProjectMedia = useCallback(
-    async (relPath: string, onProgress: (pct: number) => void): Promise<{ localUri: string }> => {
+    async (
+      relPath: string,
+      onProgress: (pct: number) => void,
+      cacheHint?: { sha256?: string; fileName?: string; signal?: AbortSignal },
+    ): Promise<{ localUri: string; base64?: string }> => {
       if (!projectId) throw new Error('Missing projectId');
-      const downloaded = await downloadProjectFile({ projectId, relPath, onProgress });
+      if (cacheHint?.signal?.aborted) throw new Error('ABORTED');
+      if (cacheHint?.sha256) {
+        const cachedUri = await lookupFencedProjectMediaUri({
+          hostId: activeHostId,
+          principalId: cacheFence?.principalId,
+          aclVersion: cacheFence?.aclVersion,
+          sha256: cacheHint.sha256,
+          fileName: cacheHint.fileName || relPath.split('/').pop() || 'asset',
+        });
+        if (cachedUri) return { localUri: cachedUri };
+      }
+      const downloaded = await downloadProjectFile({
+        projectId,
+        relPath,
+        signal: cacheHint?.signal,
+        onProgress,
+      });
+      if (cacheHint?.signal?.aborted) throw new Error('ABORTED');
+      const base64 = encodeProjectMediaBytesBase64(downloaded.bytes);
       const localUri = await persistFencedProjectMediaBytes({
         hostId: activeHostId,
         principalId: cacheFence?.principalId,
@@ -337,8 +361,9 @@ export function MobileProjectStudioViewerStage(props: {
         sha256: downloaded.sha256,
         fileName: downloaded.name,
         bytes: downloaded.bytes,
+        precomputedBase64: base64,
       });
-      return { localUri };
+      return { localUri, base64 };
     },
     [activeHostId, cacheFence?.aclVersion, cacheFence?.principalId, downloadProjectFile, projectId],
   );

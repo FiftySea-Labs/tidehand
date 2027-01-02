@@ -25,6 +25,10 @@ import {
 } from '../remote-client/transfers';
 import { MAX_PDF_DEEP_READ_BYTES } from '../domains/pdf-extract';
 import { registerPreviewBuffer } from './preview-protocol';
+import {
+  handleRemoteArtifactSandboxRegisterProjectFile,
+  handleRemoteArtifactSandboxRegisterWorkspaceFile,
+} from './remote-html-sandbox-bridge';
 
 export { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST };
 
@@ -35,6 +39,8 @@ const BRIDGED_REMOTE_ACTIONS: ReadonlySet<string> = new Set([
   'library.revealOrOpen',
   'previewProtocol.registerProjectFile',
   'previewProtocol.registerWorkspaceFile',
+  'artifactSandbox.registerProjectFile',
+  'artifactSandbox.registerWorkspaceFile',
   'bots.save',
   'bots.archive',
   'bots.restore',
@@ -479,6 +485,14 @@ export async function tryHandleDesktopRemoteBridgeAction(
     } catch (error) {
       return mapError(error);
     }
+  }
+
+  if (action === 'artifactSandbox.registerProjectFile') {
+    return handleRemoteArtifactSandboxRegisterProjectFile(activeHostId, input, { remoteClients, mapError });
+  }
+
+  if (action === 'artifactSandbox.registerWorkspaceFile') {
+    return handleRemoteArtifactSandboxRegisterWorkspaceFile(activeHostId, input, { remoteClients, mapError });
   }
 
   if (action === 'previewProtocol.registerWorkspaceFile') {

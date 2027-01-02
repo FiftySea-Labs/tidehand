@@ -375,14 +375,37 @@ export function useMobileLocalFilePreview(params: UseMobileLocalFilePreviewParam
         }
 
         if (res.previewKind === 'html') {
+          const deferred = res.deferredAssets ?? [];
           setArtifactPreview({
             name: res.name || opts.name,
             mimeType: 'text/html',
             kind: 'html',
             displayPath: effectiveDisplay,
             sourceTag,
-            text: res.renderedHtml ?? res.text ?? '',
+            text: res.text ?? '',
+            renderedHtml: res.renderedHtml,
             truncated: res.truncated,
+            scopeKey: `${opts.targetBotId}:${sessionId ?? ''}`,
+            deferredAssets: deferred.length > 0 ? deferred : undefined,
+            skippedAssets: res.skippedAssets && res.skippedAssets.length > 0 ? res.skippedAssets : undefined,
+            optimizedAssetCount: res.optimizedAssetCount,
+            onDownloadDeferredAsset:
+              deferred.length > 0
+                ? async (
+                    assetRelPath: string,
+                    _onProgress: (percent: number) => void,
+                    cacheHint?: { sha256?: string; fileName?: string; signal?: AbortSignal },
+                  ) => {
+                    const dl = await downloadWorkspaceFile({
+                      botId: opts.targetBotId,
+                      relativePath: assetRelPath,
+                      sessionId,
+                      nameHint: cacheHint?.fileName || assetRelPath.split('/').pop() || 'asset',
+                      signal: cacheHint?.signal,
+                    });
+                    return { localUri: dl.localUri };
+                  }
+                : undefined,
             onCopyPath: () => copyPath(effectiveDisplay),
             onRefresh: refresh,
             onDownloadAndShare: downloadShare,

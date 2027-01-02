@@ -11,6 +11,7 @@ import type { MobileDocViewMode } from './navigation/MobileProjectBreadcrumbHead
 import type { MobileProjectConversationSummary, MobileProjectFileReadResult } from './projectClient';
 import type {
   MobileProjectHtmlRenderResult,
+  MobileProjectMediaDownloader,
   MobileProjectOcrPdfPagesResult,
   MobileProjectPdfAnnotation,
   MobileProjectPdfHighlightColor,
@@ -29,6 +30,7 @@ import type { useProjectReaderViewport } from './useProjectReaderViewport';
 export function MobileProjectPrimaryStageContent(props: {
   theme: MobileTheme;
   language: MobileLanguage;
+  scopeKey?: string;
   hostId?: string;
   projectId?: string;
   file: MobileProjectFileReadResult;
@@ -96,7 +98,7 @@ export function MobileProjectPrimaryStageContent(props: {
   onOpenWikiLink?: (target: string) => void;
   onToggleTaskCheckbox?: (taskIndex: number) => void;
   onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
-  onDownloadProjectMedia?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
+  onDownloadProjectMedia?: MobileProjectMediaDownloader;
   onLoadPdfInfo?: (relPath: string) => Promise<MobileProjectPdfInfoResult>;
   onCreatePdfHighlight?: (params: {
     page: number;
@@ -265,6 +267,7 @@ export function MobileProjectPrimaryStageContent(props: {
     <MobileProjectReadStageBody
       theme={theme}
       language={language}
+      scopeKey={props.scopeKey}
       hostId={props.hostId}
       projectId={props.projectId}
       file={file}

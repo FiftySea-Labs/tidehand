@@ -52,9 +52,33 @@ const LONG_RUNNING_ACTIONS = new Set([
   'diagnostics.getStorageOverview',
 ]);
 
-const DEFAULT_MAX_STRING_CHARS = 800_000;
+export const DEFAULT_MAX_STRING_CHARS = 800_000;
 // Base64 encoding expands 50 MiB raw attachments by 4/3 (~70 MB of characters).
-const ATTACHMENT_DATA_MAX_STRING_CHARS = Math.ceil(50 * 1024 * 1024 * 1.4) + 16_384;
+export const ATTACHMENT_DATA_MAX_STRING_CHARS = Math.ceil(50 * 1024 * 1024 * 1.4) + 16_384;
+
+/**
+ * Per-action IPC string payload ceilings aligned to each handler's documented domain limit
+ * while preserving `DEFAULT_MAX_STRING_CHARS` (800K chars) for standard control-plane RPCs.
+ */
+export const ACTION_MAX_STRING_CHARS: Readonly<Record<string, number>> = {
+  'attachments.stageFromData': ATTACHMENT_DATA_MAX_STRING_CHARS,
+  'previewProtocol.registerDataUrl': ATTACHMENT_DATA_MAX_STRING_CHARS,
+  'files.saveText': 20_000_000 + 16_384,
+  'shareImage.renderPng': 16 * 1024 * 1024 + 64 * 1024,
+  'projects.files.saveAsset': Math.ceil((10 * 1024 * 1024 * 4) / 3) + 64 * 1024,
+  'projects.files.write': 10 * 1024 * 1024 + 64 * 1024,
+  'projects.files.exportHtml': 10 * 1024 * 1024 + 64 * 1024,
+  'projects.files.exportPdf': 10 * 1024 * 1024 + 64 * 1024,
+  'projects.files.renderHtml': 4 * 1024 * 1024 + 64 * 1024,
+  'artifactSandbox.registerView': 4 * 1024 * 1024 + 64 * 1024,
+  'artifactSandbox.registerProjectFile': 4 * 1024 * 1024 + 64 * 1024,
+  'artifactSandbox.registerWorkspaceFile': 4 * 1024 * 1024 + 64 * 1024,
+  'mcpApps.registerView': 2 * 1024 * 1024 + 64 * 1024,
+};
+
+export function resolveActionMaxStringChars(action: string): number {
+  return ACTION_MAX_STRING_CHARS[action] ?? DEFAULT_MAX_STRING_CHARS;
+}
 
 function valid(value: unknown, depth: number, state: { nodes: number; size: number; maxSize: number }): boolean {
   if (++state.nodes > 15_000 || depth > 16) return false;
@@ -96,14 +120,14 @@ export function createActions(handlers: Handlers, options: CreateActionsOptions 
       actionLog.warn('Action unavailable', { action: String(name) }, { reqId, errRef: 'ipc/ACTION_UNAVAILABLE' });
       return { ok: false, error: { code: 'ACTION_UNAVAILABLE' } };
     }
-    const maxSize = name === 'attachments.stageFromData' ? ATTACHMENT_DATA_MAX_STRING_CHARS : DEFAULT_MAX_STRING_CHARS;
-    if (
-      !input ||
-      Array.isArray(input) ||
-      typeof input !== 'object' ||
-      !valid(input, 0, { nodes: 0, size: 0, maxSize })
-    ) {
-      actionLog.warn('Invalid action input', { action: name }, { reqId, errRef: 'ipc/INVALID_INPUT' });
+    const maxSize = resolveActionMaxStringChars(name);
+    const validationState = { nodes: 0, size: 0, maxSize };
+    if (!input || Array.isArray(input) || typeof input !== 'object' || !valid(input, 0, validationState)) {
+      actionLog.warn(
+        'Invalid action input',
+        { action: name, actualSize: validationState.size, maxSize, nodes: validationState.nodes },
+        { reqId, errRef: 'ipc/INVALID_INPUT' },
+      );
       return { ok: false, error: { code: 'INVALID_INPUT' } };
     }
     const startedAt = Date.now();

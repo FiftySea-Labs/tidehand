@@ -92,7 +92,7 @@ test('HTML artifact sandbox enforces zero-egress CSP, DEVICE_SURFACE_GUARD, size
   assert.ok(registered.url.startsWith(`${ARTIFACT_SCHEME}://sandbox/`));
   assert.ok(registered.url.endsWith('.html'));
 
-  const res = handleArtifactRequest(new Request(registered.url));
+  const res = await handleArtifactRequest(new Request(registered.url));
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('Content-Security-Policy'), ARTIFACT_SANDBOX_CSP);
   assert.equal(res.headers.get('Referrer-Policy'), 'no-referrer');
@@ -101,23 +101,27 @@ test('HTML artifact sandbox enforces zero-egress CSP, DEVICE_SURFACE_GUARD, size
   assert.ok(body.includes('<main>Chart</main>'));
 
   // Wrong host or unknown UUID returns 404.
-  assert.equal(handleArtifactRequest(new Request(`${ARTIFACT_SCHEME}://other/${registered.id}.html`)).status, 404);
   assert.equal(
-    handleArtifactRequest(new Request(`${ARTIFACT_SCHEME}://sandbox/00000000-0000-0000-0000-000000000000.html`)).status,
+    (await handleArtifactRequest(new Request(`${ARTIFACT_SCHEME}://other/${registered.id}.html`))).status,
+    404,
+  );
+  assert.equal(
+    (await handleArtifactRequest(new Request(`${ARTIFACT_SCHEME}://sandbox/00000000-0000-0000-0000-000000000000.html`)))
+      .status,
     404,
   );
 
-  // Size limit enforcement (> 512 KB rejected).
+  // Size limit enforcement (> MAX_ARTIFACT_BYTES rejected).
   const oversized = '<div>' + 'x'.repeat(MAX_ARTIFACT_BYTES + 100) + '</div>';
   assert.throws(
     () => registerArtifactView(oversized),
     (err: HostError) => err.code === 'ARTIFACT_TOO_LARGE',
   );
 
-  // LRU eviction caps stored views at 64.
+  // LRU eviction caps stored views.
   const first = registerArtifactView('<p>first</p>');
   for (let i = 0; i < 65; i++) registerArtifactView(`<p>view-${i}</p>`);
-  assert.equal(handleArtifactRequest(new Request(first.url)).status, 404);
+  assert.equal((await handleArtifactRequest(new Request(first.url))).status, 404);
 
   // Theme bridge emits --th-* variables cleanly for Light and Dark modes.
   const darkSnapshot = resolveAppearanceTokens(

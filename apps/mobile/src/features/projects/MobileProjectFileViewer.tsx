@@ -818,6 +818,7 @@ export function MobileProjectFileViewer(props: MobileProjectFileViewerProps) {
     <MobileProjectPrimaryStageContent
       theme={theme}
       language={language}
+      scopeKey={effectiveScopeKey}
       hostId={props.hostId}
       projectId={props.projectId}
       file={file}

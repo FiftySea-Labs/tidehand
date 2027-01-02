@@ -466,6 +466,9 @@ export function buildProjectExportHtmlFromDisk(params: {
       draftHtml: params.overrideContent,
       isRemote: false,
       excludedSubdirs: params.excludedSubdirs,
+      maxSingleAssetBytes: MAX_SINGLE_EXPORT_IMAGE_BYTES,
+      maxTotalBytes: 24 * 1024 * 1024,
+      maxInlinedAssets: 64,
     });
     const titleMatch = bundled.html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const extractedTitle = titleMatch?.[1]?.replace(/\s+/g, ' ').trim();

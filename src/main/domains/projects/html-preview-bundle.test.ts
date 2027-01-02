@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,17 +11,30 @@ import {
 } from '@tidehand/remote-protocol';
 import type { ProjectRecord } from '../../../shared/projects';
 import {
+  clearRemoteArtifactCacheForHost,
+  getCachedRemoteArtifactAsset,
+  getOrFetchRemoteArtifactAsset,
+  setCachedRemoteArtifactAsset,
+} from '../../desktop/artifact-remote-cache';
+import {
+  artifactAssetOriginPrefix,
   clearArtifactViews,
+  clearArtifactViewsByHost,
   handleArtifactRequest,
   MAX_ARTIFACT_BYTES,
   registerArtifactView,
+  releaseArtifactView,
 } from '../../desktop/artifact-sandbox';
+import { rewriteDeferredHtmlToProtocolUrls } from '../../desktop/remote-html-sandbox-bridge';
+import type { ImageEncoderAdapter } from '../../platform/image-encoder';
 import { projectRemoteResult } from '../../remote/projector';
 import { buildProjectExportHtmlFromDisk } from './export';
 import {
   bundleProjectHtmlPreview,
+  bundleProjectHtmlPreviewAsync,
   bundleWorkspaceHtmlPreview,
   MAX_HTML_PREVIEW_INLINED_ASSETS,
+  prepareProjectHtmlProtocolView,
 } from './html-preview-bundle';
 
 const TINY_PNG_BYTES = Buffer.from(
@@ -305,18 +318,18 @@ test('ARTIFACT_EXTERNAL_ASSETS_CSP keeps connect-src/frame-src/form-action/webrt
   assert.ok(optInDoc.includes(`content="${ARTIFACT_EXTERNAL_ASSETS_CSP}"`));
 });
 
-test('artifact-sandbox serves matching HTTP CSP header for default vs ephemeral allowExternalAssets and supports >512KB HTML', () => {
+test('artifact-sandbox serves matching HTTP CSP header for default vs ephemeral allowExternalAssets and supports >512KB HTML', async () => {
   clearArtifactViews();
   try {
     const bigHtml = `<div>${'x'.repeat(700_000)}</div>`;
     assert.ok(Buffer.byteLength(bigHtml, 'utf8') < MAX_ARTIFACT_BYTES);
     const defaultReg = registerArtifactView(bigHtml);
-    const defaultRes = handleArtifactRequest(new Request(defaultReg.url));
+    const defaultRes = await handleArtifactRequest(new Request(defaultReg.url));
     assert.equal(defaultRes.status, 200);
     assert.equal(defaultRes.headers.get('Content-Security-Policy'), ARTIFACT_SANDBOX_CSP);
 
     const extReg = registerArtifactView('<p>External opt-in</p>', undefined, { allowExternalAssets: true });
-    const extRes = handleArtifactRequest(new Request(extReg.url));
+    const extRes = await handleArtifactRequest(new Request(extReg.url));
     assert.equal(extRes.status, 200);
     assert.equal(extRes.headers.get('Content-Security-Policy'), ARTIFACT_EXTERNAL_ASSETS_CSP);
   } finally {
@@ -383,6 +396,309 @@ test('bundleWorkspaceHtmlPreview isolates assets inside workspace root and respe
     assert.ok(res.html.includes('.ok { color: green; }'));
     assert.ok(!res.html.includes('.no { color: red; }'));
   } finally {
+    env.cleanup();
+  }
+});
+
+test('P1 protocol-served HTML rewrites src/srcset/style-url/link/script, enforces per-view CSP, Range, SVG sandbox, TOCTOU, and release', async () => {
+  const env = makeTempProject();
+  clearArtifactViews();
+  try {
+    mkdirSync(join(env.root, 'docs', 'assets'), { recursive: true });
+    mkdirSync(join(env.root, 'private'), { recursive: true });
+    const bigPng = Buffer.concat([TINY_PNG_BYTES, Buffer.alloc(1_500_000, 0x42)]);
+    writeFileSync(join(env.root, 'docs', 'assets', 'hero.png'), bigPng);
+    writeFileSync(join(env.root, 'docs', 'assets', 'hero-2x.png'), TINY_PNG_BYTES);
+    writeFileSync(
+      join(env.root, 'docs', 'assets', 'icon.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>',
+      'utf8',
+    );
+    writeFileSync(join(env.root, 'docs', 'style.css'), '.bg{background:url("./assets/hero-2x.png")}', 'utf8');
+    writeFileSync(join(env.root, 'docs', 'app.js'), 'console.log("ok");', 'utf8');
+    writeFileSync(join(env.root, 'private', 'secret.png'), TINY_PNG_BYTES);
+    writeFileSync(join(env.outside, 'leak.png'), TINY_PNG_BYTES);
+
+    const rawHtml = [
+      '<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body>',
+      '<div style="background-image: url(./assets/icon.svg)"></div>',
+      '<img src="./assets/hero.png" srcset="./assets/hero.png 1x, ./assets/hero-2x.png 2x">',
+      '<img src="../private/secret.png">',
+      '<img src="../../outside/leak.png">',
+      '<img src="./missing.png">',
+      '<script src="./app.js"></script>',
+      '</body></html>',
+    ].join('');
+    writeFileSync(join(env.root, 'docs', 'guide.html'), rawHtml, 'utf8');
+
+    const prepared = prepareProjectHtmlProtocolView(env.project, 'docs/guide.html', {
+      excludedSubdirs: ['private'],
+    });
+    assert.ok(prepared.bytes < 4096, 'Protocol HTML must not contain Base64 image bloat');
+    assert.equal(prepared.protocolAssetCount, 5); // hero, hero-2x, icon.svg, style.css, app.js
+    assert.ok(!prepared.html.includes('data:image/png;base64,'));
+    assert.ok(prepared.skippedAssets.some((s) => s.href === '../private/secret.png' && s.reason === 'blocked_path'));
+    assert.ok(prepared.skippedAssets.some((s) => s.href === '../../outside/leak.png' && s.reason === 'blocked_path'));
+    assert.ok(prepared.skippedAssets.some((s) => s.href === './missing.png' && s.reason === 'missing'));
+
+    const reg = registerArtifactView(prepared.html, undefined, {
+      viewId: prepared.viewId,
+      assets: prepared.assets,
+      hostScope: 'local',
+    });
+
+    // Document CSP is strictly scoped to this view's /a/<viewId>/ prefix.
+    const docRes = await handleArtifactRequest(new Request(reg.url));
+    assert.equal(docRes.status, 200);
+    const csp = docRes.headers.get('Content-Security-Policy') ?? '';
+    assert.ok(csp.includes(artifactAssetOriginPrefix(prepared.viewId)));
+    assert.ok(csp.includes("connect-src 'none'"));
+    assert.equal(docRes.headers.get('Permissions-Policy'), 'camera=(), microphone=(), geolocation=()');
+
+    // Locate hero.png asset URL and verify streaming 200 + 206 Range + 416 invalid range + CORS headers.
+    const heroMatch = prepared.html.match(/tidehand-artifact:\/\/sandbox\/a\/[a-f0-9-]+\/a\d+\.png/i);
+    assert.ok(heroMatch?.[0]);
+    const heroRes = await handleArtifactRequest(new Request(heroMatch[0]));
+    assert.equal(heroRes.status, 200);
+    assert.equal(heroRes.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal(heroRes.headers.get('Cross-Origin-Resource-Policy'), 'cross-origin');
+    const heroBuf = Buffer.from(await heroRes.arrayBuffer());
+    assert.equal(heroBuf.byteLength, bigPng.byteLength);
+
+    const rangeRes = await handleArtifactRequest(new Request(heroMatch[0], { headers: { Range: 'bytes=0-15' } }));
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers.get('Content-Range'), `bytes 0-15/${bigPng.byteLength}`);
+    assert.equal((await rangeRes.arrayBuffer()).byteLength, 16);
+
+    const badRange = await handleArtifactRequest(new Request(heroMatch[0], { headers: { Range: 'bytes=99999999-' } }));
+    assert.equal(badRange.status, 416);
+
+    // SVG asset enforces independent sandbox CSP header.
+    const svgMatch = prepared.html.match(/tidehand-artifact:\/\/sandbox\/a\/[a-f0-9-]+\/a\d+\.svg/i);
+    assert.ok(svgMatch?.[0]);
+    const svgRes = await handleArtifactRequest(new Request(svgMatch[0]));
+    assert.equal(svgRes.status, 200);
+    assert.equal(svgRes.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
+
+    // TOCTOU symlink swap protection: replacing registered hero.png with a symlink returns 404.
+    unlinkSync(join(env.root, 'docs', 'assets', 'hero.png'));
+    symlinkSync(join(env.outside, 'leak.png'), join(env.root, 'docs', 'assets', 'hero.png'));
+    const swappedRes = await handleArtifactRequest(new Request(heroMatch[0]));
+    assert.equal(swappedRes.status, 404);
+
+    // Explicit release invalidates view and assets immediately.
+    assert.equal(releaseArtifactView(prepared.viewId), true);
+    const afterRelease = await handleArtifactRequest(new Request(reg.url));
+    assert.equal(afterRelease.status, 404);
+  } finally {
+    clearArtifactViews();
+    env.cleanup();
+  }
+});
+
+test('P1 buildProjectExportHtmlFromDisk exports multi-image HTML exceeding legacy 1 MiB/4 MiB caps without dropping PNGs', () => {
+  const env = makeTempProject();
+  try {
+    const bigImg1 = Buffer.concat([TINY_PNG_BYTES, Buffer.alloc(1_400_000, 0x31)]);
+    const bigImg2 = Buffer.concat([TINY_PNG_BYTES, Buffer.alloc(1_600_000, 0x32)]);
+    writeFileSync(join(env.root, 'a.png'), bigImg1);
+    writeFileSync(join(env.root, 'b.png'), bigImg2);
+    writeFileSync(
+      join(env.root, 'manual.html'),
+      '<html><title>Manual</title><img src="a.png"><img src="b.png"></html>',
+      'utf8',
+    );
+    const built = buildProjectExportHtmlFromDisk({ project: env.project, relPath: 'manual.html' });
+    const matches = built.html.match(/data:image\/png;base64,/g) ?? [];
+    assert.equal(matches.length, 2);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('P2 bundleProjectHtmlPreviewAsync optimizes 6 large PNGs in Layer 2A and promotes overflow/preferDeferredAssets to Layer 2B', async () => {
+  const env = makeTempProject();
+  const dataRoot = mkdtempSync(join(tmpdir(), 'tidehand-html-opt-cache-'));
+  try {
+    const names = ['installed.png', 'body.png', 'rail.png', 'cover.png', 'hull.png', 'fix.png'];
+    for (let i = 0; i < names.length; i += 1) {
+      writeFileSync(
+        join(env.root, names[i]!),
+        Buffer.concat([TINY_PNG_BYTES, Buffer.alloc(900_000 + i * 100_000, 0x50 + i)]),
+      );
+    }
+    const html = `<!doctype html><html><body>${names.map((n) => `<img src="${n}">`).join('')}</body></html>`;
+    writeFileSync(join(env.root, 'guide.html'), html, 'utf8');
+
+    // Layer 2A: stub encoder shrinks each image to 40 KiB JPEG -> all 6 fit inside single <= 560 KiB RPC!
+    const fastEncoder: ImageEncoderAdapter = {
+      decodeCheck: () => ({ ok: true, width: 1400, height: 1000 }),
+      resizeAndEncode: async () => ({ bytes: Buffer.alloc(40_000, 0xab), mimeType: 'image/jpeg' }),
+      encodePreview: async () => ({
+        bytes: Buffer.alloc(40_000, 0xab),
+        mimeType: 'image/jpeg',
+        width: 1200,
+        height: 860,
+      }),
+    };
+    const res2a = await bundleProjectHtmlPreviewAsync(env.project, 'guide.html', {
+      isRemote: true,
+      dataRoot,
+      encoder: fastEncoder,
+    });
+    assert.equal(res2a.optimizedAssetCount, 6);
+    assert.equal(res2a.deferredAssets?.length ?? 0, 0);
+    assert.ok(res2a.bytes <= 560 * 1024);
+
+    // Layer 2B fallback: unavailable encoder promotes all 6 images cleanly into deferredAssets without dropping.
+    const unavailableEncoder: ImageEncoderAdapter = {
+      decodeCheck: () => ({ ok: false }),
+      resizeAndEncode: async () => null,
+      encodePreview: async () => null,
+    };
+    const res2b = await bundleProjectHtmlPreviewAsync(env.project, 'guide.html', {
+      isRemote: true,
+      dataRoot: undefined,
+      encoder: unavailableEncoder,
+    });
+    assert.equal(res2b.deferredAssets?.length, 6);
+    assert.ok(res2b.html.includes('data-th-deferred="a0"'));
+    assert.ok(res2b.html.includes('data-th-deferred="a5"'));
+
+    // Remote Desktop mode (`preferDeferredAssets: true`): skips encoding and rewrites cleanly to protocol URLs.
+    const resRd = await bundleProjectHtmlPreviewAsync(env.project, 'guide.html', {
+      isRemote: true,
+      preferDeferredAssets: true,
+    });
+    assert.equal(resRd.deferredAssets?.length, 6);
+    assert.ok(resRd.bytes < 4096);
+    const rewritten = rewriteDeferredHtmlToProtocolUrls(
+      resRd.html,
+      '11111111-1111-1111-1111-111111111111',
+      resRd.deferredAssets!,
+    );
+    assert.ok(rewritten.includes('tidehand-artifact://sandbox/a/11111111-1111-1111-1111-111111111111/a0.png'));
+    assert.ok(!rewritten.includes('data-th-deferred='));
+
+    // Remote artifact cache isolation & clearArtifactViewsByHost purge.
+    setCachedRemoteArtifactAsset('host-A:user-1:v1', 'deadbeef', Buffer.from('IMG'), 'image/png');
+    assert.ok(getCachedRemoteArtifactAsset('host-A:user-1:v1', 'deadbeef'));
+    assert.equal(getCachedRemoteArtifactAsset('host-A:user-1:v2', 'deadbeef'), undefined);
+    clearArtifactViewsByHost('host-A');
+    assert.equal(getCachedRemoteArtifactAsset('host-A:user-1:v1', 'deadbeef'), undefined);
+    clearRemoteArtifactCacheForHost();
+  } finally {
+    rmSync(dataRoot, { recursive: true, force: true });
+    env.cleanup();
+  }
+});
+
+test('CR Round-1 regressions (P0-1, P0-2, P0-3, P0-5, P2-3): video poster+src, unquoted style url(), srcset/CSS deferred rewrite, anti-resurrection cache, remote FILE_TOO_LARGE, and 0-byte asset', async () => {
+  const env = makeTempProject();
+  clearArtifactViews();
+  clearRemoteArtifactCacheForHost();
+  try {
+    mkdirSync(join(env.root, 'assets'), { recursive: true });
+    writeFileSync(join(env.root, 'assets', 'bg.png'), TINY_PNG_BYTES);
+    writeFileSync(join(env.root, 'assets', 'hero.png'), TINY_PNG_BYTES);
+    writeFileSync(join(env.root, 'assets', 'hero-2x.png'), TINY_PNG_BYTES);
+    writeFileSync(join(env.root, 'assets', 'demo.mp4'), Buffer.from('FAKE_MP4_BYTES'));
+    writeFileSync(join(env.root, 'style.css'), '.panel{background:url("./assets/bg.png")}', 'utf8');
+    writeFileSync(join(env.root, 'empty.css'), '', 'utf8');
+
+    const html = [
+      '<!doctype html><html><head><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="./empty.css"></head><body>',
+      '<div style="background-image: url(\'./assets/bg.png\')"></div>',
+      '<img src="./assets/hero.png" srcset="./assets/hero.png 1x, ./assets/hero-2x.png 2x">',
+      '<video poster="./assets/hero.png" src="./assets/demo.mp4"></video>',
+      '<!-- var(--th-asset-a0) -->',
+      '<script>const lit = "var(--th-asset-a0)";</script>',
+      '</body></html>',
+    ].join('');
+    writeFileSync(join(env.root, 'page.html'), html, 'utf8');
+
+    // P0-1 & P0-2: Remote Desktop preferDeferredAssets mode
+    const rd = await bundleProjectHtmlPreviewAsync(env.project, 'page.html', {
+      isRemote: true,
+      preferDeferredAssets: true,
+    });
+    const rels = (rd.deferredAssets ?? []).map((a) => a.relPath);
+    // Relative srcset stripped without registering orphan hero-2x.png; nested CSS bg.png is registered!
+    assert.ok(!rd.html.includes('srcset='));
+    assert.ok(!rels.includes('assets/hero-2x.png'));
+    assert.ok(rels.includes('assets/bg.png'));
+    assert.ok(rels.includes('assets/hero.png'));
+    assert.ok(rels.includes('assets/demo.mp4'));
+    // Video uses independent data-th-deferred-poster & data-th-deferred
+    assert.ok(rd.html.includes('data-th-deferred-poster='));
+    assert.ok(rd.html.includes('data-th-deferred='));
+
+    const viewId = '33333333-3333-3333-3333-333333333333';
+    const rewritten = rewriteDeferredHtmlToProtocolUrls(rd.html, viewId, rd.deferredAssets!);
+    // Unquoted url(...) inside style="..." preserves valid HTML attribute quotes.
+    assert.ok(
+      /style="background-image:\s*url\(tidehand-artifact:\/\/sandbox\/a\/33333333-3333-3333-3333-333333333333\/a\d+\.png\)"/.test(
+        rewritten,
+      ),
+    );
+    // Video poster gets .png and src gets .mp4 accurately!
+    assert.ok(
+      /<video[^>]*poster="tidehand-artifact:\/\/sandbox\/a\/33333333-3333-3333-3333-333333333333\/a\d+\.png"[^>]*src="tidehand-artifact:\/\/sandbox\/a\/33333333-3333-3333-3333-333333333333\/a\d+\.mp4"/.test(
+        rewritten,
+      ),
+    );
+    // Comment and <script> literal remain untouched.
+    assert.ok(rewritten.includes('<!-- var(--th-asset-a0) -->'));
+    assert.ok(rewritten.includes('const lit = "var(--th-asset-a0)";'));
+    // Rewritten external CSS has nested bg.png pointing to protocol URL.
+    assert.ok(
+      /\.panel\{background:url\(tidehand-artifact:\/\/sandbox\/a\/33333333-3333-3333-3333-333333333333\/a\d+\.png\)\}/.test(
+        rewritten,
+      ),
+    );
+
+    // P0-3: Cache anti-resurrection when clearRemoteArtifactCacheForHost fires while fetch is in flight
+    let resolveFetch!: (v: { bytes: Buffer; mimeType: string }) => void;
+    const inflightPromise = getOrFetchRemoteArtifactAsset({
+      hostScope: 'host-X:member-1:v1',
+      sha256: 'abc123',
+      mimeType: 'image/png',
+      fetcher: () =>
+        new Promise((r) => {
+          resolveFetch = r;
+        }),
+    });
+    clearRemoteArtifactCacheForHost('host-X');
+    resolveFetch({ bytes: Buffer.from('SECRET_REVOKED'), mimeType: 'image/png' });
+    await inflightPromise;
+    assert.equal(getCachedRemoteArtifactAsset('host-X:member-1:v1', 'abc123'), undefined);
+
+    // P0-5: Remote raw HTML > 560 KiB throws FILE_TOO_LARGE instead of returning oversized payload
+    writeFileSync(join(env.root, 'giant.html'), `<div>${'x'.repeat(800_000)}</div>`, 'utf8');
+    await assert.rejects(
+      () => bundleProjectHtmlPreviewAsync(env.project, 'giant.html', { isRemote: true, preferDeferredAssets: true }),
+      (err: { code?: string }) => err?.code === 'FILE_TOO_LARGE',
+    );
+
+    // P2-3: 0-byte local static asset returns HTTP 200 (Content-Length: 0) and 416 on Range
+    writeFileSync(join(env.root, 'zero.js'), '', 'utf8');
+    writeFileSync(join(env.root, 'empty-script.html'), '<script src="./zero.js"></script>', 'utf8');
+    const prepZero = prepareProjectHtmlProtocolView(env.project, 'empty-script.html');
+    registerArtifactView(prepZero.html, undefined, {
+      viewId: prepZero.viewId,
+      assets: prepZero.assets,
+      hostScope: 'local',
+    });
+    const zeroUrl = prepZero.html.match(/tidehand-artifact:\/\/sandbox\/a\/[a-f0-9-]+\/a\d+\.js/i)?.[0];
+    assert.ok(zeroUrl);
+    const zeroOk = await handleArtifactRequest(new Request(zeroUrl));
+    assert.equal(zeroOk.status, 200);
+    assert.equal(zeroOk.headers.get('Content-Length'), '0');
+    const zeroRange = await handleArtifactRequest(new Request(zeroUrl, { headers: { Range: 'bytes=0-0' } }));
+    assert.equal(zeroRange.status, 416);
+  } finally {
+    clearArtifactViews();
+    clearRemoteArtifactCacheForHost();
     env.cleanup();
   }
 });

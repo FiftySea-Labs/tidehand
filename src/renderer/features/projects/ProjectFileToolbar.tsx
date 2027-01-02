@@ -326,6 +326,7 @@ export function ProjectFileToolbar(props: {
                 type="button"
                 class="icon-button"
                 title={t('desktop.projects.htmlReloadPreview')}
+                aria-label={t('desktop.projects.htmlReloadPreview')}
                 onClick={() => props.onReloadHtml?.()}
               >
                 <Icon name="refresh" size="xs" />
@@ -336,6 +337,7 @@ export function ProjectFileToolbar(props: {
                 type="button"
                 class="icon-button"
                 title={t('desktop.execution.expandPreview')}
+                aria-label={t('desktop.execution.expandPreview')}
                 onClick={() => props.onExpandHtml?.()}
               >
                 <Icon name="expand" size="xs" />

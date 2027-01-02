@@ -18,6 +18,8 @@ import {
   type DesktopRemoteClientPool,
   type RemoteStartupTarget,
 } from '../remote-client';
+import { clearArtifactViewsByHost } from './artifact-sandbox';
+import { syncRemoteArtifactSandboxState } from './remote-html-sandbox-bridge';
 import {
   buildMentionCatalogFallback,
   buildRemoteDownloadedFilePreview,
@@ -82,12 +84,17 @@ export function createHostRouter(options: HostRouterOptions) {
     try {
       switch (action) {
         case 'remoteClients.getState':
+          syncRemoteArtifactSandboxState(remoteClients);
           return { ok: true, value: remoteClients.getPublicState() };
 
         case 'remoteClients.selectHost': {
           const hostId = typeof input.hostId === 'string' ? input.hostId.trim() : '';
           if (!hostId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'hostId' } } };
+          const prevHost = remoteClients.activeHostId;
           const result = await remoteClients.selectHost(hostId === 'local' ? 'local' : hostId);
+          if (prevHost && prevHost !== 'local' && prevHost !== hostId) {
+            clearArtifactViewsByHost(prevHost);
+          }
           options.onContextChanged?.();
           return { ok: true, value: result };
         }
@@ -115,6 +122,7 @@ export function createHostRouter(options: HostRouterOptions) {
         case 'remoteClients.removeHost': {
           const hostId = typeof input.hostId === 'string' ? input.hostId.trim() : '';
           if (!hostId) return { ok: false, error: { code: 'INVALID_INPUT' } };
+          clearArtifactViewsByHost(hostId);
           const res = await remoteClients.removeHost(hostId);
           options.onContextChanged?.();
           return { ok: true, value: res };

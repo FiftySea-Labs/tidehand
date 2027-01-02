@@ -1,4 +1,5 @@
 import { computeMarkdownDocumentStats } from '@tidehand/composer-kit';
+import type { SkippedHtmlAssetInfo } from '@tidehand/remote-protocol';
 import { createMemo, createSignal, Match, onCleanup, Show, Switch } from 'solid-js';
 import type { PluginCatalogItem } from '../../../shared/plugins';
 import type {
@@ -35,16 +36,23 @@ export function ProjectEditableDocView(props: {
   file: ProjectFileReadResult;
   isMarkdownFile: boolean;
   isHtmlFile?: boolean;
-  htmlOversized?: boolean;
-  renderedHtml?: string;
-  htmlBlockedExternalCount?: number;
-  htmlBlockedExternalOrigins?: readonly string[];
-  allowExternalAssets?: boolean;
-  htmlReloadSeq?: number;
-  htmlExpandSeq?: number;
-  onToggleAllowExternalAssets?: (next: boolean) => void;
-  onOpenExternalHtml?: () => void;
-  onSwitchHtmlToSource?: () => void;
+  htmlState?: {
+    oversized: boolean;
+    sandboxUrl?: string;
+    registerError?: string;
+    preRegisteredManaged?: boolean;
+    skippedAssets: readonly SkippedHtmlAssetInfo[];
+    renderedHtml?: string;
+    blockedExternalCount: number;
+    blockedExternalOrigins: readonly string[];
+    allowExternalAssets: boolean;
+    reloadSeq: number;
+    expandSeq: number;
+    onToggleAllowExternalAssets: (next: boolean) => void;
+    onOpenExternal?: () => void;
+    onSwitchToSource: () => void;
+    onRetry: () => void;
+  };
   canEditCurrentFile: boolean;
   dailyJournalEnabled?: boolean;
   documentTemplates?: readonly ProjectDocumentTemplate[];
@@ -228,16 +236,21 @@ export function ProjectEditableDocView(props: {
         <Match when={props.docMode === 'read' && props.isHtmlFile}>
           <ProjectHtmlStageView
             title={props.file.name}
-            html={props.renderedHtml ?? props.file.content ?? ''}
-            oversized={props.htmlOversized}
-            allowExternalAssets={props.allowExternalAssets}
-            blockedExternalCount={props.htmlBlockedExternalCount}
-            blockedExternalOrigins={props.htmlBlockedExternalOrigins}
-            reloadSeq={props.htmlReloadSeq}
-            expandSeq={props.htmlExpandSeq}
-            onToggleAllowExternalAssets={props.onToggleAllowExternalAssets}
-            onOpenExternal={props.onOpenExternalHtml}
-            onSwitchToSource={props.onSwitchHtmlToSource}
+            html={props.htmlState?.renderedHtml ?? props.file.content ?? ''}
+            sandboxUrl={props.htmlState?.sandboxUrl}
+            registerError={props.htmlState?.registerError}
+            preRegisteredManaged={props.htmlState?.preRegisteredManaged}
+            skippedAssets={props.htmlState?.skippedAssets}
+            oversized={props.htmlState?.oversized}
+            allowExternalAssets={props.htmlState?.allowExternalAssets}
+            blockedExternalCount={props.htmlState?.blockedExternalCount}
+            blockedExternalOrigins={props.htmlState?.blockedExternalOrigins}
+            reloadSeq={props.htmlState?.reloadSeq}
+            expandSeq={props.htmlState?.expandSeq}
+            onToggleAllowExternalAssets={props.htmlState?.onToggleAllowExternalAssets}
+            onOpenExternal={props.htmlState?.onOpenExternal}
+            onSwitchToSource={props.htmlState?.onSwitchToSource}
+            onRetry={props.htmlState?.onRetry}
           />
         </Match>
 
@@ -271,14 +284,20 @@ export function ProjectEditableDocView(props: {
               <HtmlArtifactFrame
                 variant="stage"
                 title={props.file.name}
-                html={props.renderedHtml ?? props.editDraft}
-                allowExternalAssets={props.allowExternalAssets}
-                blockedExternalCount={props.htmlBlockedExternalCount}
-                blockedExternalOrigins={props.htmlBlockedExternalOrigins}
-                reloadSeq={props.htmlReloadSeq}
-                expandSeq={props.htmlExpandSeq}
-                onToggleAllowExternalAssets={props.onToggleAllowExternalAssets}
-                onOpenExternal={props.onOpenExternalHtml}
+                html={props.htmlState?.renderedHtml ?? props.editDraft}
+                preRegisteredUrl={props.htmlState?.sandboxUrl}
+                preRegisteredError={props.htmlState?.registerError}
+                preRegisteredManaged={props.htmlState?.preRegisteredManaged}
+                skippedAssets={props.htmlState?.skippedAssets}
+                allowExternalAssets={props.htmlState?.allowExternalAssets}
+                blockedExternalCount={props.htmlState?.blockedExternalCount}
+                blockedExternalOrigins={props.htmlState?.blockedExternalOrigins}
+                reloadSeq={props.htmlState?.reloadSeq}
+                expandSeq={props.htmlState?.expandSeq}
+                onToggleAllowExternalAssets={props.htmlState?.onToggleAllowExternalAssets}
+                onOpenExternal={props.htmlState?.onOpenExternal}
+                onSwitchToSource={props.htmlState?.onSwitchToSource}
+                onRetry={props.htmlState?.onRetry}
                 onNotice={(msg) => toast.info(msg)}
               />
             </div>

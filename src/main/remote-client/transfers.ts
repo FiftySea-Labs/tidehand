@@ -213,7 +213,11 @@ async function pullDownloadChunksConcurrently(
   rpc: RemoteRpcClient,
   init: TransferInitDownloadResult,
   concurrency = DIRECT_TRANSFER_CONCURRENCY,
+  signal?: AbortSignal,
 ): Promise<DownloadedRemoteArtifact> {
+  if (signal?.aborted) {
+    throw new HostError('RPC_CANCELLED');
+  }
   const totalChunks = Math.max(0, init.totalChunks);
   const chunks = new Array<Buffer>(totalChunks);
   let nextIndex = 0;
@@ -222,6 +226,10 @@ async function pullDownloadChunksConcurrently(
   const workerCount = Math.max(1, Math.min(concurrency, totalChunks));
   const runWorker = async (): Promise<void> => {
     while (firstError === undefined) {
+      if (signal?.aborted) {
+        if (firstError === undefined) firstError = new HostError('RPC_CANCELLED');
+        return;
+      }
       const index = nextIndex++;
       if (index >= totalChunks) return;
       try {
@@ -229,6 +237,10 @@ async function pullDownloadChunksConcurrently(
           transferId: init.transferId,
           index,
         });
+        if (signal?.aborted) {
+          if (firstError === undefined) firstError = new HostError('RPC_CANCELLED');
+          return;
+        }
         const buf = Buffer.from(part.dataB64, 'base64');
         const actualChunkHash = createHash('sha256').update(buf).digest('hex');
         if (part.sha256 && actualChunkHash !== part.sha256.toLowerCase()) {
@@ -304,13 +316,25 @@ export async function downloadAttachmentFromRemoteHost(
  */
 export async function downloadProjectFileFromRemoteHost(
   rpc: RemoteRpcClient,
-  input: { projectId: string; relPath: string; transport?: TransportMode | string; concurrency?: number },
+  input: {
+    projectId: string;
+    relPath: string;
+    transport?: TransportMode | string;
+    concurrency?: number;
+    signal?: AbortSignal;
+  },
 ): Promise<DownloadedRemoteArtifact> {
+  if (input.signal?.aborted) throw new HostError('RPC_CANCELLED');
   const init = await rpc.invoke<TransferInitDownloadResult>('projects.files.downloadInit', {
     projectId: input.projectId,
     relPath: input.relPath,
   });
-  return pullDownloadChunksConcurrently(rpc, init, input.concurrency ?? resolveTransferConcurrency(input.transport));
+  return pullDownloadChunksConcurrently(
+    rpc,
+    init,
+    input.concurrency ?? resolveTransferConcurrency(input.transport),
+    input.signal,
+  );
 }
 
 /**
@@ -328,8 +352,10 @@ export async function downloadWorkspaceFileFromRemoteHost(
     variant?: string;
     transport?: TransportMode | string;
     concurrency?: number;
+    signal?: AbortSignal;
   },
 ): Promise<DownloadedRemoteArtifact> {
+  if (input.signal?.aborted) throw new HostError('RPC_CANCELLED');
   const init = await rpc.invoke<TransferInitDownloadResult>('workspace.downloadInit', {
     botId: input.botId,
     ...(input.relativePath ? { relativePath: input.relativePath } : {}),
@@ -337,5 +363,10 @@ export async function downloadWorkspaceFileFromRemoteHost(
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(input.variant ? { variant: input.variant } : {}),
   });
-  return pullDownloadChunksConcurrently(rpc, init, input.concurrency ?? resolveTransferConcurrency(input.transport));
+  return pullDownloadChunksConcurrently(
+    rpc,
+    init,
+    input.concurrency ?? resolveTransferConcurrency(input.transport),
+    input.signal,
+  );
 }

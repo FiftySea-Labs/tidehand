@@ -2,77 +2,70 @@
 
 ## 1. Background & Problem Statement
 
-AI models frequently generate standalone or multi-file `.html` / `.htm` outputs (dashboards, interactive visualizations, slide decks, formatted reports, calculators, and prototypes) directly inside TideHand Projects and BOT Workspaces.
+AI models frequently generate standalone or multi-file `.html` / `.htm` outputs (dashboards, interactive visualizations, slide decks, illustrated assembly guides, formatted reports, calculators, and prototypes) directly inside TideHand Projects and BOT Workspaces.
 
-Previously, TideHand already provided zero-egress HTML sandboxing for chat `render_html_preview` blocks, chat attachments, and Library previews, but opening `.html` / `.htm` files directly in Projects and remote Workspaces had several gaps:
+Previously, TideHand provided zero-egress HTML sandboxing for chat `render_html_preview` blocks, chat attachments, Library previews, and initial direct `.html` rendering via Base64 asset inlining. However, opening multi-image or asset-rich `.html` files across Desktop, Remote Desktop, and Mobile exposed four structural bottlenecks:
 
-1. **Projects Desktop**: `.html` and `.htm` are classified as `tier: 'editable'` in `src/main/policy/project-scope.ts`, so `ProjectFileStage` routed them into `ProjectEditableDocView`, which fell back to raw `<pre>` source text whenever `isMarkdownFile` was `false`. The HTML branch inside `ProjectRichPreview` was unreachable for editable HTML files.
-2. **Projects Mobile & iPad**: `MobileProjectFileViewer` hit the same `tier === 'editable'` branch and fell through to unstyled plain `<Text>` because `.html`/`.htm` were neither Markdown nor in `CODE_EXTS`. Even the unreachable fallback in `MobileProjectRichPreview` disabled JavaScript (`javaScriptEnabled={false}`) and omitted theme CSS injection.
-3. **BOT Workspace Files (Remote Desktop & Modal Chrome)**: `WorkspaceFilePreviewModal` classified remote `.html`/`.htm` files as `'text'` instead of `'html'`, and local HTML previews embedded a card-framed `HtmlArtifactFrame` (with its own header and `720px` height cap) inside a modal that already had its own `Preview / Edit` controls.
-4. **Shared HTML File Rendering Limits**:
-   - `MAX_ARTIFACT_BYTES` (`512 KB`) in `src/main/desktop/artifact-sandbox.ts` was smaller than `readProjectFile` (`2 MiB` local / `1 MiB` remote), causing rich AI-generated HTML reports to fail with `ARTIFACT_TOO_LARGE`.
-   - Because sandboxed iframes intentionally omit `allow-same-origin` (`sandbox="allow-scripts allow-forms"`), relative local references (`./styles.css`, `./app.js`, `./assets/chart.png`) could not load inside the opaque (`null`) iframe origin.
-   - When AI-generated HTML referenced external CDNs (e.g. Tailwind CDN, Chart.js, Google Fonts), the zero-egress CSP blocked them silently without surfacing an explanation, a one-click browser escape hatch, or an ephemeral per-file opt-in.
-   - Projects toolbar PDF export (`projects.files.exportPdf`) only formatted Markdown files and did not support direct `.html`/`.htm` export.
+1. **Main-Process IPC Input Ceiling Mismatch**: `createActions()` in `src/main/desktop/actions.ts` enforced a flat `DEFAULT_MAX_STRING_CHARS = 800_000` ceiling for every IPC action except `attachments.stageFromData`, silently rejecting `artifactSandbox.registerView` (whose sandbox limit was `4 MiB`) and other legitimately large local payloads (`shareImage.renderPng`, `files.saveText`, `projects.files.write`, `projects.files.saveAsset`, `previewProtocol.registerDataUrl`) with `INVALID_INPUT`.
+2. **Swallowed Error Codes & Stale Fallback Copy**: `HtmlArtifactFrame` ignored the actual rejection code from `artifactSandbox.registerView` and always rendered a hardcoded legacy `"512 KB"` message without structured recovery actions (`Open in browser`, `Retry`, `View source`) or visibility into missing/skipped local assets.
+3. **Desktop Base64 IPC Round-Trip & Asset Truncation**: Local Desktop preview Base64-encoded local PNGs inside `projects.files.renderHtml`, sent multi-megabyte HTML over IPC to the renderer, and sent the same payload straight back over IPC to `artifactSandbox.registerView` while silently dropping assets over `1 MiB` or `4 MiB` total (and truncating `projects.files.exportPdf` HTML exports under the same tight cap).
+4. **Remote & Mobile Single-Frame Ceiling**: Under the `700 KiB` E2EE gateway frame ceiling, `projects.files.renderHtml` capped remote assets at `380 KiB` per file / `560 KiB` total, causing multi-image HTML documents to lose all local images on Remote Desktop and Mobile/iPad without progressive hydration.
 
 ## 2. Scope & Confirmed Product Decisions
 
-- **In scope**:
-  - Direct rendered preview + source editing + side-by-side Split live preview for `.html` / `.htm` files in **Projects** (Desktop, Mobile, iPad, and Remote hosts).
-  - Fixed remote detection and frameless stage rendering in **BOT Workspace Files** (`WorkspaceFilePreviewModal`).
-  - Host-side bounded relative asset inlining (`./style.css`, `./app.js`, `./img.png`, CSS `url(...)`) working identically across Local Desktop, Remote Desktop, and Mobile/iPad without relaxing iframe sandbox origin isolation.
-  - Default **Zero-Egress** CSP with quiet L1 external-resource detection bar, one-click external browser / share escape hatch, and an **ephemeral per-file** "Allow external static assets" toggle (never persisted; resets on file switch or unmount).
-  - Projects toolbar **Export PDF** for `.html` / `.htm` files on Local Desktop (reusing Electron's offscreen PDF renderer with bundled zero-egress HTML).
-  - Upgraded artifact sandbox capacity (`4 MiB` per view, `32 MiB` total FIFO memory cap) and aligned file preview text caps (`2 MiB` local / `1 MiB` remote for HTML).
+- **P0 — IPC Budget Alignment & Honest Error / Asset Surfacing**:
+  - Replace the single-action exemption in `src/main/desktop/actions.ts` with an explicit per-action budget map (`ACTION_MAX_STRING_CHARS`) aligned to each handler's documented domain ceiling while keeping `DEFAULT_MAX_STRING_CHARS = 800_000` for ordinary control-plane RPCs.
+  - Surface structured `HtmlArtifactFrame` L2 fallback cards distinguishing `ARTIFACT_TOO_LARGE` (`4 MiB` sandbox cap) from registration errors (`INVALID_INPUT`, `ARTIFACT_UNAVAILABLE`, etc.), removing hardcoded `"512 KB"` copy, and providing `Open in browser`, `View source`, and `Retry` actions.
+  - Surface a quiet L1 left-rail notice whenever local relative assets are missing, blocked, or skipped, with expandable details.
+- **P1 — Desktop Protocol-Served Local Assets (`tidehand-artifact://`) & PDF Export Parity**:
+  - Serve validated local relative HTML assets directly over Electron's `tidehand-artifact://sandbox/a/<viewId>/<assetId><ext>` protocol with per-view path-prefix CSP, `O_NOFOLLOW` + `dev`/`ino` TOCTOU checks, HTTP `206` Range streaming, `corsEnabled: true` (enabling `@font-face` and `<script type="module">` inside opaque sandboxed iframes), and `artifactSandbox.releaseView` cleanup.
+  - Add direct local registration actions `artifactSandbox.registerProjectFile` and `artifactSandbox.registerWorkspaceFile` (eliminating multi-MB Main -> Renderer -> Main IPC round-trips), extend the HTML rewriter to cover `srcset` and inline `style="url(...)"`, support up to `64` local assets (`25 MiB` each streamed from disk with zero main-process heap buffering), and raise `projects.files.exportPdf` HTML asset budgets to `6 MiB` per asset / `24 MiB` total.
+- **P2 — Remote Desktop & Mobile / iPad Full Coverage (`html-preview-v2`, Zero Native Changes / OTA-Safe)**:
+  - Advertise negotiated capability `html-preview-v2` with additive `deferredAssets`, `skippedAssets`, and `optimizedAssetCount` fields on `projects.files.renderHtml` and `workspace.previewFile` (gracefully downgrading on older Hosts).
+  - **Remote Desktop**: Bridge `artifactSandbox.registerProjectFile` / `registerWorkspaceFile` via `preferDeferredAssets: true` and mount `remote-lazy` entries under `tidehand-artifact://sandbox/a/<viewId>/<id>` backed by on-demand E2EE chunked downloads (`downloadProjectFileFromRemoteHost` / `downloadWorkspaceFileFromRemoteHost`) with single-flight deduplication and `hostId:principalId:aclVersion`-fenced caching.
+  - **Mobile & iPad (100% Pure JS/TS, OTA-Compatible)**:
+    - **Layer 2A (Adaptive Host Image Optimization)**: For remote callers, adaptively resize/encode oversized local raster images via the host `image-encoder` (`maxLongEdgePx: 1200`, alpha-preserving PNG or JPEG `q78 -> q66 -> q56`, SHA-256 disk-cached strictly under host `dataRoot`) so typical multi-image HTML documents render completely on frame 1 inside a single `<= 560 KiB` RPC.
+    - **Layer 2B (Progressive Deferred E2EE Hydration)**: Any remaining local assets (`<= 32` assets, `<= 10 MiB` each, `<= 16 MiB` mobile hydration budget) are emitted as `deferredAssets` with `data-th-deferred="<id>"` placeholders; Mobile renders text/layout immediately, shows a quiet L1 hydration progress rail, checks `hostId:principalId:aclVersion`-fenced local cache, pulls missing assets via existing E2EE chunked transfer (`projects.files.downloadInit` / `workspace.downloadInit`), and hydrates them inside `SandboxedWebView` via 512 KiB chunked `injectJavaScript` into `Blob` URLs (`URL.createObjectURL`, revoked on unload) across both `MobileProjectHtmlView` and `SimpleMediaPreviewModal`.
 - **Out of scope / unchanged**:
-  - Inline chat Markdown ` ```html ` fenced blocks keep their existing default-source behavior; ` ```html-preview ` continues defaulting to preview.
+  - Inline chat `render_html_preview` tool keeps its `512_000`-byte model tool-input cap; inline Markdown ` ```html ` blocks keep default-source behavior and ` ```html-preview ` continues defaulting to preview.
+  - Zero changes to Mobile native iOS/Android modules or Expo OTA fingerprint.
 
 ## 3. Security Model
 
-### 3.1 Default Zero-Egress Sandbox (Unchanged Invariant)
+### 3.1 Default Zero-Egress Sandbox & Per-View Path-Prefix CSP
 
-- Desktop iframes continue serving from isolated `tidehand-artifact://sandbox/<id>.html` with `sandbox="allow-scripts allow-forms"`, `referrerpolicy="no-referrer"`, HTTP `Content-Security-Policy: ARTIFACT_SANDBOX_CSP`, and prepended `DEVICE_SURFACE_GUARD_SCRIPT`.
-- Mobile WebViews continue using `SandboxedWebView` with `originWhitelist={['about:blank', 'data:*']}`, `domStorageEnabled={false}`, `allowFileAccess={false}`, `mixedContentMode="never"`, `onShouldStartLoadWithRequest={isArtifactNavigationAllowed}`, and prepended `buildSandboxedArtifactDocument`.
+- Desktop iframes remain strictly `sandbox="allow-scripts allow-forms"` (no `allow-same-origin`, `allow-top-navigation`, or `allow-popups`), `referrerpolicy="no-referrer"`, with prepended `DEVICE_SURFACE_GUARD_SCRIPT`.
+- Electron registers `tidehand-artifact` with `{ standard: true, secure: true, supportFetchAPI: false, corsEnabled: true, stream: true }`.
+- When a view has registered assets, its HTTP and `<meta>` CSP scope static subresources exclusively to its own view prefix `tidehand-artifact://sandbox/a/<viewId>/`:
+  - `default-src 'none'`
+  - `script-src 'unsafe-inline' tidehand-artifact://sandbox/a/<viewId>/`
+  - `style-src 'unsafe-inline' data: tidehand-artifact://sandbox/a/<viewId>/`
+  - `img-src data: blob: tidehand-artifact://sandbox/a/<viewId>/`
+  - `font-src data: tidehand-artifact://sandbox/a/<viewId>/`
+  - `media-src data: blob: tidehand-artifact://sandbox/a/<viewId>/`
+  - `connect-src 'none'`, `worker-src 'none'`, `frame-src 'none'`, `object-src 'none'`, `form-action 'none'`, `base-uri 'none'`, `webrtc 'block'`
+- Cross-view isolation is enforced by Chromium CSP3 path-prefix matching; unknown asset tokens return `404`; `/a/<viewId>/` never serves `.html`/`.htm`/`.xhtml`; SVG assets (`image/svg+xml`) always attach `Content-Security-Policy: default-src 'none'; sandbox`; local file reads open with `O_RDONLY | O_NOFOLLOW` and verify `fstat()` `dev`/`ino` against registration metadata to prevent TOCTOU symlink swaps.
+- Mobile WebViews keep `originWhitelist={['about:blank', 'data:*']}`, `domStorageEnabled={false}`, `allowFileAccess={false}`, `mixedContentMode="never"`, `connect-src 'none'`, and `onShouldStartLoadWithRequest={isArtifactNavigationAllowed}`, extending only `img-src` / `font-src` / `media-src` with `blob:` when deferred hydration is active.
 
 ### 3.2 Ephemeral "Allow External Static Assets" Mode (`allowExternalAssets: true`)
 
-When a user explicitly toggles the per-file switch after seeing the L1 external-resource notice:
+- Remains strictly ephemeral in component memory (`createSignal(false)` / `useState(false)`), resetting immediately on file switch, modal close, or unmount.
+- Appends `https:` only to `script-src`, `style-src`, `img-src`, `font-src`, and `media-src` while keeping `connect-src 'none'`, opaque origin, and egress guards intact.
 
-- **Strictly ephemeral**: stored only in component memory (`createSignal(false)` / `useState(false)`), immediately reset when navigating to another file, closing the modal, or unmounting. Never persisted in SQLite, settings, or `localStorage`.
-- **Bounded CSP (`ARTIFACT_EXTERNAL_ASSETS_CSP`)**:
-  - Permits **HTTPS-only** static subresources: `script-src 'unsafe-inline' https:`, `style-src 'unsafe-inline' data: https:`, `img-src data: https:`, `font-src data: https:`, `media-src data: https:`.
-  - **Still strictly blocks**: `default-src 'none'`, `connect-src 'none'` (`fetch`/`XHR`/`WebSocket`/`EventSource`/`sendBeacon` remain blocked in both CSP and `ARTIFACT_EGRESS_GUARD_BODY`), `worker-src 'none'`, `frame-src 'none'`, `object-src 'none'`, `form-action 'none'`, `base-uri 'none'`, `webrtc 'block'`, `sandbox="allow-scripts allow-forms"` (no `allow-same-origin`, `allow-top-navigation`, or `allow-popups`), and `Referrer-Policy: no-referrer`.
+### 3.3 Bounded Relative Asset Resolution & Cache Fencing
 
-### 3.3 Bounded Relative Asset Inlining
+Implemented across `src/main/domains/projects/html-asset-rewriter.ts`, `html-preview-bundle.ts`, and `html-remote-optimizer.ts`:
 
-Implemented in `src/main/domains/projects/html-preview-bundle.ts` (and reused for local workspace HTML files):
-
-- Resolves only relative asset paths (`./`, `../`, bare relative paths) against `dirname(relPath)`; skips `http:`, `https:`, `data:`, `blob:`, `mailto:`, `javascript:`, `#`, and protocol-relative `//`.
-- Every resolved path must pass `resolveSafeProjectPath` (or workspace `resolveSafePath`) + `excludedSubdirs` ACL enforcement + `isSensitiveWorkspacePath` + `isSensitiveCredentialPath` + `isZeroFloorProtectedPath`. Out-of-root, symlink-escaped, excluded, or sensitive targets are silently rejected without leaking absolute host paths.
-- Supported inline transforms:
-  - `<link rel="stylesheet" href="...">` -> `<style data-th-inlined="...">...</style>` (neutralizing `</style` breakout; one-level relative `url(...)` in CSS rewritten to `data:` URIs for allowed image/font types).
-  - `<script src="..."></script>` (`.js`/`.mjs` only) -> `<script data-th-inlined="...">...</script>` (neutralizing `</script` breakout).
-  - `<img src="...">`, `<source src="...">`, `<video poster="...">` (allowed image/SVG/media MIME types) -> `data:<mime>;base64,...`.
-- Hard budgets:
-  - Max `32` inlined local assets per document.
-  - Max `1 MiB` per individual local asset locally (`380 KiB` for remote callers).
-  - Max `4 MiB` total bundled HTML locally (`560 KiB` for remote callers, staying strictly below `gateway.ts`'s `700 KiB` plaintext frame ceiling after JSON escaping and metadata overhead).
-- Static external resource detector (`detectExternalHtmlResources`) performs a strict linear `O(N)` two-stage scan across `<script>`, subresource `<link>` rels, `<img>`, `<source>`, `<audio>`, `<video>`, `<iframe>`, `<embed>`, `<image>` (`src`/`href`/`poster`/`srcset`, ignoring `data-*`), and CSS `@import` / `url(...)` inside `<style>` blocks and `style="..."` attributes, returning `{ blockedExternalCount, blockedExternalOrigins }` (deduplicated hostnames, capped at 12).
+- Resolves only relative paths (`./`, `../`, bare relative paths) against `dirname(relPath)`; skips `http:`, `https:`, `data:`, `blob:`, `mailto:`, `javascript:`, `#`, and `//`.
+- Every resolved path passes `resolveSafeProjectPath` (or workspace containment) + `excludedSubdirs` ACL enforcement + `isSensitiveWorkspacePath` + `isSensitiveCredentialPath` + `isZeroFloorProtectedPath`. Rejected paths are classified as `blocked_path` without leaking absolute host paths.
+- Supports `<link rel="stylesheet">`, `<script src>` (`.js`/`.mjs`), `<img>`/`<source>` (`src` and `srcset`), `<video poster>`, CSS `url(...)` inside `<style>` blocks, external stylesheets, and inline `style="..."` attributes, while masking HTML comments, `<script>`, and `<style>` blocks and neutralizing `</style` / `</script` breakouts.
+- Remote Desktop and Mobile deferred asset caches are partitioned by `hostId:principalId:aclVersion:sha256` and immediately aborted/purged on host switch, disconnect, logout, or `acl.updated`.
 
 ## 4. API & RPC Contracts
 
-### 4.1 `projects.files.renderHtml`
+### 4.1 `projects.files.renderHtml` (Enhanced under `html-preview-v2`)
 
-- **Access**: Added to `PROJECT_READ_ACTIONS` (`project_read` ACL, respecting per-principal `excludedSubdirs`).
-- **Input**:
-
-  ```ts
-  {
-    projectId: string;
-    relPath: string;
-    draftHtml?: string; // optional unsaved draft for live Split preview
-  }
-  ```
+- **Input**: `{ projectId: string; relPath: string; draftHtml?: string; preferDeferredAssets?: boolean }`
 - **Output**:
 
   ```ts
@@ -85,60 +78,53 @@ Implemented in `src/main/domains/projects/html-preview-bundle.ts` (and reused fo
     inlinedAssetCount: number;
     inlinedRelPaths: string[];
     missingLocalAssets: string[];
+    skippedAssets?: Array<{
+      href: string;
+      reason: 'missing' | 'too_large' | 'budget_exceeded' | 'unsupported_type' | 'blocked_path';
+      bytes?: number;
+    }>;
+    deferredAssets?: Array<{
+      id: string;
+      relPath: string;
+      kind: 'image' | 'style' | 'script' | 'font' | 'media';
+      mimeType: string;
+      bytes: number;
+      sha256: string;
+    }>;
+    optimizedAssetCount?: number;
     blockedExternalCount: number;
     blockedExternalOrigins: string[];
   }
   ```
 
-### 4.2 `artifactSandbox.registerView` (Local Desktop IPC)
+### 4.2 Desktop Artifact Sandbox IPC (`artifactSandbox.*`)
 
-- **Input**: `{ html: string; themeCss?: string; allowExternalAssets?: boolean }`
-- **Behavior**: Registers bounded HTML up to `4 MiB` with `32 MiB` aggregate FIFO eviction (`MAX_STORED_ARTIFACTS = 32`). Each stored view remembers its `csp` header (`ARTIFACT_SANDBOX_CSP` vs `ARTIFACT_EXTERNAL_ASSETS_CSP`) and returns `{ id, url }`.
+- `artifactSandbox.registerView({ html, themeCss?, allowExternalAssets? })` -> `{ id, url }` (up to `4 MiB`, matched by `ACTION_MAX_STRING_CHARS` in `actions.ts`).
+- `artifactSandbox.registerProjectFile({ projectId, relPath, draftHtml?, themeCss?, allowExternalAssets? })` -> `{ id, url, relPath, name, bytes, protocolAssetCount, inlinedAssetCount, inlinedRelPaths, missingLocalAssets, skippedAssets, blockedExternalCount, blockedExternalOrigins, truncated }` (local direct registration; bridged to remote E2EE lazy serving on Remote Desktop).
+- `artifactSandbox.registerWorkspaceFile({ botId, relativePath?, fileToken?, sessionId?, draftHtml?, themeCss?, allowExternalAssets? })` -> same protocol-backed response for `WorkspaceFilePreviewModal`.
+- `artifactSandbox.releaseView({ id })` -> `{ released: boolean }` (explicit cleanup on unmount/file switch).
 
-### 4.3 `projects.files.exportPdf` (Local Desktop IPC)
+### 4.3 `projects.files.exportPdf`
 
-- Extended to detect `.html` / `.htm` files in `buildProjectExportHtmlFromDisk`: bundles relative local assets via `bundleProjectHtmlPreview` (zero-egress) and renders directly through `createElectronOffscreenRenderer().renderHtmlToPdf({ html, title, pageSize: 'A4', printBackground: true })`.
-
-### 4.4 `workspace.previewFile`
-
-- For `.html` / `.htm` files, runs the same bounded relative-asset inliner scoped to the BOT's authorized workspace root and attaches `blockedExternalCount` / `blockedExternalOrigins` to the preview payload.
+- Uses `maxSingleAssetBytes = 6 MiB` and `maxTotalBytes = 24 MiB` (up to `64` assets) when bundling `.html` / `.htm` files for local offscreen PDF export.
 
 ## 5. UX & Visual Architecture
 
-### 5.1 Projects Desktop (`ProjectFileStage`)
-
-- `.html` / `.htm` keep `tier: 'editable'` and enter a dedicated `isHtmlFile` workflow:
-  - **Toolbar**: `Preview | Split | Source` segmented control (when writable & full-width; `Preview | Source` when read-only or compact), `Reload`, `Export PDF` (local Desktop), plus existing `Mention in chat`, `Reveal in Finder`, `Open in external app`, and `Related conversations`.
-  - **Canvas**: Full-width `.project-doc-measure.is-wide`, frameless `HtmlArtifactFrame` (`variant="stage"`), auto-filling stage height (`min-height: 520px`, full-height in Split and Preview).
-  - **Split View**: CodeMirror 6 HTML editor on left + debounced (`250ms`) live bundled HTML preview on right.
-  - **External Resource Notice**: Calm L1 left-rail bar above the iframe only when `blockedExternalCount > 0`, showing blocked hostnames, an ephemeral `Allow external assets` toggle (`Revert to offline sandbox` when active), and a one-click `Open in browser` button on local Desktop.
-  - **Live Hot-Reload**: External/AI edits via `lastFsDelta` automatically refresh `fileQuery` and `htmlRenderQuery` when not dirty.
-
-### 5.2 BOT Workspace Files Desktop (`WorkspaceFilePreviewModal`)
-
-- Remote branch detects `.html` / `.htm` as `previewKind: 'html'` and defaults to `preview`.
-- Uses `HtmlArtifactFrame` with `variant="stage"`, removing duplicate card headers and `720px` clipping, and exposes the same ephemeral L1 external-resource bar when external CDNs are detected.
-
-### 5.3 Projects Mobile & iPad (`MobileProjectFileViewer`)
-
-- `.html` / `.htm` files render immediately in `MobileProjectHtmlView`:
-  - Full-height `SandboxedWebView` with `javaScriptEnabled={true}`, `buildMobileArtifactThemeCss(theme)`, `enableResizeBridge: true`, and dynamic height adjustment.
-  - Calls `projects.files.renderHtml` when supported by host (`supportsV2` / graceful fallback to `file.content` + client-side external URL detection on older hosts or offline cache).
-  - Viewer bar provides `Preview / Source` toggle, `Expand` (fullscreen sheet), `Edit` (when writable, with `Preview` draft toggle), and `Share`.
-  - Shows matching L1 external-resource bar with ephemeral `Allow external assets` toggle and `Share` action when external CDNs are present.
+- **Desktop Projects & Workspace Files**: Frameless `HtmlArtifactFrame` (`variant="stage"`) consumes protocol-backed `preRegisteredUrl` directly without sending multi-MB HTML back over IPC. Displays a quiet L1 rail only when external CDNs are blocked or local assets are missing/skipped, and a calm L2 error fallback card with exact reason/code (`ARTIFACT_TOO_LARGE` vs failure) plus `Open in browser`, `View source`, and `Retry`.
+- **Mobile & iPad (`MobileProjectHtmlView` & `SimpleMediaPreviewModal`)**: Frame 1 renders immediately with Layer 2A adaptively compressed images; when Layer 2B `deferredAssets` exist, displays a calm L1 hydration progress strip (`Loading local assets N/M`) with retry on transient network failure and zero broken-image flicker.
 
 ## 6. Failure Handling
 
-- **Oversized HTML (`> 4 MiB` local / `> 560 KiB` remote bundle)**: Gracefully shows bounded fallback notice with source view & `Open in browser` / `Share` action rather than crashing or hanging the renderer.
-- **Missing or blocked local asset**: Silently skipped (recorded in `missingLocalAssets`) without breaking document rendering or disclosing host paths.
-- **Older remote host without `projects.files.renderHtml`**: Mobile and Remote Desktop fall back seamlessly to rendering `file.content` directly with client-side external URL detection.
-- **External link clicks inside HTML**: Always intercepted via `artifact/open-link` with explicit confirmation bar on Desktop and `isArtifactNavigationAllowed` guard on Mobile.
+- **Oversized raw HTML (`> 4 MiB` local / `> 2 MiB` remote)**: Shows L2 fallback notice with exact limit, `View source`, and `Open in browser` / `Share`.
+- **Missing, blocked, or oversized local asset**: Never breaks rendering; recorded in `skippedAssets` and surfaced in the quiet L1 local-assets rail without revealing host paths.
+- **Transient remote asset transfer error**: Already-hydrated assets remain visible; failed items surface a compact `Retry` control in the L1 rail.
+- **Legacy remote hosts (without `html-preview-v2`)**: Seamlessly fall back to existing inline `projects.files.renderHtml` / `file.content`.
 
 ## 7. Acceptance Criteria
 
-1. Opening any `.html` / `.htm` file in Desktop Projects immediately renders it in a full-width frameless sandboxed stage, with `Preview | Split | Source` switching, CodeMirror 6 HTML editing, live Split preview, `Reload`, and `Export PDF` working cleanly.
-2. Opening any `.html` / `.htm` file in Mobile/iPad Projects renders it with interactive JS and host theme variables, supports `Preview / Source / Edit` toggling, and works offline/on older hosts via graceful fallback.
-3. Multi-file HTML referencing `./style.css`, `./app.js`, and `./img.png` renders styles, scripts, and images across Desktop, Remote Desktop, and Mobile while blocking path traversal, symlinks, `.env`, and `excludedSubdirs`.
-4. HTML referencing external CDNs stays strictly zero-egress by default, displays the L1 notice bar with hostnames, supports one-click external open, and loads HTTPS static assets only after the user enables the ephemeral per-file toggle (automatically resetting on file switch/unmount while keeping `connect-src 'none'` and opaque origin intact).
-5. Remote Desktop `WorkspaceFilePreviewModal` renders `.html` / `.htm` files directly without duplicate toolbars.
-6. `pnpm check:system-skills`, `pnpm check:i18n`, `pnpm check:terminology`, typecheck, and unit tests all pass.
+1. Calling `artifactSandbox.registerView` through `createActions` with a `3.5 MiB` HTML payload succeeds without `INVALID_INPUT`; payloads exceeding `4 MiB` display a structured L2 card referencing `4 MiB` (never `"512 KB"`) with `Open in browser` and `View source`.
+2. Opening a multi-image local `.html` file containing six `580 KiB–1.65 MiB` PNGs on Desktop Projects renders all 6 images at original resolution via `tidehand-artifact://sandbox/a/<viewId>/...` with `< 20 KiB` IPC payload, live Split editing, and full-image PDF export.
+3. Cross-view asset requests, directory traversal, `excludedSubdirs`, sensitive paths, TOCTOU symlink swaps, HTML smuggling under `/a/`, and outbound `fetch`/`XHR` are blocked by protocol validation and per-view CSP.
+4. On Remote Desktop, multi-image HTML files render all 6 images via on-demand E2EE chunked downloads with `hostId:principalId:aclVersion`-fenced caching purged on host switch/disconnect/ACL change.
+5. On Mobile/iPad, Layer 2A fits standard multi-image HTML into a single `<= 560 KiB` RPC for immediate frame-1 rendering, Layer 2B progressively hydrates overflow assets via chunked E2EE + `Blob` URLs inside `SandboxedWebView` across both Projects and Workspace previews, and native OTA fingerprint files remain completely untouched.
+6. All static quality gates (`biome`, `tsc`, `check:i18n`, `check:terminology`, `check:system-skills`, `check:theme`, `check:code-health`, `check:unused`, `check:agent-context`, `check:bundle-budget`) and Desktop/Renderer/Mobile test suites pass.

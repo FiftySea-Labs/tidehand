@@ -41,6 +41,9 @@ export const APPROVAL_RUN_SCOPE_CAPABILITY = 'approval-run-scope-v1';
 /** Capability advertised when host & client support unified chat/workspace local file resolution & multi-format preview (`workspace.resolveFile`, `workspace.previewFile`, `workspace.listDir`, `projects.files.resolve`, and chunked `workspace_file` download). */
 export const WORKSPACE_PREVIEW_CAPABILITY = 'workspace-preview-v1';
 
+/** Capability advertised when host & client support adaptive remote HTML image optimization and progressive deferred asset hydration (`deferredAssets`, `skippedAssets`, `preferDeferredAssets`). */
+export const HTML_PREVIEW_V2_CAPABILITY = 'html-preview-v2';
+
 /** Capability advertised when host & client support synced owner model picker preferences (`pickerPrefs` in `models.list`, `models.toggleFavorite`, and `models.recordRecent`). */
 export const MODEL_PICKER_PREFS_CAPABILITY = 'model-picker-prefs-v1';
 

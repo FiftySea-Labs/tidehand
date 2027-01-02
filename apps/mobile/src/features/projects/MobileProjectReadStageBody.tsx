@@ -25,6 +25,7 @@ import type { useProjectReaderViewport } from './useProjectReaderViewport';
 export function MobileProjectReadStageBody(props: {
   theme: MobileTheme;
   language: MobileLanguage;
+  scopeKey?: string;
   hostId?: string;
   projectId?: string;
   file: MobileProjectFileReadResult;
@@ -72,7 +73,11 @@ export function MobileProjectReadStageBody(props: {
   onTranscribeAudio?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
   onReadCompanionNotes?: (relPath: string) => Promise<MobileProjectFileReadResult | null>;
   onOpenCompanionNotes?: (relPath: string, exists: boolean) => void;
-  onDownloadProjectMedia?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
+  onDownloadProjectMedia?: (
+    relPath: string,
+    onProgress: (percent: number) => void,
+    cacheHint?: { sha256?: string; fileName?: string; signal?: AbortSignal },
+  ) => Promise<{ localUri: string; base64?: string }>;
   onLoadRichPreview?: (relPath: string, sheet?: string, chapter?: number) => Promise<MobileProjectRichPreviewResult>;
   onReadSpreadsheetSheet?: (relPath: string, sheetIndex?: number) => Promise<MobileProjectSpreadsheetSheetResult>;
   onReadSpreadsheetCell?: (
@@ -169,12 +174,14 @@ export function MobileProjectReadStageBody(props: {
               <MobileProjectHtmlView
                 theme={theme}
                 language={language}
+                scopeKey={props.scopeKey}
                 file={file}
                 rawHtml={file.content ?? ''}
                 isWide={props.isWide}
                 supportsV2={Boolean(props.supportsV2)}
                 isOnline={props.isOnline}
                 onRenderHtml={props.onRenderHtml}
+                onDownloadAsset={props.onDownloadProjectMedia}
                 onRenderedHtmlChange={props.onBundledHtmlChange}
                 onShareHtml={props.onShareHtml}
               />
@@ -272,12 +279,14 @@ export function MobileProjectReadStageBody(props: {
             <MobileProjectHtmlView
               theme={theme}
               language={language}
+              scopeKey={props.scopeKey}
               file={file}
               rawHtml={file.content ?? ''}
               isWide={props.isWide}
               supportsV2={Boolean(props.supportsV2)}
               isOnline={props.isOnline}
               onRenderHtml={props.onRenderHtml}
+              onDownloadAsset={props.onDownloadProjectMedia}
               onRenderedHtmlChange={props.onBundledHtmlChange}
               onShareHtml={props.onShareHtml}
             />
