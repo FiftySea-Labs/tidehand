@@ -10,15 +10,17 @@ interface UseProjectScreenKeyboardShortcutsParams {
   canHistoryForward?: boolean;
   onNewSession: () => void;
   onFocusFiles: () => void;
+  onOpenQuickSearch?: () => void;
+  onToggleLeftRail?: () => void;
   onCloseOpenedFile: () => void;
   onHistoryBack?: () => void;
   onHistoryForward?: () => void;
 }
 
 /**
- * Registers hardware keyboard shortcuts (new session, focus files/search, close tab Cmd+W,
- * and document history Cmd+[ / Cmd+]) for the Mobile/iPad Project detail screen while
- * respecting active modal scopes. Never binds unmodified Escape to close the active document.
+ * Registers hardware keyboard shortcuts (new session, Quick Open search, toggle project left rail `⌘\`,
+ * close tab `⌘W`, and document history `⌘[` / `⌘]`) while respecting active modal scopes.
+ * Never binds unmodified Escape to close the active document.
  */
 export function useProjectScreenKeyboardShortcuts(params: UseProjectScreenKeyboardShortcutsParams): void {
   useKeyCommand(
@@ -35,10 +37,24 @@ export function useProjectScreenKeyboardShortcuts(params: UseProjectScreenKeyboa
     'search',
     () => {
       if (hasActiveModalKeyScope()) return false;
+      if (params.useWideSplit && params.onOpenQuickSearch) {
+        params.onOpenQuickSearch();
+        return true;
+      }
       params.onFocusFiles();
       return true;
     },
     params.isFocused,
+  );
+
+  useKeyCommand(
+    'toggleSidebar',
+    () => {
+      if (hasActiveModalKeyScope() || !params.useWideSplit || !params.onToggleLeftRail) return false;
+      params.onToggleLeftRail();
+      return true;
+    },
+    params.isFocused && params.useWideSplit && Boolean(params.onToggleLeftRail),
   );
 
   useKeyCommand(

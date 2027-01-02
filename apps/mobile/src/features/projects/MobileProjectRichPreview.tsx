@@ -1,5 +1,5 @@
 import * as Clipboard from 'expo-clipboard';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Reicon } from '../../components/Reicon';
 import { HighlightedCodeText } from '../../components/rich-content/HighlightedCodeText';
@@ -43,34 +43,144 @@ export function buildSafeProjectHtmlPreview(
   });
 }
 
+function serializeCsvCells(headers: readonly string[], rows: ReadonlyArray<readonly string[]>): string {
+  const esc = (cell: string) => {
+    if (/[",\r\n]/.test(cell)) return `"${cell.replace(/"/g, '""')}"`;
+    return cell;
+  };
+  const lines = [headers.map((h) => esc(String(h ?? ''))).join(',')];
+  for (const row of rows) {
+    lines.push(headers.map((_, idx) => esc(String(row[idx] ?? ''))).join(','));
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 export function MobileProjectCsvView(props: {
   theme: MobileTheme;
   language: MobileLanguage;
   file: MobileProjectFileReadResult;
+  editable?: boolean;
+  onSaveCsvContent?: (nextCsvText: string) => Promise<boolean>;
 }) {
   const { theme, language, file } = props;
   const c = theme.colors;
-  const headers = file.csvPreview?.headers ?? [];
-  const rawRows = file.csvPreview?.rows ?? [];
+  const [headers, setHeaders] = useState<string[]>(() => [...(file.csvPreview?.headers ?? [])]);
+  const [rawRows, setRawRows] = useState<string[][]>(() => (file.csvPreview?.rows ?? []).map((r) => [...r]));
   const [filter, setFilter] = useState('');
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
+  const [undoSnapshot, setUndoSnapshot] = useState<{ headers: string[]; rows: string[][] } | null>(null);
+  const pendingLocalCommitsRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Clear undo snapshot only when switching to a different CSV file (never when our own save updates sha256).
+  useEffect(() => {
+    setUndoSnapshot(null);
+    pendingLocalCommitsRef.current = 0;
+  }, [file.relPath]);
+
+  // Auto-expire row-delete Undo button after 8 seconds so stale snapshots don't linger indefinitely.
+  useEffect(() => {
+    if (!undoSnapshot) return;
+    const timer = setTimeout(() => {
+      setUndoSnapshot(null);
+    }, 8000);
+    return () => clearTimeout(timer);
+  }, [undoSnapshot]);
+
+  useEffect(() => {
+    if (pendingLocalCommitsRef.current > 0) {
+      pendingLocalCommitsRef.current -= 1;
+      return;
+    }
+    setHeaders([...(file.csvPreview?.headers ?? [])]);
+    setRawRows((file.csvPreview?.rows ?? []).map((r) => [...r]));
+  }, [file.csvPreview?.headers, file.csvPreview?.rows, file.relPath, file.sha256]);
+
+  const canStructureEdit = Boolean(props.editable && !file.csvPreview?.truncated && props.onSaveCsvContent);
+
+  const commitTable = (
+    nextHeaders: string[],
+    nextRows: string[][],
+    prevSnapshot: { headers: string[]; rows: string[][] },
+    options?: { clearUndoOnFail?: boolean },
+  ) => {
+    setHeaders(nextHeaders);
+    setRawRows(nextRows);
+    const saveFn = props.onSaveCsvContent;
+    if (!saveFn) return;
+    pendingLocalCommitsRef.current += 1;
+    void Promise.resolve(saveFn(serializeCsvCells(nextHeaders, nextRows)))
+      .then((ok) => {
+        if (ok === false) {
+          pendingLocalCommitsRef.current = Math.max(0, pendingLocalCommitsRef.current - 1);
+          if (mountedRef.current) {
+            setHeaders(prevSnapshot.headers);
+            setRawRows(prevSnapshot.rows);
+            if (options?.clearUndoOnFail) setUndoSnapshot(null);
+          }
+        }
+      })
+      .catch(() => {
+        pendingLocalCommitsRef.current = Math.max(0, pendingLocalCommitsRef.current - 1);
+        if (mountedRef.current) {
+          setHeaders(prevSnapshot.headers);
+          setRawRows(prevSnapshot.rows);
+          if (options?.clearUndoOnFail) setUndoSnapshot(null);
+        }
+      });
+  };
+
+  const handleAddRow = () => {
+    if (!canStructureEdit) return;
+    const prev = { headers: [...headers], rows: rawRows.map((r) => [...r]) };
+    const blank = headers.map(() => '');
+    commitTable(headers, [...rawRows, blank], prev);
+  };
+
+  const handleAddColumn = () => {
+    if (!canStructureEdit) return;
+    const prev = { headers: [...headers], rows: rawRows.map((r) => [...r]) };
+    const nextColName = `Col ${headers.length + 1}`;
+    commitTable(
+      [...headers, nextColName],
+      rawRows.map((r) => [...r, '']),
+      prev,
+    );
+  };
+
+  const handleDeleteRow = (rowIndex: number) => {
+    if (!canStructureEdit) return;
+    const prev = { headers: [...headers], rows: rawRows.map((r) => [...r]) };
+    setUndoSnapshot(prev);
+    const nextRows = rawRows.filter((_, idx) => idx !== rowIndex);
+    commitTable(headers, nextRows, prev, { clearUndoOnFail: true });
+    mobileToast.info(tMobile(language, 'mobile.projects.csvRowDeletedUndo'));
+  };
 
   const filteredRows = useMemo(() => {
     const q = filter.trim().toLowerCase();
+    const indexed = rawRows.map((row, originalIndex) => ({ row, originalIndex }));
     const list = q
-      ? rawRows.filter((row) =>
+      ? indexed.filter(({ row }) =>
           row.some((cell) =>
             String(cell ?? '')
               .toLowerCase()
               .includes(q),
           ),
         )
-      : [...rawRows];
+      : indexed;
     if (sortCol !== null) {
       list.sort((a, b) => {
-        const av = String(a[sortCol] ?? '');
-        const bv = String(b[sortCol] ?? '');
+        const av = String(a.row[sortCol] ?? '');
+        const bv = String(b.row[sortCol] ?? '');
         const an = Number(av);
         const bn = Number(bv);
         const cmp = !Number.isNaN(an) && !Number.isNaN(bn) && av !== '' && bv !== '' ? an - bn : av.localeCompare(bv);
@@ -89,8 +199,9 @@ export function MobileProjectCsvView(props: {
   };
 
   const copyCsv = () => {
-    if (!file.content) return;
-    void Clipboard.setStringAsync(file.content).then(() => {
+    const body = file.content ?? serializeCsvCells(headers, rawRows);
+    if (!body) return;
+    void Clipboard.setStringAsync(body).then(() => {
       mobileToast.success(tMobile(language, 'mobile.projects.csvCopiedToast'));
     });
   };
@@ -111,6 +222,41 @@ export function MobileProjectCsvView(props: {
             style={[styles.filterInput, { color: c.text }]}
           />
         </View>
+        {canStructureEdit ? (
+          <>
+            <Pressable
+              onPress={handleAddRow}
+              style={[styles.ghostBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+            >
+              <Text style={[styles.ghostText, { color: c.text }]}>
+                {tMobile(language, 'mobile.projects.csvAddRow')}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={handleAddColumn}
+              style={[styles.ghostBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+            >
+              <Text style={[styles.ghostText, { color: c.text }]}>
+                {tMobile(language, 'mobile.projects.csvAddCol')}
+              </Text>
+            </Pressable>
+            {undoSnapshot ? (
+              <Pressable
+                onPress={() => {
+                  const snap = undoSnapshot;
+                  const current = { headers: [...headers], rows: rawRows.map((r) => [...r]) };
+                  setUndoSnapshot(null);
+                  commitTable(snap.headers, snap.rows, current);
+                }}
+                style={[styles.ghostBtn, { borderColor: c.border, backgroundColor: c.surfaceL2 }]}
+              >
+                <Text style={[styles.ghostText, { color: c.accent }]}>
+                  {tMobile(language, 'mobile.projects.fmtUndo')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </>
+        ) : null}
         {file.content ? (
           <Pressable
             onPress={copyCsv}
@@ -134,14 +280,24 @@ export function MobileProjectCsvView(props: {
                 </Text>
               </Pressable>
             ))}
+            {canStructureEdit ? <View style={{ width: 32 }} /> : null}
           </View>
-          {filteredRows.map((row, rIdx) => (
-            <View key={`r-${rIdx}`} style={[styles.tableRow, { borderBottomColor: c.border }]}>
-              {row.map((cell, cIdx) => (
+          {filteredRows.map(({ row, originalIndex }) => (
+            <View key={`r-${originalIndex}`} style={[styles.tableRow, { borderBottomColor: c.border }]}>
+              {headers.map((_, cIdx) => (
                 <Text key={`c-${cIdx}`} style={[styles.csvCell, styles.csvCellText, { color: c.text }]}>
-                  {cell}
+                  {row[cIdx] ?? ''}
                 </Text>
               ))}
+              {canStructureEdit ? (
+                <Pressable
+                  onPress={() => handleDeleteRow(originalIndex)}
+                  accessibilityLabel={tMobile(language, 'mobile.projects.csvDeleteRow')}
+                  style={{ width: 32, alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Reicon name="trash" color={c.muted} size={12} boxSize={16} />
+                </Pressable>
+              ) : null}
             </View>
           ))}
         </View>

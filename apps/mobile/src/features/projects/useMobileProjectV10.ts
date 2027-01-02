@@ -6,6 +6,7 @@
 import { Alert } from 'react-native';
 import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
+import type { ProjectPadRailTab, ProjectPadTopTab } from './layout/projectPadLayoutTypes';
 import type { MobileStructuredCaptureState } from './MobileProjectStructuredCaptureModal';
 import type {
   MobileProjectCaptureFieldSpec,
@@ -54,9 +55,11 @@ export function dispatchMobileProjectQuickAction(params: {
   activeEntity: { kind: 'bot' | 'group'; id: string } | null;
   setActiveEntity: (next: { kind: 'bot' | 'group'; id: string }) => void;
   setActiveSessionId: (next: string | undefined) => void;
-  setPadShowSplitChat: (next: boolean) => void;
+  setPadShowSplitChat?: (next: boolean) => void;
+  onExpandPadChat?: () => void;
   setPhoneTab: (tab: 'chat' | 'files' | 'flows' | 'tasks') => void;
-  setPadRailTab: (tab: 'files' | 'history' | 'flows' | 'tasks') => void;
+  setPadRailTab: (tab: ProjectPadRailTab) => void;
+  setPadTopTab?: (tab: ProjectPadTopTab) => void;
   setCaptureSheet: (sheet: { title: string; targetDir: string; text: string } | null) => void;
   setStructuredCapture?: (state: MobileStructuredCaptureState | null) => void;
   createProjectEntry: (p: {
@@ -97,7 +100,7 @@ export function dispatchMobileProjectQuickAction(params: {
     return;
   }
   if (dispatch.type === 'open_tasks') {
-    if (params.useWideSplit) params.setPadRailTab('tasks');
+    if (params.useWideSplit) params.setPadTopTab?.('schedules');
     else params.setPhoneTab('tasks');
     return;
   }
@@ -106,7 +109,7 @@ export function dispatchMobileProjectQuickAction(params: {
       void params.handleRunProjectFlow(dispatch.flowId);
       return;
     }
-    if (params.useWideSplit) params.setPadRailTab('flows');
+    if (params.useWideSplit) params.setPadTopTab?.('flows');
     else params.setPhoneTab('flows');
     return;
   }
@@ -118,27 +121,17 @@ export function dispatchMobileProjectQuickAction(params: {
       params.setActiveSessionId(undefined);
     }
   }
-  if (params.useWideSplit) params.setPadShowSplitChat(true);
-  else params.setPhoneTab('chat');
+  if (params.useWideSplit) {
+    params.setPadTopTab?.('home');
+    if (params.onExpandPadChat) params.onExpandPadChat();
+    else params.setPadShowSplitChat?.(true);
+  } else {
+    params.setPhoneTab('chat');
+  }
   setTimeout(() => params.onPrefillDraft(dispatch.prompt), 40);
 }
 
-export function buildMobileProjectTabOptions(language: MobileLanguage, pendingConsentCount: number) {
-  return {
-    phoneTabOptions: [
-      { value: 'chat' as const, label: tMobile(language, 'mobile.projects.tabChat') },
-      { value: 'files' as const, label: tMobile(language, 'mobile.projects.tabFiles') },
-      { value: 'flows' as const, label: tMobile(language, 'mobile.projects.tabFlows') },
-      { value: 'tasks' as const, label: tMobile(language, 'mobile.projects.tabTasks'), dot: pendingConsentCount > 0 },
-    ],
-    padRailOptions: [
-      { value: 'files' as const, label: tMobile(language, 'mobile.projects.railFiles') },
-      { value: 'history' as const, label: tMobile(language, 'mobile.projects.railConversations') },
-      { value: 'flows' as const, label: tMobile(language, 'mobile.projects.tabFlows') },
-      { value: 'tasks' as const, label: tMobile(language, 'mobile.projects.tabTasks'), dot: pendingConsentCount > 0 },
-    ],
-  };
-}
+export { buildMobileProjectTabOptions } from './projectLayoutAndAcl';
 
 export function isMobileProjectJournalVisible(
   detail: MobileProjectDetail | null,

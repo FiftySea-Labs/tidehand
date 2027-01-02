@@ -1,9 +1,5 @@
-import * as Clipboard from 'expo-clipboard';
-import * as FileSystem from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, Share, Text, View } from 'react-native';
-import { Reicon } from '../../components/Reicon';
-import type { MobileResolvedLocalImage } from '../../components/rich-content/MobileMarkdownImage';
+import { Alert, Share, View } from 'react-native';
 import type { MobileTextSelectionRequest } from '../../components/selection/MobileTextSelectionSheet';
 import { mobileToast } from '../../components/toast';
 import { hasActiveModalKeyScope } from '../keyboard/keyCommands';
@@ -14,13 +10,12 @@ import {
   stopMobileSpeechTts,
   useMobileSpeechTtsStore,
 } from '../media/mobileSpeechTts';
-import { shareFileSafely } from '../media/safeSharing';
 import { buildMobileSelectionActionPlan } from '../selection/selectionActionPlan';
 import type { MobileInlineSelectionContextValue } from '../selection/selectionContext';
 import { createModalTransitionController, type ModalTransitionController } from '../ui/modalTransition';
-import { translateForMobile, type MobileLanguage } from '../../i18n';
-import type { MobileTheme } from '../../theme/tokens';
+import { translateForMobile } from '../../i18n';
 import { isMobileAutoSaveEligibleFile, useMobileProjectAutoSavePref } from './editor/mobileAutoSavePref';
+import { resolveInitialMobileMarkdownDocMode, writeMobileDefaultMarkdownDocMode } from './editor/mobileDocModePref';
 import {
   deleteMobileProjectDraft,
   loadMobileProjectDraft,
@@ -30,198 +25,80 @@ import {
   refreshedDraftBase,
   showMobileUnsavedAlert,
 } from './editor/mobileDraftStore';
-import {
-  buildProjectShareCacheUri,
-  reconcileInPlaceSaveBaseline,
-  type MobileProjectSaveResult,
-} from './editor/mobileEditorDomainHelpers';
-import { MobileFrontmatterEditor, type MobilePropertyFieldSchema } from './editor/MobileFrontmatterEditor';
-import { type MobileEditorSelectionSnapshot, MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
-import { MobileProjectPdfView } from './MobileProjectPdfView';
-import { MobileProjectReadStageBody } from './MobileProjectReadStageBody';
+import { reconcileInPlaceSaveBaseline } from './editor/mobileEditorDomainHelpers';
+import { MobileFrontmatterEditor } from './editor/MobileFrontmatterEditor';
+import type { MobileEditorSelectionSnapshot } from './editor/MobileMarkdownEditor';
+import { MobileProjectDocStageSplitBody } from './MobileProjectDocStageSplitBody';
+import { MobileProjectPrimaryStageContent } from './MobileProjectPrimaryStageContent';
 import { MobileProjectViewerOverlays } from './MobileProjectViewerOverlays';
+import type { MobilePdfViewMode } from './mobilePdfLayoutHelpers';
+import type { MobileProjectFileViewerProps } from './mobileProjectFileViewerTypes';
 import {
   MobileProjectBreadcrumbHeader,
   type MobileAutoSaveVisualState,
   type MobileDocViewMode,
 } from './navigation/MobileProjectBreadcrumbHeader';
 import { MobileProjectTabsBar } from './navigation/MobileProjectTabsBar';
-import type { MobileProjectDocTab } from './navigation/useMobileProjectTabs';
-import type {
-  MobileProjectBacklinkEntry,
-  MobileProjectConversationSummary,
-  MobileProjectDirResponse,
-  MobileProjectFileReadResult,
-  MobileProjectFrontmatterValue,
-} from './projectClient';
+import type { MobileProjectFrontmatterValue } from './projectClient';
 import {
   formatProjectWikiLinksForPreview,
   joinProjectFrontmatter,
   splitProjectFrontmatter,
   stripProjectFrontmatter,
 } from './projectMarkdownHelpers';
-import {
-  buildStandaloneProjectExportHtml,
-  isProjectAudioExt,
-  isProjectCodeExt,
-  isProjectHtmlExt,
-  isProjectImageExt,
-  type MobileProjectHtmlRenderResult,
-  type MobileProjectOcrPdfPagesResult,
-  type MobileProjectPdfAnnotation,
-  type MobileProjectPdfHighlightColor,
-  type MobileProjectPdfHighlightRect,
-  type MobileProjectPdfInfoResult,
-  type MobileProjectRichPreviewResult,
-  type MobileProjectSpreadsheetCellReadResult,
-  type MobileProjectSpreadsheetEditCellResult,
-  type MobileProjectSpreadsheetSheetResult,
-} from './projectMediaClient';
+import { isProjectAudioExt, isProjectCodeExt, isProjectHtmlExt, isProjectImageExt } from './projectMediaClient';
 import { projectMobileViewStyles as styles } from './projectMobileViewStyles';
 import type { ExtractSelectionSnapshot } from './selection/MobileProjectDocSelectionSheet';
+import {
+  copyProjectMarkdownToClipboard,
+  exportAndShareProjectHtml,
+  exportAndShareProjectMarkdown,
+} from './shareProjectDocumentHelper';
 import { useProjectReaderViewport } from './useProjectReaderViewport';
+import { MobileProjectContextRail } from './workbench/MobileProjectContextRail';
+import { MobileProjectDailyNavBar } from './workbench/MobileProjectDailyNavBar';
+import * as Clipboard from 'expo-clipboard';
+import { Pressable, Text } from 'react-native';
+import { Reicon } from '../../components/Reicon';
 
 const AUTO_SAVE_DEBOUNCE_MS = 1500;
 
-export function MobileProjectFileViewer(props: {
-  theme: MobileTheme;
-  language: MobileLanguage;
-  scopeKey?: string;
-  hostId?: string;
-  projectId?: string;
-  projectName?: string;
-  file: MobileProjectFileReadResult;
-  tabs?: readonly MobileProjectDocTab[];
-  canHistoryBack?: boolean;
-  canHistoryForward?: boolean;
-  historyBackName?: string;
-  historyForwardName?: string;
-  onHistoryBack?: () => void;
-  onHistoryForward?: () => void;
-  onSelectTab?: (relPath: string) => void;
-  onCloseTab?: (relPath: string) => void;
-  onListDir?: (relDir: string) => Promise<MobileProjectDirResponse>;
-  onOpenFolderView?: (relDir: string) => void;
-  onRevealInTree?: (relPath: string) => void;
-  onCreateInDir?: (relDir: string) => void;
-  onRenameCurrentFile?: () => void;
-  onQuoteCurrentDocInChat?: () => void;
-  padShowSplitChat?: boolean;
-  floatingChatClearance?: boolean;
-  dailyNoteEnabled?: boolean;
-  onExtractSelectionToNewNote?: (params: {
-    parentRelDir: string;
-    fileName: string;
-    content: string;
-  }) => Promise<{ relPath: string } | null>;
-  onAppendSelectionToDaily?: (selectedText: string) => Promise<void>;
-  onFactCheckSelection?: (selectedText: string) => void;
-  transcribeProgress?: {
-    relPath: string;
-    completedSegments: number;
-    totalSegments: number;
-    percent: number;
-  };
-  schemaFields?: readonly MobilePropertyFieldSchema[];
-  backlinks?: MobileProjectBacklinkEntry[];
-  offlineCached?: boolean;
-  relatedConversations: MobileProjectConversationSummary[];
-  canEdit: boolean;
-  canInsertImage?: boolean;
-  supportsV2?: boolean;
-  supportsV9?: boolean;
-  isOnline?: boolean;
-  uploadingImage?: boolean;
-  isOwner?: boolean;
-  isWide?: boolean;
-  isFocused?: boolean;
-  saving: boolean;
-  resetEditSeq?: number;
-  targetPage?: number;
-  targetPageSeq?: number;
-  targetLine?: number;
-  targetLineEnd?: number;
-  targetLineSeq?: number;
-  splitToggleLabel?: string;
-  onToggleSplit?: () => void;
-  onBack: () => void;
-  onSaveContent: (content: string, baseSha256: string) => Promise<boolean | MobileProjectSaveResult>;
-  onRegisterLeaveGuard?: (guard: ((proceed: () => void) => void) | null) => void;
-  onPatchFrontmatter?: (
-    patch: Record<string, MobileProjectFrontmatterValue | null>,
-    targetRelPath?: string,
-  ) => Promise<boolean | undefined>;
-  onPickInsertImage?: (source: 'camera' | 'photos') => Promise<string | null>;
-  onResolveLocalImage?: (path: string) => Promise<MobileResolvedLocalImage | null>;
-  onOpenDraftConflict?: (localDraft: string) => void;
-  onDirtyChange?: (dirty: boolean) => void;
-  onToggleTaskCheckbox?: (taskIndex: number) => void;
-  onOpenCompanionNotes?: (relPath: string, exists: boolean) => void;
-  onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
-  onDownloadProjectMedia?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
-  onLoadPdfInfo?: (relPath: string) => Promise<MobileProjectPdfInfoResult>;
-  pdfAnnotations?: readonly MobileProjectPdfAnnotation[];
-  onCreatePdfHighlight?: (params: {
-    page: number;
-    quote: string;
-    rects: MobileProjectPdfHighlightRect[];
-    color: MobileProjectPdfHighlightColor;
-  }) => Promise<void>;
-  onUpdatePdfHighlight?: (
-    ann: MobileProjectPdfAnnotation,
-    patch: { color?: MobileProjectPdfHighlightColor; note?: string; syncToCompanionNotes?: boolean },
-  ) => Promise<void>;
-  onDeletePdfHighlight?: (ann: MobileProjectPdfAnnotation) => Promise<void>;
-  onOcrPdfPages?: (relPath: string, pages: number[]) => Promise<MobileProjectOcrPdfPagesResult>;
-  onExtractPdfTableWithAi?: (relPath: string, page: number) => void;
-  onAskPdfPrompt?: (prompt: string) => void;
-  onAnalyzeImage?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
-  onTranscribeAudio?: (relPath: string) => Promise<{ companionNotesRelPath: string }>;
-  onLoadRichPreview?: (relPath: string, sheet?: string, chapter?: number) => Promise<MobileProjectRichPreviewResult>;
-  onReadSpreadsheetSheet?: (relPath: string, sheetIndex?: number) => Promise<MobileProjectSpreadsheetSheetResult>;
-  onReadSpreadsheetCell?: (
-    relPath: string,
-    sheetIndex: number,
-    row: number,
-    col: number,
-  ) => Promise<MobileProjectSpreadsheetCellReadResult>;
-  onEditSpreadsheetCell?: (params: {
-    relPath: string;
-    sheetIndex: number;
-    row: number;
-    col: number;
-    input: string;
-    expectedSha256: string;
-  }) => Promise<MobileProjectSpreadsheetEditCellResult>;
-  onRenderHtml?: (relPath: string, draftHtml?: string) => Promise<MobileProjectHtmlRenderResult>;
-  onSearchWikiTargets?: (query: string) => Promise<Array<{ relPath: string; title: string }>>;
-  onRunAiInlineEdit?: (params: {
-    relPath: string;
-    selectionText: string;
-    instruction: string;
-    prefixContext?: string;
-    suffixContext?: string;
-    requestId: string;
-  }) => Promise<{ rewrittenText: string }>;
-  onCancelAiInlineEdit?: (requestId: string) => Promise<void>;
-  onAskAiSelection?: (selectedText: string) => void;
-  onReadCompanionNotes?: (relPath: string) => Promise<MobileProjectFileReadResult | null>;
-  onSaveCompanionNotes?: (
-    relPath: string,
-    content: string,
-    expectedSha256?: string,
-  ) => Promise<boolean | { ok: boolean; sha256?: string; content?: string }>;
-  onOpenPdfCitation?: (cite: { fileName?: string; page: number; endPage?: number }) => void;
-  onOpenWikiLink?: (target: string) => void;
-  onOpenLinkedFile?: (relPath: string) => void;
-  onOpenSiblingFile?: (relPath: string) => void;
-  onSelectConversation: (conv: MobileProjectConversationSummary) => void;
-}) {
+export function MobileProjectFileViewer(props: MobileProjectFileViewerProps) {
   const { theme, language, file } = props;
   const c = theme.colors;
   const t = translateForMobile(language);
 
-  const [docMode, setDocMode] = useState<MobileDocViewMode>('read');
+  const isMarkdown = file.ext === '.md' || file.ext === '.markdown';
+  const isHtml = isProjectHtmlExt(file.ext);
+  const isPdf = file.ext.toLowerCase() === '.pdf';
+  const isCsv = Boolean(file.csvPreview);
+  const isAudio = isProjectAudioExt(file.ext);
+  const isImage = Boolean(file.dataUrl) || isProjectImageExt(file.ext);
+  const isCode = !isMarkdown && !file.csvPreview && isProjectCodeExt(file.ext);
+  const isOnline = props.isOnline ?? !props.offlineCached;
+  const csvTruncated = Boolean(file.csvPreview?.truncated);
+
+  const editable =
+    !props.offlineCached &&
+    props.canEdit &&
+    file.capability.editable &&
+    file.capability.tier === 'editable' &&
+    !csvTruncated &&
+    (props.isOwner === true || !file.capability.aiReadOnly);
+
+  const computeDefaultMode = useCallback(
+    () =>
+      resolveInitialMobileMarkdownDocMode({
+        isPadWorkbench: Boolean(props.isWide),
+        isMarkdown,
+        editable,
+        canSplitEditor: Boolean(props.isWide && !props.padShowSplitChat && !props.secondaryRelPath),
+      }),
+    [editable, isMarkdown, props.isWide, props.padShowSplitChat, props.secondaryRelPath],
+  );
+
+  const [docMode, setDocMode] = useState<MobileDocViewMode>(() => computeDefaultMode());
+  const [pdfHeaderMode, setPdfHeaderMode] = useState<MobilePdfViewMode>('source');
   const [htmlSourceMode, setHtmlSourceMode] = useState(false);
   const bundledHtmlRef = useRef<string | null>(null);
   const [draft, setDraft] = useState(file.content ?? '');
@@ -283,12 +160,12 @@ export function MobileProjectFileViewer(props: {
     }
   }, [props.isFocused]);
 
-  // Smoothly converge `split` mode to `live` if iPad shrinks to compact or opens right-hand split chat on 11-inch width.
+  // Smoothly converge `split` mode to `live` if iPad shrinks to compact, opens right-hand split chat, or opens dual-doc comparison.
   useEffect(() => {
-    if (docMode === 'split' && (!props.isWide || props.padShowSplitChat)) {
+    if (docMode === 'split' && (!props.isWide || props.padShowSplitChat || Boolean(props.secondaryRelPath))) {
       setDocMode('live');
     }
-  }, [docMode, props.isWide, props.padShowSplitChat]);
+  }, [docMode, props.isWide, props.padShowSplitChat, props.secondaryRelPath]);
 
   const runAfterMoreSheetDismiss = (action: () => void) => {
     moreModalTransitionRef.current?.scheduleAfterDismiss(action);
@@ -314,7 +191,8 @@ export function MobileProjectFileViewer(props: {
         clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
       }
-      setDocMode('read');
+      setDocMode(computeDefaultMode());
+      setPdfHeaderMode('source');
       setHtmlSourceMode(false);
       bundledHtmlRef.current = null;
       draftRef.current = disk.content;
@@ -335,23 +213,6 @@ export function MobileProjectFileViewer(props: {
       setDraft(disk.content);
     }
   }, [file.relPath, file.sha256, file.content, props.resetEditSeq, editing]);
-
-  const isMarkdown = file.ext === '.md' || file.ext === '.markdown';
-  const isHtml = isProjectHtmlExt(file.ext);
-  const isPdf = file.ext.toLowerCase() === '.pdf';
-  const isAudio = isProjectAudioExt(file.ext);
-  const isImage = Boolean(file.dataUrl) || isProjectImageExt(file.ext);
-  const isCode = !isMarkdown && !file.csvPreview && isProjectCodeExt(file.ext);
-  const isOnline = props.isOnline ?? !props.offlineCached;
-  const csvTruncated = Boolean(file.csvPreview?.truncated);
-
-  const editable =
-    !props.offlineCached &&
-    props.canEdit &&
-    file.capability.editable &&
-    file.capability.tier === 'editable' &&
-    !csvTruncated &&
-    (props.isOwner === true || !file.capability.aiReadOnly);
 
   // If permissions are dynamically downgraded (`editable` becomes false), return cleanly to `read`.
   useEffect(() => {
@@ -505,54 +366,28 @@ export function MobileProjectFileViewer(props: {
   }).current;
 
   const handleShareHtmlDoc = () => {
-    if (!isHtml || !FileSystem.cacheDirectory) return;
+    if (!isHtml) return;
     const rawContent = editing ? draft : (bundledHtmlRef.current ?? file.content ?? '');
-    const stem = file.name.replace(/\.html?$/i, '') || 'page';
-    void (async () => {
-      try {
-        const uri = buildProjectShareCacheUri(FileSystem.cacheDirectory!, stem, 'page', 'html');
-        await FileSystem.writeAsStringAsync(uri, rawContent, { encoding: FileSystem.EncodingType.UTF8 });
-        const shared = await shareFileSafely(uri, { mimeType: 'text/html', dialogTitle: file.name });
-        if (!shared.ok && shared.reason !== 'busy') {
-          mobileToast.error(shared.reason || t('mobile.projects.exportShare'));
-        }
-      } catch (err) {
-        mobileToast.error(err instanceof Error ? err.message : String(err));
-      }
-    })();
+    void exportAndShareProjectHtml({
+      rawContent,
+      fileName: file.name,
+      fallbackErrorLabel: t('mobile.projects.exportShare'),
+    });
   };
 
-  const shareMarkdownFormat = async (format: 'md' | 'html') => {
-    if (!isMarkdown || !FileSystem.cacheDirectory) return;
-    const rawContent = editing ? draft : (file.content ?? '');
-    const stem = file.name.replace(/\.(md|markdown)$/i, '') || 'document';
-    try {
-      const ext = format === 'html' ? 'html' : 'md';
-      const mime = format === 'html' ? 'text/html' : 'text/markdown';
-      const body =
-        format === 'html'
-          ? buildStandaloneProjectExportHtml(stem, rawContent, { text: c.text, background: c.background })
-          : rawContent;
-      const uri = buildProjectShareCacheUri(FileSystem.cacheDirectory, stem, 'document', ext);
-      await FileSystem.writeAsStringAsync(uri, body, { encoding: FileSystem.EncodingType.UTF8 });
-      const shared = await shareFileSafely(uri, { mimeType: mime, dialogTitle: `${stem}.${ext}` });
-      if (!shared.ok && shared.reason !== 'busy') {
-        mobileToast.error(shared.reason || t('mobile.projects.exportShare'));
-      }
-    } catch (err) {
-      mobileToast.error(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const shareMarkdownFormat = (format: 'md' | 'html') =>
+    isMarkdown
+      ? exportAndShareProjectMarkdown({
+          rawContent: editing ? draft : (file.content ?? ''),
+          fileName: file.name,
+          format,
+          colors: { text: c.text, background: c.background },
+          fallbackErrorLabel: t('mobile.projects.exportShare'),
+        })
+      : Promise.resolve();
 
   const handleCopyMarkdownDoc = () => {
-    const rawContent = editing ? draft : (file.content ?? '');
-    void Clipboard.setStringAsync(rawContent)
-      .then(() => {
-        mobileToast.success(t('mobile.projects.copiedMarkdownToast'));
-      })
-      .catch((err) => {
-        mobileToast.error(err instanceof Error ? err.message : String(err));
-      });
+    copyProjectMarkdownToClipboard(editing ? draft : (file.content ?? ''), t('mobile.projects.copiedMarkdownToast'));
   };
 
   const effectiveFrontmatter = editing && isMarkdown && dirty ? parseMobileDraftFrontmatter(draft) : file.frontmatter;
@@ -565,7 +400,6 @@ export function MobileProjectFileViewer(props: {
   const displayProse = isMarkdown ? formatProjectWikiLinksForPreview(rawDisplayProse) : rawDisplayProse;
   const viewport = useProjectReaderViewport(file, language, displayProse, editing);
   const autoStart = useRef(file.focusNewMarkdown === true);
-  const cardL2 = [styles.cardL2, { backgroundColor: c.surfaceL2, borderColor: c.border }];
   const snippetTarget =
     props.hostId && props.projectId && props.isFocused !== false
       ? { hostId: props.hostId, projectId: props.projectId, relPath: file.relPath }
@@ -699,6 +533,9 @@ export function MobileProjectFileViewer(props: {
   const handleChangeDocMode = useCallback(
     (nextMode: MobileDocViewMode) => {
       if (nextMode === docMode) return;
+      if (props.isWide && isMarkdown) {
+        writeMobileDefaultMarkdownDocMode(nextMode);
+      }
       if (nextMode === 'read') {
         if (!dirtyRef.current) {
           setDocMode('read');
@@ -774,6 +611,15 @@ export function MobileProjectFileViewer(props: {
     },
     docShortcutsActive && isMarkdown,
   );
+  useKeyCommand(
+    'toggleOutline',
+    () => {
+      if (hasActiveModalKeyScope() || !props.isWide || !props.onToggleContextRail) return false;
+      props.onToggleContextRail();
+      return true;
+    },
+    Boolean(props.isFocused !== false && props.isWide && props.onToggleContextRail),
+  );
 
   const parentRelDir = useMemo(() => {
     const slash = file.relPath.lastIndexOf('/');
@@ -836,6 +682,25 @@ export function MobileProjectFileViewer(props: {
     };
   }, [canAppendDaily, canAskInChat, canExtract, file.name, isMarkdown, isOnline, language, openExtractModal, props, t]);
 
+  const dailyNavNode =
+    isMarkdown && props.dailyNoteEnabled && props.supportsV10 ? (
+      <MobileProjectDailyNavBar
+        theme={theme}
+        language={language}
+        projectId={props.projectId}
+        relPath={file.relPath}
+        dailyEnabled={props.dailyNoteEnabled}
+        supportsV10={props.supportsV10}
+        isOnline={isOnline}
+        canEdit={editable}
+        onOpenRelPath={(rel) => props.onOpenLinkedFile?.(rel)}
+        onMutatedAndReload={() => {
+          void props.onRefreshDir?.();
+          props.onReloadCurrentFile?.();
+        }}
+      />
+    ) : null;
+
   const frontmatterNode =
     isMarkdown && props.onPatchFrontmatter ? (
       <MobileFrontmatterEditor
@@ -850,8 +715,9 @@ export function MobileProjectFileViewer(props: {
       />
     ) : null;
 
+  // Omit the bottom backlinks footer on Pad (`isWide`) where the right Document Context Rail owns backlinks/context.
   const backlinksFooterNode =
-    isMarkdown && (props.backlinks?.length ?? 0) > 0 ? (
+    !props.isWide && isMarkdown && (props.backlinks?.length ?? 0) > 0 ? (
       <View style={styles.backlinksQuietWrap}>
         <Pressable onPress={() => setBacklinksExpanded((v) => !v)} hitSlop={6} style={styles.backlinksTrigger}>
           <Reicon name={backlinksExpanded ? 'chevronDown' : 'chevronRight'} color={c.muted} size={12} boxSize={14} />
@@ -880,15 +746,187 @@ export function MobileProjectFileViewer(props: {
 
   const bottomSafeClearance = props.floatingChatClearance ? 76 : 36;
   const splitDraft = isMarkdown ? splitProjectFrontmatter(draft) : { frontmatterBlock: '', body: draft };
+  const activeMarkdownBody = editing ? splitDraft.body : rawDisplayProse;
+
+  const handleSaveCsvStructure = useCallback(
+    async (nextCsvText: string): Promise<boolean> => {
+      if (!editable) return false;
+      const prevContent = draftRef.current;
+      draftRef.current = nextCsvText;
+      setDraft(nextCsvText);
+      try {
+        const res = await props.onSaveContent(nextCsvText, base.current.sha256);
+        const ok = typeof res === 'object' ? res.ok : Boolean(res);
+        if (ok && mountedRef.current) {
+          const savedSha = typeof res === 'object' && res.ok ? res.sha256 : (file.sha256 ?? base.current.sha256);
+          base.current = { content: nextCsvText, sha256: savedSha };
+          setConfirmedDiskContent(nextCsvText);
+          return true;
+        }
+        if (mountedRef.current) {
+          draftRef.current = prevContent;
+          setDraft(prevContent);
+        }
+        return false;
+      } catch {
+        if (mountedRef.current) {
+          draftRef.current = prevContent;
+          setDraft(prevContent);
+        }
+        return false;
+      }
+    },
+    [editable, file.sha256, props],
+  );
+
+  const contextRailNode =
+    props.isWide && (props.showDockedContextRail || props.showContextAsSheet) ? (
+      <MobileProjectContextRail
+        theme={theme}
+        language={language}
+        projectId={props.projectId}
+        relPath={file.relPath}
+        markdownContent={activeMarkdownBody}
+        isMarkdown={isMarkdown}
+        supportsV10={Boolean(props.supportsV10)}
+        isOnline={isOnline}
+        canEdit={editable}
+        fsRevision={props.fsRevision}
+        width={props.contextRailWidth ?? 224}
+        asSheet={Boolean(props.showContextAsSheet)}
+        visible
+        fallbackBacklinks={props.backlinks}
+        onClose={() => props.onToggleContextRail?.()}
+        onJumpHeading={(h) => {
+          if (editing) {
+            setJumpToOffset({ offset: h.offset, length: h.title.length, seq: Date.now() });
+          } else {
+            const totalLines = Math.max(1, activeMarkdownBody.split('\n').length - 1);
+            viewport.scrollToRatio(h.lineIndex / totalLines);
+          }
+        }}
+        onOpenFile={(rel, line) => {
+          if (line && props.onOpenFileAtLine) props.onOpenFileAtLine(rel, line);
+          else props.onOpenLinkedFile?.(rel);
+        }}
+        onCreateOrOpenWikiTarget={(target) => props.onOpenWikiLink?.(target)}
+        onMutated={() => props.onReloadCurrentFile?.()}
+      />
+    ) : null;
+
+  const primaryStageBody = (
+    <MobileProjectPrimaryStageContent
+      theme={theme}
+      language={language}
+      hostId={props.hostId}
+      projectId={props.projectId}
+      file={file}
+      isWide={props.isWide}
+      isOnline={isOnline}
+      offlineCached={props.offlineCached}
+      editable={editable}
+      editing={editing}
+      canEdit={props.canEdit}
+      isOwner={props.isOwner}
+      supportsV2={props.supportsV2}
+      supportsV9={props.supportsV9}
+      isPdf={isPdf}
+      isMarkdown={isMarkdown}
+      isHtml={isHtml}
+      isCode={isCode}
+      isImage={isImage}
+      isAudio={isAudio}
+      docMode={docMode}
+      pdfHeaderMode={pdfHeaderMode}
+      onChangePdfHeaderMode={setPdfHeaderMode}
+      pdfNotesWidth={props.pdfNotesWidth}
+      onChangePdfNotesWidth={props.onChangePdfNotesWidth}
+      htmlSourceMode={htmlSourceMode}
+      showRelated={showRelated}
+      relatedConversations={props.relatedConversations}
+      displayProse={displayProse}
+      splitDraftBody={splitDraft.body}
+      bottomSafeClearance={bottomSafeClearance}
+      firstInput={firstInput}
+      onClearFirstInput={() => setFirstInput(false)}
+      snippetTarget={snippetTarget}
+      canInsertImage={props.canInsertImage}
+      canAiInlineEdit={Boolean(props.supportsV2 && isOnline && props.onRunAiInlineEdit && isMarkdown)}
+      uploadingImage={props.uploadingImage}
+      jumpToOffset={jumpToOffset}
+      targetPage={props.targetPage}
+      targetPageSeq={props.targetPageSeq}
+      targetLine={props.targetLine}
+      targetLineEnd={props.targetLineEnd}
+      targetLineSeq={props.targetLineSeq}
+      transcribeProgress={props.transcribeProgress}
+      viewport={viewport}
+      readingSelectionCtx={readingSelectionCtx}
+      dailyNavNode={dailyNavNode}
+      frontmatterNode={frontmatterNode}
+      backlinksFooterNode={backlinksFooterNode}
+      pdfAnnotations={props.pdfAnnotations}
+      onConfirmSelectRelatedFromPdf={(conv) =>
+        confirmLeaveOrAction(() => {
+          setPdfNotesDirty(false);
+          props.onSelectConversation(conv);
+        })
+      }
+      onSelectConversation={props.onSelectConversation}
+      onEditorBodyChange={(nextBody) =>
+        handleDraftChange(isMarkdown ? joinProjectFrontmatter(splitDraft.frontmatterBlock, nextBody) : nextBody)
+      }
+      onSaveCsvContent={handleSaveCsvStructure}
+      onPickInsertImage={props.onPickInsertImage}
+      onSearchWikiTargets={props.onSearchWikiTargets}
+      onRequestAiInlineEdit={setAiSelection}
+      onAskAiSelection={props.onAskAiSelection}
+      onOpenSelectionActions={setEditorSelectionMenu}
+      onResolveLocalImage={props.onResolveLocalImage}
+      onOpenPdfCitation={props.onOpenPdfCitation}
+      onOpenWikiLink={props.onOpenWikiLink}
+      onToggleTaskCheckbox={props.onToggleTaskCheckbox}
+      onDownloadProjectPdf={props.onDownloadProjectPdf}
+      onDownloadProjectMedia={props.onDownloadProjectMedia}
+      onLoadPdfInfo={props.onLoadPdfInfo}
+      onCreatePdfHighlight={props.onCreatePdfHighlight}
+      onUpdatePdfHighlight={props.onUpdatePdfHighlight}
+      onDeletePdfHighlight={props.onDeletePdfHighlight}
+      onOcrPdfPages={props.onOcrPdfPages}
+      onExtractPdfTableWithAi={props.onExtractPdfTableWithAi}
+      onAskPdfPrompt={props.onAskPdfPrompt}
+      onAnalyzeImage={props.onAnalyzeImage}
+      onTranscribeAudio={props.onTranscribeAudio}
+      onLoadRichPreview={props.onLoadRichPreview}
+      onReadSpreadsheetSheet={props.onReadSpreadsheetSheet}
+      onReadSpreadsheetCell={props.onReadSpreadsheetCell}
+      onEditSpreadsheetCell={props.onEditSpreadsheetCell}
+      onRenderHtml={props.onRenderHtml}
+      onBundledHtmlChange={handleBundledHtmlChange}
+      onShareHtml={handleShareHtmlDoc}
+      onOpenCompanionNotes={props.onOpenCompanionNotes}
+      onReadCompanionNotes={props.onReadCompanionNotes}
+      onSaveCompanionNotes={props.onSaveCompanionNotes}
+      onPdfNotesDirtyChange={setPdfNotesDirty}
+    />
+  );
 
   return (
     <View style={[styles.viewerRoot, { backgroundColor: c.background }]}>
-      {props.isWide && props.tabs && props.tabs.length > 0 && props.onSelectTab && props.onCloseTab ? (
+      {props.isWide &&
+      !props.zenMode &&
+      props.tabs &&
+      props.tabs.length > 0 &&
+      props.onSelectTab &&
+      props.onCloseTab ? (
         <MobileProjectTabsBar
           theme={theme}
           language={language}
           tabs={props.tabs}
+          closedTabs={props.closedTabs}
           activeRelPath={file.relPath}
+          secondaryRelPath={props.secondaryRelPath}
+          canDualDocSplit={props.canDualDocSplit}
           canGoBack={Boolean(props.canHistoryBack)}
           canGoForward={Boolean(props.canHistoryForward)}
           backTargetName={props.historyBackName}
@@ -897,205 +935,90 @@ export function MobileProjectFileViewer(props: {
           onGoForward={() => props.onHistoryForward?.()}
           onSelectTab={(rel) => props.onSelectTab?.(rel)}
           onCloseTab={(rel) => props.onCloseTab?.(rel)}
+          onOpenSecondary={props.onOpenSecondary}
+          onCloseSecondary={props.onCloseSecondary}
+          onCloseOtherTabs={props.onCloseOtherTabs}
+          onCloseTabsToRight={props.onCloseTabsToRight}
+          onCloseAllTabs={props.onCloseAllTabs}
+          onReopenClosedTab={props.onReopenClosedTab}
         />
       ) : null}
 
-      <MobileProjectBreadcrumbHeader
-        theme={theme}
-        language={language}
-        scopeKey={effectiveScopeKey}
-        isWide={Boolean(props.isWide)}
-        relPath={file.relPath}
-        fileName={file.name}
-        isMarkdown={isMarkdown}
-        isHtml={isHtml}
-        editable={editable}
-        aiReadOnly={file.capability.aiReadOnly}
-        offlineCached={props.offlineCached}
-        dirty={dirty}
-        saving={props.saving}
-        docMode={docMode}
-        autoSaveState={autoSaveVisualState}
-        isSpeaking={isReadingThisDoc}
-        canQuoteDoc={Boolean(props.onQuoteCurrentDocInChat && isOnline)}
-        padShowSplitChat={props.padShowSplitChat}
-        hasRelatedDot={props.relatedConversations.length > 0}
-        canManageEntry={Boolean(props.canEdit && isOnline && (props.isOwner || !file.capability.aiReadOnly))}
-        onBackToFiles={() => props.onBack()}
-        onStopSpeaking={stopMobileSpeechTts}
-        onChangeDocMode={handleChangeDocMode}
-        onManualSave={() => {
-          if (conflictPaused && props.onOpenDraftConflict) {
-            props.onOpenDraftConflict(draftRef.current);
-            return;
-          }
-          void saveDraftInPlace(false);
-        }}
-        onQuoteDocInChat={props.onQuoteCurrentDocInChat}
-        onToggleSplitChat={props.onToggleSplit}
-        onOpenMore={() => setMoreSheetOpen(true)}
-        onListDir={props.onListDir}
-        onOpenSiblingFile={(rel) => (props.onOpenSiblingFile ?? props.onOpenLinkedFile)?.(rel)}
-        onOpenFolderView={props.onOpenFolderView}
-        onRevealInTree={props.onRevealInTree}
-        onCreateInDir={props.onCreateInDir}
-        onRenameCurrentFile={props.onRenameCurrentFile}
-      />
-
-      {isPdf && file.capability.tier !== 'editable' ? (
-        <View style={styles.viewerRoot}>
-          {props.offlineCached ? (
-            <View style={{ paddingHorizontal: 10, paddingTop: 8 }}>
-              <View style={[styles.frontmatterRail, { borderLeftColor: c.warning }]}>
-                <Text style={[styles.metaText, { color: c.muted }]}>{t('mobile.projects.offlineReadOnly')}</Text>
-              </View>
-            </View>
-          ) : null}
-          {showRelated ? (
-            <View style={{ paddingHorizontal: 10, paddingTop: 8 }}>
-              <View style={cardL2}>
-                {props.relatedConversations.length === 0 ? (
-                  <Text style={[styles.metaText, { color: c.muted }]}>
-                    {t('mobile.projects.noRelatedConversations')}
-                  </Text>
-                ) : (
-                  props.relatedConversations.map((conv) => (
-                    <Pressable
-                      key={conv.sessionId}
-                      onPress={() =>
-                        confirmLeaveOrAction(() => {
-                          setPdfNotesDirty(false);
-                          props.onSelectConversation(conv);
-                        })
-                      }
-                      style={styles.relatedRow}
-                    >
-                      <Text style={[styles.fileName, { color: c.text }]} numberOfLines={1}>
-                        {conv.title}
-                      </Text>
-                      <Text style={[styles.metaText, { color: c.muted }]}>{conv.entityName}</Text>
-                    </Pressable>
-                  ))
-                )}
-              </View>
-            </View>
-          ) : null}
-          <MobileProjectPdfView
-            snippetTarget={snippetTarget}
-            theme={theme}
-            language={language}
-            file={file}
-            canEdit={Boolean(
-              props.canEdit &&
-                !props.offlineCached &&
-                isOnline &&
-                (props.isOwner === true || !file.capability.aiReadOnly),
-            )}
-            isWide={props.isWide}
-            targetPage={props.targetPage}
-            targetPageSeq={props.targetPageSeq}
-            onDownloadProjectPdf={props.onDownloadProjectPdf}
-            onLoadPdfInfo={props.onLoadPdfInfo}
-            annotations={props.pdfAnnotations}
-            onCreateHighlight={props.onCreatePdfHighlight}
-            onUpdateHighlight={props.onUpdatePdfHighlight}
-            onDeleteHighlight={props.onDeletePdfHighlight}
-            onOcrPdfPages={props.onOcrPdfPages}
-            onExtractTableWithAi={props.onExtractPdfTableWithAi}
-            onAskPdfPrompt={props.onAskPdfPrompt}
-            onOpenStandaloneNotes={props.onOpenCompanionNotes}
-            onReadCompanionNotes={props.onReadCompanionNotes}
-            onSaveCompanionNotes={props.onSaveCompanionNotes}
-            onOpenPdfCitation={props.onOpenPdfCitation}
-            onOpenWikiLink={props.onOpenWikiLink}
-            onNotesDirtyChange={setPdfNotesDirty}
-          />
-        </View>
-      ) : editing && file.capability.tier === 'editable' ? (
-        <MobileMarkdownEditor
-          fillHeight
-          frameless
-          keyboardDockEnabled
-          keyboardHeight={viewport.keyboard}
-          isWide={props.isWide}
-          mode={docMode}
-          headerSlot={frontmatterNode}
-          extraFooterSlot={backlinksFooterNode}
-          bottomClearance={bottomSafeClearance}
-          focusAtEnd={firstInput}
-          onInitialFocus={() => setFirstInput(false)}
-          snippetTarget={snippetTarget}
+      <View style={props.isWide && props.zenMode ? { paddingRight: 104 } : undefined}>
+        <MobileProjectBreadcrumbHeader
           theme={theme}
           language={language}
-          value={splitDraft.body}
-          isMarkdown={isMarkdown}
-          canInsertImage={Boolean(props.canInsertImage && isMarkdown)}
-          canAiInlineEdit={Boolean(props.supportsV2 && isOnline && props.onRunAiInlineEdit && isMarkdown)}
-          uploadingImage={props.uploadingImage}
-          jumpToOffset={jumpToOffset}
-          onChange={(nextBody) =>
-            handleDraftChange(isMarkdown ? joinProjectFrontmatter(splitDraft.frontmatterBlock, nextBody) : nextBody)
-          }
-          onPickInsertImage={props.onPickInsertImage}
-          onSearchWikiTargets={props.onSearchWikiTargets}
-          onRequestAiInlineEdit={setAiSelection}
-          onAskAiSelection={props.onAskAiSelection}
-          onOpenSelectionActions={setEditorSelectionMenu}
-          onResolveLocalImage={props.onResolveLocalImage}
-          onOpenPdfCitation={props.onOpenPdfCitation}
-          onOpenWikiLink={props.onOpenWikiLink}
-        />
-      ) : (
-        <MobileProjectReadStageBody
-          theme={theme}
-          language={language}
-          hostId={props.hostId}
-          projectId={props.projectId}
-          file={file}
-          isWide={props.isWide}
-          isOnline={isOnline}
-          offlineCached={props.offlineCached}
-          editable={editable}
-          canEdit={props.canEdit}
-          supportsV2={props.supportsV2}
-          supportsV9={props.supportsV9}
+          scopeKey={effectiveScopeKey}
+          isWide={Boolean(props.isWide)}
+          relPath={file.relPath}
+          fileName={file.name}
           isMarkdown={isMarkdown}
           isHtml={isHtml}
-          isCode={isCode}
-          isImage={isImage}
-          isAudio={isAudio}
-          htmlSourceMode={htmlSourceMode}
-          showRelated={showRelated}
-          relatedConversations={props.relatedConversations}
-          displayProse={displayProse}
-          bottomSafeClearance={bottomSafeClearance}
-          targetLine={props.targetLine}
-          targetLineEnd={props.targetLineEnd}
-          targetLineSeq={props.targetLineSeq}
-          transcribeProgress={props.transcribeProgress}
-          viewport={viewport}
-          readingSelectionCtx={readingSelectionCtx}
-          frontmatterNode={frontmatterNode}
-          backlinksFooterNode={backlinksFooterNode}
-          onSelectConversation={props.onSelectConversation}
-          onRenderHtml={props.onRenderHtml}
-          onBundledHtmlChange={handleBundledHtmlChange}
-          onShareHtml={handleShareHtmlDoc}
-          onResolveLocalImage={props.onResolveLocalImage}
-          onOpenPdfCitation={props.onOpenPdfCitation}
-          onOpenWikiLink={props.onOpenWikiLink}
-          onToggleTaskCheckbox={props.onToggleTaskCheckbox}
-          onAnalyzeImage={props.onAnalyzeImage}
-          onTranscribeAudio={props.onTranscribeAudio}
-          onReadCompanionNotes={props.onReadCompanionNotes}
-          onOpenCompanionNotes={props.onOpenCompanionNotes}
-          onDownloadProjectMedia={props.onDownloadProjectMedia}
-          onLoadRichPreview={props.onLoadRichPreview}
-          onReadSpreadsheetSheet={props.onReadSpreadsheetSheet}
-          onReadSpreadsheetCell={props.onReadSpreadsheetCell}
-          onEditSpreadsheetCell={props.onEditSpreadsheetCell}
+          isCsv={isCsv}
+          isPdf={isPdf}
+          pdfMode={pdfHeaderMode}
+          onChangePdfMode={setPdfHeaderMode}
+          editable={editable}
+          aiReadOnly={file.capability.aiReadOnly}
+          offlineCached={props.offlineCached}
+          dirty={dirty}
+          saving={props.saving}
+          docMode={docMode}
+          autoSaveState={autoSaveVisualState}
+          isSpeaking={isReadingThisDoc}
+          canQuoteDoc={Boolean(props.onQuoteCurrentDocInChat && isOnline)}
+          padShowSplitChat={props.padShowSplitChat}
+          padChatFloating={props.padChatFloating}
+          contextRailOpen={props.contextRailOpen}
+          onToggleContextRail={props.onToggleContextRail}
+          hasRelatedDot={props.relatedConversations.length > 0}
+          canManageEntry={Boolean(props.canEdit && isOnline && (props.isOwner || !file.capability.aiReadOnly))}
+          onBackToFiles={() => props.onBack()}
+          onStopSpeaking={stopMobileSpeechTts}
+          onChangeDocMode={handleChangeDocMode}
+          onManualSave={() => {
+            if (conflictPaused && props.onOpenDraftConflict) {
+              props.onOpenDraftConflict(draftRef.current);
+              return;
+            }
+            void saveDraftInPlace(false);
+          }}
+          onQuoteDocInChat={props.onQuoteCurrentDocInChat}
+          onToggleSplitChat={props.onToggleSplit}
+          onOpenMore={() => setMoreSheetOpen(true)}
+          onListDir={props.onListDir}
+          onOpenSiblingFile={(rel) => (props.onOpenSiblingFile ?? props.onOpenLinkedFile)?.(rel)}
+          onOpenFolderView={props.onOpenFolderView}
+          onRevealInTree={props.onRevealInTree}
+          onCreateInDir={props.onCreateInDir}
+          onRenameCurrentFile={props.onRenameCurrentFile}
         />
-      )}
+      </View>
+
+      <MobileProjectDocStageSplitBody
+        theme={theme}
+        language={language}
+        projectId={props.projectId}
+        cacheFence={props.cacheFence}
+        secondaryRelPath={props.secondaryRelPath}
+        canDualDocSplit={props.canDualDocSplit}
+        dualDocRatio={props.dualDocRatio}
+        isOnline={isOnline}
+        supportsV2={Boolean(props.supportsV2)}
+        supportsV9={Boolean(props.supportsV9)}
+        fsRevision={props.fsRevision}
+        primaryBody={primaryStageBody}
+        contextRailNode={contextRailNode}
+        onChangeDualDocRatio={props.onChangeDualDocRatio}
+        onFocusSecondaryInMain={(rel) => {
+          props.onCloseSecondary?.();
+          props.onSelectTab?.(rel);
+        }}
+        onCloseSecondary={props.onCloseSecondary}
+        onOpenWikiLink={props.onOpenWikiLink}
+        onOpenPdfCitation={props.onOpenPdfCitation}
+        onDownloadProjectPdf={props.onDownloadProjectPdf}
+      />
 
       <MobileProjectViewerOverlays
         theme={theme}
@@ -1146,8 +1069,12 @@ export function MobileProjectFileViewer(props: {
         isStillEditing={() => editingRef.current}
         readingProgress={() => viewport.progress.current}
         onJumpFromOutline={(offset, length) => {
-          if (!editing && editable) enterEditMode('live');
-          setJumpToOffset({ offset, length, seq: Date.now() });
+          if (editing) {
+            setJumpToOffset({ offset, length, seq: Date.now() });
+          } else {
+            const totalChars = Math.max(1, activeMarkdownBody.length);
+            viewport.scrollToRatio(offset / totalChars);
+          }
         }}
         onCloseOutline={() => setOutlineOpen(false)}
         onRunAiInlineEdit={props.onRunAiInlineEdit}

@@ -1,30 +1,27 @@
 import { toggleMarkdownTaskCheckboxAt } from '@tidehand/composer-kit';
 import * as Clipboard from 'expo-clipboard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Keyboard,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Alert, Keyboard, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Reicon } from '../../components/Reicon';
 import { RichMessageContent } from '../../components/RichMessageContent';
 import { MobilePdfPreview } from '../../components/rich-content/MobilePdfPreview';
-import { SafeModal } from '../../components/SafeModal';
 import { mobileToast } from '../../components/toast';
 import { tMobile, type MobileLanguage } from '../../i18n';
-import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../../theme/tokens';
+import type { MobileTheme } from '../../theme/tokens';
 import { MobileMarkdownEditor } from './editor/MobileMarkdownEditor';
+import { useMobileProjectAutoSavePref } from './editor/mobileAutoSavePref';
+import { clampPdfNotesWidth } from './layout/projectPadLayoutGeometry';
+import {
+  PAD_PDF_NOTES_DEFAULT_WIDTH,
+  PAD_PDF_NOTES_MAX_WIDTH,
+  PAD_PDF_NOTES_MIN_WIDTH,
+} from './layout/projectPadLayoutTypes';
+import { ProjectPaneResizer } from './layout/ProjectPaneResizer';
+import { MobileProjectPdfModals } from './MobileProjectPdfModals';
 import {
   computeMobilePdfSplitMetrics,
   extractMobileCitedPdfPages,
-  flattenMobilePdfOutline,
   formatMobileClippedPdfQuote,
   type MobilePdfViewMode,
   resolveInitialMobilePdfMode,
@@ -48,6 +45,11 @@ export function MobileProjectPdfView(props: {
   canEdit: boolean;
   snippetTarget?: { hostId: string; projectId: string };
   isWide?: boolean;
+  hideTopModeTabs?: boolean;
+  externalPdfMode?: MobilePdfViewMode;
+  onExternalPdfModeChange?: (mode: MobilePdfViewMode) => void;
+  customNotesWidth?: number;
+  onChangeNotesWidth?: (width: number) => void;
   targetPage?: number;
   targetPageSeq?: number;
   onDownloadProjectPdf?: (relPath: string, onProgress: (percent: number) => void) => Promise<{ localUri: string }>;
@@ -80,7 +82,19 @@ export function MobileProjectPdfView(props: {
 }) {
   const { theme, language, file, onDownloadProjectPdf, onLoadPdfInfo, onReadCompanionNotes } = props;
   const insets = useSafeAreaInsets();
-  const [pdfMode, setPdfMode] = useState<MobilePdfViewMode>('source');
+  const [autoSavePrefEnabled] = useMobileProjectAutoSavePref();
+  const [internalPdfMode, setInternalPdfMode] = useState<MobilePdfViewMode>('source');
+  const pdfMode = props.externalPdfMode ?? internalPdfMode;
+  const pdfModeRef = useRef<MobilePdfViewMode>(pdfMode);
+  pdfModeRef.current = pdfMode;
+  const onExternalPdfModeChangeRef = useRef(props.onExternalPdfModeChange);
+  onExternalPdfModeChangeRef.current = props.onExternalPdfModeChange;
+  const setPdfMode = useCallback((next: MobilePdfViewMode | ((cur: MobilePdfViewMode) => MobilePdfViewMode)) => {
+    const resolved = typeof next === 'function' ? next(pdfModeRef.current) : next;
+    pdfModeRef.current = resolved;
+    setInternalPdfMode(resolved);
+    onExternalPdfModeChangeRef.current?.(resolved);
+  }, []);
   const [pdfLocalUri, setPdfLocalUri] = useState<string | null>(null);
   const [pdfDownloadPct, setPdfDownloadPct] = useState(0);
   const [pdfDownloading, setPdfDownloading] = useState(false);
@@ -120,6 +134,7 @@ export function MobileProjectPdfView(props: {
       />
     ) : null;
   const [companionNotes, setCompanionNotes] = useState<MobileProjectFileReadResult | null>(null);
+  const [notesProbeSettledFor, setNotesProbeSettledFor] = useState<string | null>(null);
   const [notesEditing, setNotesEditing] = useState(false);
   const [notesDraft, setNotesDraft] = useState('');
   const [notesSaving, setNotesSaving] = useState(false);
@@ -179,6 +194,13 @@ export function MobileProjectPdfView(props: {
     () => computeMobilePdfSplitMetrics({ isWide: Boolean(props.isWide), containerWidth }),
     [props.isWide, containerWidth],
   );
+  const resolvedNotesPaneWidth = useMemo(
+    () =>
+      metrics.canSplit && typeof props.customNotesWidth === 'number'
+        ? clampPdfNotesWidth(props.customNotesWidth, containerWidth)
+        : metrics.notesPaneWidth,
+    [containerWidth, metrics.canSplit, metrics.notesPaneWidth, props.customNotesWidth],
+  );
   const effectiveMode: MobilePdfViewMode = !metrics.canSplit && pdfMode === 'split' ? 'source' : pdfMode;
 
   const companionRelPath = file.capability.companionNotesRelPath ?? `${file.relPath.replace(/\.pdf$/i, '')}.notes.md`;
@@ -219,29 +241,41 @@ export function MobileProjectPdfView(props: {
     }
   }, [file.relPath, metrics.canSplit]);
 
-  // Silently probe companion notes when opening the Notes/Split view on a PDF whose notes
-  // may have been created by the Lead BOT since the file was opened.
+  // Unified companion-notes loader/prober: loads explicit `companionNotesRelPath` or silently probes
+  // `${stem}.notes.md` once per opened PDF, settling `notesProbeSettledFor` before locking initial mode.
   useEffect(() => {
-    if (effectiveMode === 'source' || companionNotes || notesEditing || !onReadCompanionNotes) return;
+    setCompanionNotes(null);
+    if (!onReadCompanionNotes) {
+      setNotesProbeSettledFor(file.relPath);
+      return;
+    }
+    setNotesProbeSettledFor(null);
     let cancelled = false;
     void onReadCompanionNotes(companionRelPath)
       .then((res) => {
-        if (!cancelled && res && mountedRef.current) setCompanionNotes(res);
+        if (!cancelled && mountedRef.current) {
+          companionNotesRef.current = res ?? null;
+          setCompanionNotes(res ?? null);
+          setNotesProbeSettledFor(file.relPath);
+        }
       })
       .catch(() => {
-        // Notes file does not exist yet.
+        if (!cancelled && mountedRef.current) {
+          companionNotesRef.current = null;
+          setCompanionNotes(null);
+          setNotesProbeSettledFor(file.relPath);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [companionNotes, companionRelPath, effectiveMode, notesEditing, onReadCompanionNotes]);
+  }, [companionRelPath, file.relPath, onReadCompanionNotes]);
 
-  // Smart default mode once container width is measured for each opened PDF:
+  // Smart default mode once container width is measured AND companion-notes probe has settled:
   // iPad with existing notes -> PDF-first asymmetric split; otherwise clean full-width PDF.
-  // Also auto-upgrade to Split when the iPad container widens across the 720pt threshold
-  // (e.g., tapping "Full document" or rotating to landscape) unless the user manually picked a mode.
   useEffect(() => {
-    if (containerWidth <= 0) return;
+    const probeReady = Boolean(file.capability.companionNotesRelPath) || notesProbeSettledFor === file.relPath;
+    if (containerWidth <= 0 || !probeReady) return;
     const wasCanSplit = prevCanSplitRef.current;
     prevCanSplitRef.current = metrics.canSplit;
     if (modeInitializedForRef.current !== file.relPath) {
@@ -257,7 +291,15 @@ export function MobileProjectPdfView(props: {
     if (!userPickedModeRef.current && !wasCanSplit && metrics.canSplit && notesExists) {
       setPdfMode((cur) => (cur === 'source' ? 'split' : cur));
     }
-  }, [containerWidth, file.relPath, metrics.canSplit, notesExists]);
+  }, [
+    containerWidth,
+    file.capability.companionNotesRelPath,
+    file.relPath,
+    metrics.canSplit,
+    notesExists,
+    notesProbeSettledFor,
+    setPdfMode,
+  ]);
 
   useEffect(() => {
     if (!onLoadPdfInfo) return;
@@ -315,24 +357,6 @@ export function MobileProjectPdfView(props: {
       cancelled = true;
     };
   }, [file.relPath, language, onDownloadProjectPdf]);
-
-  useEffect(() => {
-    if (!file.capability.companionNotesRelPath || !onReadCompanionNotes) {
-      setCompanionNotes(null);
-      return;
-    }
-    let cancelled = false;
-    void onReadCompanionNotes(companionRelPath)
-      .then((res) => {
-        if (!cancelled) setCompanionNotes(res);
-      })
-      .catch(() => {
-        if (!cancelled) setCompanionNotes(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [companionRelPath, file.capability.companionNotesRelPath, onReadCompanionNotes]);
 
   const onOpenPdfCitationRef = useRef(props.onOpenPdfCitation);
   onOpenPdfCitationRef.current = props.onOpenPdfCitation;
@@ -480,6 +504,35 @@ export function MobileProjectPdfView(props: {
       exitEdit: true,
     });
   };
+
+  // Debounced 1.5s auto-save for companion notes when auto-save preference is enabled.
+  useEffect(() => {
+    if (
+      !autoSavePrefEnabled ||
+      !notesEditing ||
+      !notesDirty ||
+      notesSaving ||
+      !props.canEdit ||
+      !props.onSaveCompanionNotes
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void persistCompanionNotes(() => ({ submittedBase: notesDraftRef.current, nextContent: notesDraftRef.current }), {
+        exitEdit: false,
+        silentToast: true,
+      });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [
+    autoSavePrefEnabled,
+    notesDirty,
+    notesDraft,
+    notesEditing,
+    notesSaving,
+    props.canEdit,
+    props.onSaveCompanionNotes,
+  ]);
 
   const handleInsertPageAnchor = () => {
     snippetSeqRef.current += 1;
@@ -647,72 +700,80 @@ export function MobileProjectPdfView(props: {
         if (w > 0 && Math.abs(w - containerWidth) > 8) setContainerWidth(w);
       }}
     >
-      <View style={[styles.pdfActionRow, flushPhonePdf && styles.pdfActionRowPhone]}>
-        <View
-          style={[
-            styles.pdfSegWrap,
-            {
-              flex: metrics.canSplit ? undefined : 1,
-              backgroundColor: theme.colors.quiet,
-              borderColor: theme.colors.border,
-            },
-          ]}
-        >
-          {modeTabs.map(([tab, labelKey]) => {
-            const active = effectiveMode === tab;
-            return (
-              <Pressable
-                key={tab}
-                onPress={() => {
-                  userPickedModeRef.current = true;
-                  setPdfMode(tab);
-                }}
-                style={[
-                  styles.pdfSegBtn,
-                  metrics.canSplit ? styles.pdfSegBtnWide : undefined,
-                  active
-                    ? { backgroundColor: theme.scheme === 'dark' ? theme.colors.raised : theme.colors.surface }
-                    : undefined,
-                ]}
-              >
-                <View style={styles.segLabelRow}>
-                  <Text style={[styles.ghostBtnText, { color: active ? theme.colors.text : theme.colors.muted }]}>
-                    {tMobile(language, labelKey)}
-                  </Text>
-                  {tab === 'notes' && notesDirty ? (
-                    <View style={[styles.dirtyDot, { backgroundColor: theme.colors.warning }]} />
-                  ) : null}
-                </View>
-              </Pressable>
-            );
-          })}
-        </View>
+      {!(props.hideTopModeTabs && metrics.canSplit) ||
+      (pdfInfo?.outline?.length ?? 0) > 0 ||
+      props.onExtractTableWithAi ? (
+        <View style={[styles.pdfActionRow, flushPhonePdf && styles.pdfActionRowPhone]}>
+          {!(props.hideTopModeTabs && metrics.canSplit) ? (
+            <View
+              style={[
+                styles.pdfSegWrap,
+                {
+                  flex: metrics.canSplit ? undefined : 1,
+                  backgroundColor: theme.colors.quiet,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+            >
+              {modeTabs.map(([tab, labelKey]) => {
+                const active = effectiveMode === tab;
+                return (
+                  <Pressable
+                    key={tab}
+                    onPress={() => {
+                      userPickedModeRef.current = true;
+                      setPdfMode(tab);
+                    }}
+                    style={[
+                      styles.pdfSegBtn,
+                      metrics.canSplit ? styles.pdfSegBtnWide : undefined,
+                      active
+                        ? { backgroundColor: theme.scheme === 'dark' ? theme.colors.raised : theme.colors.surface }
+                        : undefined,
+                    ]}
+                  >
+                    <View style={styles.segLabelRow}>
+                      <Text style={[styles.ghostBtnText, { color: active ? theme.colors.text : theme.colors.muted }]}>
+                        {tMobile(language, labelKey)}
+                      </Text>
+                      {tab === 'notes' && notesDirty ? (
+                        <View style={[styles.dirtyDot, { backgroundColor: theme.colors.warning }]} />
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : (
+            <View />
+          )}
 
-        <View style={styles.inlineActions}>
-          {(pdfInfo?.outline?.length ?? 0) > 0 && effectiveMode !== 'notes' ? (
-            <Pressable
-              onPress={() => setOutlineOpen(true)}
-              style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
-              testID="projectPdf.outline"
-            >
-              <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
-                {tMobile(language, 'mobile.projects.pdfOutline')}
-              </Text>
-            </Pressable>
-          ) : null}
-          {props.onExtractTableWithAi && effectiveMode !== 'notes' ? (
-            <Pressable
-              onPress={() => props.onExtractTableWithAi?.(file.relPath, activePdfPage)}
-              style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
-              testID="projectPdf.extractTable"
-            >
-              <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
-                {tMobile(language, 'mobile.projects.pdfExtractTable')}
-              </Text>
-            </Pressable>
-          ) : null}
+          <View style={styles.inlineActions}>
+            {(pdfInfo?.outline?.length ?? 0) > 0 && effectiveMode !== 'notes' ? (
+              <Pressable
+                onPress={() => setOutlineOpen(true)}
+                style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
+                testID="projectPdf.outline"
+              >
+                <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
+                  {tMobile(language, 'mobile.projects.pdfOutline')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {props.onExtractTableWithAi && effectiveMode !== 'notes' ? (
+              <Pressable
+                onPress={() => props.onExtractTableWithAi?.(file.relPath, activePdfPage)}
+                style={[styles.ghostBtn, { borderColor: theme.colors.border, backgroundColor: theme.colors.surfaceL2 }]}
+                testID="projectPdf.extractTable"
+              >
+                <Text style={[styles.ghostBtnText, { color: theme.colors.text }]}>
+                  {tMobile(language, 'mobile.projects.pdfExtractTable')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
-      </View>
+      ) : null}
 
       {props.canEdit && props.onOcrPdfPages && (pdfInfo?.isScannedSuspected || ocrProgress) ? (
         <View
@@ -815,6 +876,23 @@ export function MobileProjectPdfView(props: {
           )}
         </View>
 
+        {effectiveMode === 'split' && metrics.canSplit && props.onChangeNotesWidth ? (
+          <ProjectPaneResizer
+            theme={theme}
+            value={resolvedNotesPaneWidth}
+            defaultValue={PAD_PDF_NOTES_DEFAULT_WIDTH}
+            min={PAD_PDF_NOTES_MIN_WIDTH}
+            max={Math.max(
+              PAD_PDF_NOTES_MIN_WIDTH,
+              Math.min(PAD_PDF_NOTES_MAX_WIDTH, Math.floor((containerWidth || 900) * 0.52)),
+            )}
+            side="right"
+            accessibilityLabel={tMobile(language, 'mobile.projects.resizePaneLabel')}
+            testID="projectPdf.notesSplitResizer"
+            onResize={(w) => props.onChangeNotesWidth?.(w)}
+          />
+        ) : null}
+
         {effectiveMode !== 'source' ? (
           <View
             style={[
@@ -831,7 +909,7 @@ export function MobileProjectPdfView(props: {
                 : [
                     styles.notesPaneSplit,
                     {
-                      width: metrics.notesPaneWidth,
+                      width: resolvedNotesPaneWidth,
                       backgroundColor: theme.colors.surfaceL2,
                       borderColor: theme.colors.border,
                     },
@@ -848,7 +926,7 @@ export function MobileProjectPdfView(props: {
               ]}
             >
               <View style={styles.notesTitleWrap}>
-                {!(effectiveMode === 'split' && notesEditing && metrics.notesPaneWidth < 330) ? (
+                {!(effectiveMode === 'split' && notesEditing && resolvedNotesPaneWidth < 330) ? (
                   <Text style={[styles.fileName, { color: theme.colors.text }]} numberOfLines={1}>
                     {companionRelPath.split('/').pop() ?? tMobile(language, 'mobile.projects.companionNotes')}
                   </Text>
@@ -1025,7 +1103,10 @@ export function MobileProjectPdfView(props: {
                 style={styles.notesScroll}
                 contentContainerStyle={[
                   styles.notesScrollContent,
-                  { paddingHorizontal: notesIsFull ? 6 : 12, paddingBottom: Math.max(28, insets.bottom + 16) },
+                  {
+                    paddingHorizontal: notesIsFull ? 6 : 12,
+                    paddingBottom: props.isWide ? Math.max(72, insets.bottom + 56) : Math.max(28, insets.bottom + 16),
+                  },
                 ]}
                 keyboardShouldPersistTaps="handled"
               >
@@ -1077,122 +1158,36 @@ export function MobileProjectPdfView(props: {
         ) : null}
       </View>
 
-      <SafeModal visible={outlineOpen} transparent animationType="fade" onRequestClose={() => setOutlineOpen(false)}>
-        <View style={[styles.modalBackdrop, { backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet }]}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setOutlineOpen(false)} />
-          <View
-            style={[
-              styles.outlineSheet,
-              { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.fieldBorder },
-            ]}
-          >
-            <View
-              style={[
-                styles.pdfNotesHeader,
-                {
-                  paddingHorizontal: 0,
-                  paddingBottom: 10,
-                  borderBottomColor: theme.colors.border,
-                },
-              ]}
-            >
-              <Text style={[styles.fileName, { color: theme.colors.text }]}>
-                {tMobile(language, 'mobile.projects.pdfOutline')}
-                {pdfInfo?.pageCount ? ` (${pdfInfo.pageCount})` : ''}
-              </Text>
-              <Pressable onPress={() => setOutlineOpen(false)} hitSlop={8}>
-                <Reicon name="x" color={theme.colors.muted} size={16} boxSize={20} />
-              </Pressable>
-            </View>
-            <ScrollView style={{ maxHeight: 380 }} contentContainerStyle={{ gap: 6, paddingTop: 10 }}>
-              {flattenMobilePdfOutline(pdfInfo?.outline ?? []).map((item, idx) => (
-                <Pressable
-                  key={`${item.title}-${idx}`}
-                  onPress={() => {
-                    if (item.page) {
-                      setActivePdfPage(item.page);
-                      setPdfJumpSeq((v) => v + 1);
-                      if (effectiveMode === 'notes') setPdfMode(metrics.canSplit ? 'split' : 'source');
-                    }
-                    setOutlineOpen(false);
-                  }}
-                  style={[
-                    styles.outlineRow,
-                    {
-                      backgroundColor: theme.colors.surfaceL2,
-                      borderColor: theme.colors.border,
-                      marginLeft: Math.min(3, item.depth) * 12,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.ghostBtnText, { color: theme.colors.text, flex: 1 }]} numberOfLines={1}>
-                    {item.title}
-                  </Text>
-                  {item.page ? (
-                    <Text style={[styles.metaText, { color: theme.colors.muted }]}>p.{item.page}</Text>
-                  ) : null}
-                </Pressable>
-              ))}
-            </ScrollView>
-          </View>
-        </View>
-      </SafeModal>
-
-      <SafeModal
-        visible={fullscreenOpen && Boolean(pdfLocalUri)}
-        transparent={false}
-        animationType="fade"
-        onRequestClose={() => {
-          if (editingAnn) setEditingAnn(null);
-          else handleCloseFullscreen();
+      <MobileProjectPdfModals
+        theme={theme}
+        language={language}
+        fileName={file.name}
+        pdfLocalUri={pdfLocalUri}
+        pdfInfo={pdfInfo}
+        outlineOpen={outlineOpen}
+        fullscreenOpen={fullscreenOpen}
+        activePdfPage={activePdfPage}
+        pdfJumpSeq={pdfJumpSeq}
+        hasEditingAnnotation={Boolean(editingAnn)}
+        canEdit={props.canEdit}
+        canClip={Boolean(props.canEdit && props.onSaveCompanionNotes)}
+        canAsk={Boolean(props.onAskPdfPrompt)}
+        annotations={props.annotations}
+        onCloseOutline={() => setOutlineOpen(false)}
+        onSelectOutlinePage={(pg) => {
+          setActivePdfPage(pg);
+          setPdfJumpSeq((v) => v + 1);
+          if (effectiveMode === 'notes') setPdfMode(metrics.canSplit ? 'split' : 'source');
         }}
-      >
-        <View
-          style={[
-            styles.fullscreenRoot,
-            { backgroundColor: theme.colors.background, paddingTop: Math.max(12, insets.top) },
-          ]}
-        >
-          <View style={[styles.fullscreenBar, { borderBottomColor: theme.colors.border }]}>
-            <Text style={[styles.fileName, { color: theme.colors.text, flex: 1 }]} numberOfLines={1}>
-              {file.name}
-            </Text>
-            <Pressable
-              onPress={handleCloseFullscreen}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={tMobile(language, 'common.action.close')}
-            >
-              <Reicon name="x" color={theme.colors.text} size={18} boxSize={22} />
-            </Pressable>
-          </View>
-          {pdfLocalUri ? (
-            <View style={{ flex: 1 }}>
-              <MobilePdfPreview
-                localUri={pdfLocalUri}
-                name={file.name}
-                language={language}
-                active={fullscreenOpen}
-                slotPriority="modal"
-                bottomInset={insets.bottom}
-                targetPage={activePdfPage}
-                targetPageSeq={pdfJumpSeq}
-                onPageChange={(pg) => setActivePdfPage(pg)}
-                onClipSelection={props.canEdit && props.onSaveCompanionNotes ? handleClipPdfSelection : undefined}
-                onAskSelection={props.onAskPdfPrompt ? handleAskPdfSelection : undefined}
-                highlights={props.annotations}
-                onHighlightSelection={
-                  props.canEdit && props.onCreateHighlight ? (p) => void props.onCreateHighlight?.(p) : undefined
-                }
-                onTapHighlight={(hit) => setEditingAnn((props.annotations ?? []).find((a) => a.id === hit.id) ?? null)}
-              />
-            </View>
-          ) : null}
-          {fullscreenOpen ? renderAnnSheet(true) : null}
-        </View>
-      </SafeModal>
-
-      {!fullscreenOpen ? renderAnnSheet(false) : null}
+        onCloseFullscreen={handleCloseFullscreen}
+        onDismissEditingAnnotation={() => setEditingAnn(null)}
+        onPageChange={(pg) => setActivePdfPage(pg)}
+        onClipSelection={handleClipPdfSelection}
+        onAskSelection={handleAskPdfSelection}
+        onCreateHighlight={props.onCreateHighlight}
+        onSelectAnnotation={setEditingAnn}
+        renderAnnotationSheet={renderAnnSheet}
+      />
     </View>
   );
 }

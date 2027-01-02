@@ -5,6 +5,7 @@ import { MobileAmbiguousFileSheet, type MobileAmbiguousFileState } from '../../c
 import { useRemoteActions } from '../../context/RemoteAppContext';
 import type { MobileLanguage } from '../../i18n';
 import { useMobileLocalFilePreview } from '../files/useMobileLocalFilePreview';
+import type { ProjectPadRailTab } from './layout/projectPadLayoutTypes';
 import type {
   MobileProjectBacklinkEntry,
   MobileProjectConversationSummary,
@@ -44,7 +45,7 @@ export function useMobileProjectLocalLinkPreview(params: {
   setRelDir: (relDir: string) => void;
   setDirData: (dir: MobileProjectDirResponse | null) => void;
   setPhoneTab: (tab: 'chat' | 'files' | 'flows' | 'tasks') => void;
-  setPadRailTab: (tab: 'files' | 'history' | 'flows' | 'tasks') => void;
+  setPadRailTab: (tab: ProjectPadRailTab) => void;
   onOpenPhoneFile?: (params: {
     file: MobileProjectFileReadResult;
     relatedConvs: MobileProjectConversationSummary[];
@@ -184,5 +185,5 @@ export function useMobileProjectLocalLinkPreview(params: {
     </>
   );
 
-  return { handleOpenProjectLocalPath, lineJump, overlays };
+  return { handleOpenProjectLocalPath, lineJump, triggerLineJump, overlays };
 }

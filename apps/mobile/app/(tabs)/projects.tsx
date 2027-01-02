@@ -29,6 +29,12 @@ import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { MobileProjectCreateSheet } from '../../src/features/projects/MobileProjectCreateSheet';
+import {
+  buildMobileProjectHostPrincipalScope,
+  isMobileProjectAutoResumeSuppressed,
+  readLastActiveMobileProjectId,
+  writeLastActiveMobileProjectId,
+} from '../../src/features/projects/layout/projectPadLayoutStore';
 import { MobileProjectIdentityBadge } from '../../src/features/projects/MobileProjectPrimitives';
 import { hostSupportsProjects, type MobileProjectSummary } from '../../src/features/projects/projectClient';
 import { hostSupportsProjectsV3 } from '../../src/features/projects/projectV3Client';
@@ -195,6 +201,46 @@ export default function ProjectsTab() {
   const activeItems = useMemo(() => items.filter((item) => !item.archived), [items]);
   const archivedItems = useMemo(() => items.filter((item) => item.archived), [items]);
 
+  const hostPrincipalScope = useMemo(
+    () =>
+      buildMobileProjectHostPrincipalScope({
+        demoMode,
+        hostId: activeHost?.hostId,
+        principalId: effectiveAcl?.principalId,
+      }),
+    [activeHost?.hostId, demoMode, effectiveAcl?.principalId],
+  );
+
+  // Align Pad navigation with Desktop: entering Projects automatically resumes the last active
+  // project for the current host+principal unless explicitly returning to the overview list.
+  const autoResumedCycleRef = useRef(false);
+  useEffect(() => {
+    if (!isFocused) {
+      autoResumedCycleRef.current = false;
+      return;
+    }
+    if (
+      autoResumedCycleRef.current ||
+      !shell.geometry.showRail ||
+      createParam === '1' ||
+      createOpen ||
+      viewState !== 'ready' ||
+      activeItems.length === 0 ||
+      isMobileProjectAutoResumeSuppressed(hostPrincipalScope)
+    ) {
+      return;
+    }
+    const rememberedId = readLastActiveMobileProjectId(hostPrincipalScope);
+    if (rememberedId !== null && !activeItems.some((item) => item.id === rememberedId)) {
+      // Remembered project was archived, deleted, or had access revoked: fall back safely to the overview grid.
+      autoResumedCycleRef.current = true;
+      return;
+    }
+    const targetId = rememberedId ?? activeItems[0]!.id;
+    autoResumedCycleRef.current = true;
+    router.replace(`/projects/${encodeURIComponent(targetId)}` as Href);
+  }, [activeItems, createOpen, createParam, hostPrincipalScope, isFocused, router, shell.geometry.showRail, viewState]);
+
   const filteredActiveItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return activeItems;
@@ -228,6 +274,9 @@ export default function ProjectsTab() {
         <Pressable
           onPress={() => {
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            if (!isArchivedItem) {
+              writeLastActiveMobileProjectId(hostPrincipalScope, item.id);
+            }
             router.push(`/projects/${encodeURIComponent(item.id)}` as Href);
           }}
           style={({ pressed }) => [
@@ -329,6 +378,7 @@ export default function ProjectsTab() {
       archiveProject,
       botsById,
       effectiveAcl?.isOwner,
+      hostPrincipalScope,
       isOnline,
       isWideGrid,
       language,
@@ -528,6 +578,7 @@ export default function ProjectsTab() {
         onListTemplates={listProjectTemplates}
         onCreateProject={createProject}
         onCreated={(newProjectId) => {
+          writeLastActiveMobileProjectId(hostPrincipalScope, newProjectId);
           void load(false);
           router.push(`/projects/${encodeURIComponent(newProjectId)}` as Href);
         }}

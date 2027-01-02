@@ -2,6 +2,7 @@ import { projectTopicLabels } from '@tidehand/composer-kit';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MobileBotAvatar, MobileGroupAvatar } from '../../components/EntityAvatar';
 import { Reicon } from '../../components/Reicon';
 import { useRemoteActions } from '../../context/RemoteAppContext';
@@ -11,9 +12,10 @@ import type { MobileBotSummary } from '../bots/botChatStore';
 import type { MobileGroupChat } from '../groups/groupChatStore';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileTheme } from '../../theme/tokens';
+import type { ProjectPadTopTab } from './layout/projectPadLayoutTypes';
 import type { MobileProjectDetail } from './projectClient';
 import { projectDetailStyles as styles } from './projectDetailStyles';
-import { MobileProjectIdentityBadge } from './MobileProjectPrimitives';
+import { MobileProjectIdentityBadge, MobileSlidingSegmentedControl } from './MobileProjectPrimitives';
 
 export function MobileProjectDetailHeader(props: {
   theme: MobileTheme;
@@ -21,6 +23,12 @@ export function MobileProjectDetailHeader(props: {
   detail: MobileProjectDetail | null;
   pendingConsentCount: number;
   useWideSplit: boolean;
+  viewportWidth?: number;
+  padTopTab?: ProjectPadTopTab;
+  padTopTabOptions?: Array<{ value: ProjectPadTopTab; label: string; dot?: boolean }>;
+  padRailOpen?: boolean;
+  zenMode?: boolean;
+  canEnterZenMode?: boolean;
   showNewChat: boolean;
   showTodayJournal?: boolean;
   showHistory?: boolean;
@@ -31,6 +39,10 @@ export function MobileProjectDetailHeader(props: {
   activeGroupMembers: readonly MobileBotSummary[];
   activeName: string;
   onBack: () => void;
+  onTogglePadRail?: () => void;
+  onChangePadTopTab?: (tab: ProjectPadTopTab) => void;
+  onOpenQuickSearch?: () => void;
+  onToggleZenMode?: () => void;
   onSwitchProject?: () => void;
   onOpenTodayJournal?: () => void;
   onCreateFreshSession: () => void;
@@ -39,9 +51,49 @@ export function MobileProjectDetailHeader(props: {
   onOpenSettings: () => void;
 }) {
   const { theme, language, detail, useWideSplit } = props;
+  const insets = useSafeAreaInsets();
+
+  if (useWideSplit && props.zenMode) {
+    return (
+      <View
+        pointerEvents="box-none"
+        style={{
+          position: 'absolute',
+          top: Math.max(8, insets.top + 6),
+          right: 14,
+          zIndex: 55,
+        }}
+      >
+        <Pressable
+          onPress={props.onToggleZenMode}
+          accessibilityRole="button"
+          accessibilityLabel={tMobile(language, 'mobile.projects.zenModeExit')}
+          testID="projectHeader.zenExitPill"
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 5,
+            height: 30,
+            paddingHorizontal: 11,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: theme.colors.fieldBorder,
+            backgroundColor: theme.colors.surfaceL3,
+          }}
+        >
+          <Reicon name="x" color={theme.colors.textSecondary} size={13} boxSize={15} />
+          <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.text }}>
+            {tMobile(language, 'mobile.projects.zenModeExit')}
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
   const compactJournalHeader = !useWideSplit && Boolean(props.showTodayJournal && props.onOpenTodayJournal);
+  const compactWideHeader = useWideSplit && (props.viewportWidth ?? 1024) < 840;
   const compactBtnStyle = compactJournalHeader ? { width: 31, height: 31, borderRadius: 16 } : undefined;
   const showSubFolder =
+    !compactWideHeader &&
     Boolean(detail?.folderLabel) &&
     detail!.folderLabel.toLowerCase().replace(/[-_\s]+/g, '') !==
       detail!.project.name.toLowerCase().replace(/[-_\s]+/g, '');
@@ -50,7 +102,7 @@ export function MobileProjectDetailHeader(props: {
     <View
       style={[
         styles.header,
-        compactJournalHeader ? { paddingHorizontal: 10, gap: 5 } : undefined,
+        compactJournalHeader || compactWideHeader ? { paddingHorizontal: 10, gap: 5 } : undefined,
         { borderBottomColor: theme.colors.border },
       ]}
     >
@@ -68,6 +120,25 @@ export function MobileProjectDetailHeader(props: {
       >
         <Reicon name="back" color={theme.colors.text} size={16} boxSize={20} />
       </Pressable>
+
+      {useWideSplit && props.padTopTab === 'home' && props.onTogglePadRail ? (
+        <Pressable
+          onPress={props.onTogglePadRail}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={tMobile(language, 'mobile.projects.toggleLeftRail')}
+          testID="projectHeader.toggleLeftRail"
+          style={[
+            styles.iconBtn,
+            {
+              backgroundColor: props.padRailOpen ? theme.colors.selected : theme.colors.surface,
+              borderColor: theme.colors.border,
+            },
+          ]}
+        >
+          <Reicon name="sidebar" color={theme.colors.text} size={15} boxSize={20} />
+        </Pressable>
+      ) : null}
 
       {detail ? (
         <MobileProjectIdentityBadge
@@ -97,6 +168,19 @@ export function MobileProjectDetailHeader(props: {
         ) : null}
       </Pressable>
 
+      {useWideSplit && props.padTopTab && props.padTopTabOptions && props.onChangePadTopTab ? (
+        <View style={compactWideHeader ? { minWidth: 168, maxWidth: 214 } : { minWidth: 220, maxWidth: 280 }}>
+          <MobileSlidingSegmentedControl
+            theme={theme}
+            options={props.padTopTabOptions}
+            value={props.padTopTab}
+            onChange={props.onChangePadTopTab}
+          />
+        </View>
+      ) : null}
+
+      {useWideSplit ? <View style={{ flex: 1 }} /> : null}
+
       {props.showTodayJournal && props.onOpenTodayJournal ? (
         <Pressable
           onPress={props.onOpenTodayJournal}
@@ -113,7 +197,33 @@ export function MobileProjectDetailHeader(props: {
         </Pressable>
       ) : null}
 
-      {props.showHistory && props.onOpenHistory ? (
+      {useWideSplit && props.onOpenQuickSearch ? (
+        <Pressable
+          onPress={props.onOpenQuickSearch}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={tMobile(language, 'mobile.projects.quickOpenTitle')}
+          testID="projectHeader.quickOpen"
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+        >
+          <Reicon name="search" color={theme.colors.text} size={15} boxSize={20} />
+        </Pressable>
+      ) : null}
+
+      {useWideSplit && props.canEnterZenMode && props.onToggleZenMode ? (
+        <Pressable
+          onPress={props.onToggleZenMode}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={tMobile(language, 'mobile.projects.zenMode')}
+          testID="projectHeader.zenMode"
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+        >
+          <Reicon name="maximize" color={theme.colors.text} size={15} boxSize={20} />
+        </Pressable>
+      ) : null}
+
+      {!useWideSplit && props.showHistory && props.onOpenHistory ? (
         <Pressable
           onPress={props.onOpenHistory}
           hitSlop={8}
@@ -129,7 +239,7 @@ export function MobileProjectDetailHeader(props: {
         </Pressable>
       ) : null}
 
-      {props.showNewChat ? (
+      {!useWideSplit && props.showNewChat ? (
         <Pressable
           onPress={props.onCreateFreshSession}
           hitSlop={8}
@@ -144,7 +254,7 @@ export function MobileProjectDetailHeader(props: {
         </Pressable>
       ) : null}
 
-      {props.hasMembers ? (
+      {!useWideSplit && props.hasMembers ? (
         <Pressable
           onPress={() => {
             void Haptics.selectionAsync().catch(() => {});

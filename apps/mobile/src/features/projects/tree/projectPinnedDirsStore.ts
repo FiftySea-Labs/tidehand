@@ -2,6 +2,7 @@ import { normalizeProjectFolderRelDir } from '@tidehand/composer-kit';
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import type { ReiconName } from '../../../components/Reicon';
 import type { MobileKeyValueStorage } from '../../../transport/mmkvStorage';
+import { clearMobileProjectPadWorkbenchForHost } from '../layout/projectPadLayoutStore';
 
 const PINNED_DIRS_PREFS_KEY = 'tidehand.mobile.projectPinnedDirs.v1';
 const MAX_PINNED_DIRS_PER_PROJECT = 24;
@@ -162,6 +163,7 @@ export function removeMobilePinnedProjectDirPrefix(scopeKey: string, deletedRelP
 }
 
 export function clearMobilePinnedProjectDirsForHost(hostId?: string): void {
+  clearMobileProjectPadWorkbenchForHost(hostId);
   ensureHydrated();
   const cleanHost = hostId?.trim();
   if (!cleanHost) {
