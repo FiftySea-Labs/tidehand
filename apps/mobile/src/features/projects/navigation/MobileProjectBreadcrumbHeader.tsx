@@ -515,7 +515,12 @@ export function MobileProjectBreadcrumbHeader(props: {
                   <Text style={[styles.sheetTitle, { color: c.text, flex: 1 }]} numberOfLines={1}>
                     {activeSheet.label || t('mobile.projects.backToRoot')}
                   </Text>
-                  <Pressable onPress={() => setActiveSheet(null)} hitSlop={8}>
+                  <Pressable
+                    onPress={() => setActiveSheet(null)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('common.action.close')}
+                  >
                     <Reicon name="x" color={c.muted} size={15} boxSize={18} />
                   </Pressable>
                 </View>

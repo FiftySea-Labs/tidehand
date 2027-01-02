@@ -50,12 +50,25 @@ export default function RunDetailScreen() {
       >
         <View style={styles.topLeft}>
           {showSidebarToggle ? (
-            <Pressable onPress={shell.toggleSidebar} hitSlop={8} accessibilityRole="button" style={styles.navBtn}>
+            <Pressable
+              onPress={shell.toggleSidebar}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'mobile.base.tabletToggleSidebar')}
+              style={styles.navBtn}
+            >
               <Reicon name="sidebar" color={theme.colors.text} size={18} />
             </Pressable>
           ) : null}
           {showBackButton ? (
-            <Pressable onPress={handleBack} hitSlop={8} accessibilityRole="button" style={styles.navBtn}>
+            <Pressable
+              onPress={handleBack}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'common.action.back')}
+              testID="runDetail.backButton"
+              style={styles.navBtn}
+            >
               <Reicon name="back" color={theme.colors.text} size={18} />
             </Pressable>
           ) : null}

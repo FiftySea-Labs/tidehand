@@ -525,13 +525,15 @@ export default function FlowRunDetailScreen() {
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top']}>
-      {/* Clean Header */}
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
         <Pressable
           onPress={() =>
             goBackGuarded(router, (flowId ? `/flows/${encodeURIComponent(flowId)}` : '/(tabs)/flows') as Href)
           }
           hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={tMobile(language, 'common.action.back')}
+          testID="flowRunDetail.backButton"
           style={styles.iconBtn}
         >
           <Reicon name="back" color={theme.colors.text} size={18} />
