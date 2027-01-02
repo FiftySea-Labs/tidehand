@@ -11,8 +11,12 @@
  */
 
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 
-const require = createRequire(import.meta.url);
+function getRuntimeRequire(): NodeRequire {
+  if (typeof require === 'function') return require;
+  return createRequire(join(process.cwd(), 'package.json'));
+}
 
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 const PATCHED_MARKER = Symbol.for('tidehand.electronUpdaterIdleTimeoutPatched');
@@ -28,9 +32,7 @@ export interface IdleTimeoutRequestLike {
   abort(): void;
 }
 
-export interface IdleTimeoutLogSink {
-  (level: 'info' | 'warn', message: string, data?: Record<string, unknown>): void;
-}
+export type IdleTimeoutLogSink = (level: 'info' | 'warn', message: string, data?: Record<string, unknown>) => void;
 
 /**
  * Arms a true data-inactivity timeout on an Electron `net.ClientRequest`.
@@ -91,7 +93,7 @@ export function armRequestIdleTimeout(
  */
 export function applyElectronUpdaterIdleTimeoutPatch(onLog?: IdleTimeoutLogSink): boolean {
   try {
-    const mod = require('electron-updater/out/electronHttpExecutor') as {
+    const mod = getRuntimeRequire()('electron-updater/out/electronHttpExecutor') as {
       ElectronHttpExecutor?: {
         prototype?: Record<string | symbol, unknown>;
       };

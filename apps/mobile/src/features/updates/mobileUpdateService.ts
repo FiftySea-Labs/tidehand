@@ -97,6 +97,7 @@ export interface MobileUpdateSnapshot {
   apkBytesPerSecond: number;
   apkResumedFromBytes: number;
   apkActiveSource: ApkActiveSource | null;
+  apkFailedOver: boolean;
   apkPauseReason: ApkPauseReason | null;
   lastApplyErrorCode: string | null;
   errorMessage: string | null;
@@ -116,7 +117,9 @@ export interface MobileUpdateServiceOptions {
     sha256: string;
     expectedSize?: number;
   }) => Promise<NativeCachedApkInspection | null>;
-  pauseApkDownload?: () => Promise<{ paused: boolean; downloadedBytes: number; totalBytes?: number | null } | null>;
+  pauseApkDownload?: (
+    reason?: ApkPauseReason,
+  ) => Promise<{ paused: boolean; downloadedBytes: number; totalBytes?: number | null } | null>;
   cancelApkDownload?: (deletePartial: boolean, target?: { version: string; sha256: string }) => Promise<boolean>;
   installApk?: (params: {
     version: string;
@@ -301,6 +304,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
   let apkBytesPerSecond = 0;
   let apkResumedFromBytes = 0;
   let apkActiveSource: ApkActiveSource | null = null;
+  let apkFailedOver = false;
   let apkPauseReason: ApkPauseReason | null = null;
   let lastApplyErrorCode: string | null = null;
   let errorMessage: string | null = null;
@@ -314,6 +318,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     apkBytesPerSecond = 0;
     apkResumedFromBytes = 0;
     apkActiveSource = null;
+    apkFailedOver = false;
     apkPauseReason = null;
   }
 
@@ -395,6 +400,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
       apkBytesPerSecond,
       apkResumedFromBytes,
       apkActiveSource,
+      apkFailedOver,
       apkPauseReason,
       lastApplyErrorCode,
       errorMessage,
@@ -678,6 +684,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
         apkBytesPerSecond = 0;
         apkResumedFromBytes = 0;
         apkActiveSource = null;
+        apkFailedOver = false;
       } else if (apkTotalBytes === null && target.apkSize) {
         apkTotalBytes = target.apkSize;
       }
@@ -720,6 +727,7 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
                 apkBytesPerSecond = details.bytesPerSecond;
                 apkResumedFromBytes = details.resumedFromBytes;
                 apkActiveSource = details.activeSource;
+                apkFailedOver = details.failedOver === true || details.activeSource === 'fallback';
                 apkPauseReason = details.pauseReason;
               }
               emit();
@@ -811,11 +819,11 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     return null;
   }
 
-  async function pauseApkDownload(): Promise<void> {
+  async function pauseApkDownload(reason: ApkPauseReason = 'user'): Promise<void> {
     if (!installingApk && apkInstallStage !== 'downloading') return;
-    const paused = await options.pauseApkDownload?.().catch(() => null);
+    const paused = await options.pauseApkDownload?.(reason).catch(() => null);
     apkInstallStage = 'paused';
-    apkPauseReason = 'user';
+    apkPauseReason = reason;
     apkBytesPerSecond = 0;
     if (paused) {
       apkDownloadedBytes = paused.downloadedBytes;
@@ -862,8 +870,10 @@ export function createMobileUpdateService(options: MobileUpdateServiceOptions) {
     return openExternalInstallUrl(url);
   }
 
-  async function onNetworkBecameOnline(): Promise<void> {
-    if (installingApk || apkInstallStage !== 'paused' || apkPauseReason !== 'network') return;
+  async function onNetworkBecameOnline(opts: { isWifi?: boolean } = {}): Promise<void> {
+    if (installingApk || apkInstallStage !== 'paused') return;
+    const canAutoResume = apkPauseReason === 'network' || (apkPauseReason === 'cellular' && opts.isWifi === true);
+    if (!canAutoResume) return;
     const target = resolveActiveStoreTarget();
     if (!target?.canInstallInApp) return;
     await applyStoreTarget(target);

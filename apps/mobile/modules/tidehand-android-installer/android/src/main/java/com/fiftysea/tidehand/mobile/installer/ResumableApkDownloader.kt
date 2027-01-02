@@ -9,6 +9,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
@@ -42,6 +43,7 @@ data class ApkDownloadProgressEvent(
   val percent: Int?,
   val resumedFromBytes: Long,
   val activeSource: String,
+  val failedOver: Boolean = false,
   val pauseReason: String? = null,
   val errorCode: String? = null,
   val fileUri: String? = null,
@@ -78,18 +80,24 @@ object ResumableApkDownloader {
   private val UNSATISFIABLE_RANGE_RE = Regex("^bytes\\s+\\*/(\\d+)$", RegexOption.IGNORE_CASE)
   private val SENSITIVE_HEADERS = setOf("authorization", "proxy-authorization", "cookie", "x-api-key")
 
+  private val metaLock = Any()
   private val activeFlag = AtomicBoolean(false)
   private val pauseRequested = AtomicBoolean(false)
+  private val pauseReasonRef = AtomicReference("user")
   private val cancelRequested = AtomicBoolean(false)
   private val cancelDeletePartial = AtomicBoolean(false)
   private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+  private val workerThreadRef = AtomicReference<Thread?>(null)
+  private val disconnectExecutor = Executors.newSingleThreadExecutor()
   private val lastRequestRef = AtomicReference<ApkDownloadRequest?>(null)
   private val lastUpdatesDirRef = AtomicReference<File?>(null)
 
   @Volatile
-  var onNotificationControl: ((action: String) -> Unit)? = null
+  var onNotificationControl: ((action: String, inspection: CachedApkInspection?) -> Unit)? = null
 
   fun isDownloading(): Boolean = activeFlag.get()
+
+  fun currentRequestVersion(): String = lastRequestRef.get()?.version.orEmpty()
 
   fun safeFilePrefix(version: String, sha256: String): String {
     val safeVersion = version
@@ -178,13 +186,19 @@ object ResumableApkDownloader {
     )
   }
 
-  fun requestPause(): CachedApkInspection? {
+  fun requestPause(reason: String = "user"): CachedApkInspection? {
+    pauseReasonRef.set(reason.ifBlank { "user" })
     pauseRequested.set(true)
-    runCatching { activeConnection.get()?.disconnect() }
+    workerThreadRef.get()?.interrupt()
+    val conn = activeConnection.get()
+    if (conn != null) {
+      // Offload disconnect off the Android main thread to avoid NetworkOnMainThreadException.
+      disconnectExecutor.execute { runCatching { conn.disconnect() } }
+    }
     val dir = lastUpdatesDirRef.get()
     val req = lastRequestRef.get()
     if (dir != null && req != null) {
-      markPaused(dir, req, "user")
+      markPaused(dir, req, pauseReasonRef.get())
       return inspectCachedUpdate(dir, req.version, req.expectedSha256, req.expectedSize)
     }
     return null
@@ -193,17 +207,23 @@ object ResumableApkDownloader {
   fun requestCancel(deletePartial: Boolean, updatesDir: File? = null, version: String? = null, expectedSha256: String? = null) {
     cancelDeletePartial.set(deletePartial)
     cancelRequested.set(true)
-    runCatching { activeConnection.get()?.disconnect() }
+    workerThreadRef.get()?.interrupt()
+    val conn = activeConnection.get()
+    if (conn != null) {
+      disconnectExecutor.execute { runCatching { conn.disconnect() } }
+    }
     val targetDir = updatesDir ?: lastUpdatesDirRef.get()
     if (deletePartial && targetDir != null) {
-      if (version != null && expectedSha256 != null) {
-        val base = safeFilePrefix(version, expectedSha256.trim().lowercase())
-        File(targetDir, "$base.part").delete()
-        File(targetDir, "$base.meta.json").delete()
-      } else {
-        targetDir.listFiles()?.forEach { f ->
-          if (f.name.endsWith(".part") || f.name.endsWith(".meta.json") || f.name.endsWith(".tmp")) {
-            f.delete()
+      synchronized(metaLock) {
+        if (version != null && expectedSha256 != null) {
+          val base = safeFilePrefix(version, expectedSha256.trim().lowercase())
+          File(targetDir, "$base.part").delete()
+          File(targetDir, "$base.meta.json").delete()
+        } else {
+          targetDir.listFiles()?.forEach { f ->
+            if (f.name.endsWith(".part") || f.name.endsWith(".meta.json") || f.name.endsWith(".tmp")) {
+              f.delete()
+            }
           }
         }
       }
@@ -223,8 +243,10 @@ object ResumableApkDownloader {
       return ApkDownloadOutcome(false, "failed", code = "INSTALL_IN_PROGRESS")
     }
     pauseRequested.set(false)
+    pauseReasonRef.set("user")
     cancelRequested.set(false)
     cancelDeletePartial.set(false)
+    workerThreadRef.set(Thread.currentThread())
     lastRequestRef.set(request.copy(expectedSha256 = normalizedSha))
     lastUpdatesDirRef.set(updatesDir)
 
@@ -303,18 +325,22 @@ object ResumableApkDownloader {
         }
       }
 
-      val sources = buildList {
+      val baseSources = buildList {
         add("primary" to request.primaryUrl)
         val fb = request.fallbackUrl?.trim()
         if (!fb.isNullOrEmpty() && fb != request.primaryUrl) {
           add("fallback" to fb)
         }
       }
-      var sourceIdx = sources.indexOfFirst { it.first == activeSource }.let { if (it >= 0) it else 0 }
+      val startIdx = baseSources.indexOfFirst { it.first == activeSource }
+      // Rotate source order around activeSource so resuming from fallback can still fail back to primary.
+      val sources = if (startIdx > 0) baseSources.drop(startIdx) + baseSources.take(startIdx) else baseSources
+      var sourceIdx = 0
       var completed = totalBytes != null && totalBytes > 0L && partFile.isFile && partFile.length() == totalBytes
 
       while (!completed && sourceIdx < sources.size) {
         val (sourceKind, sourceUrl) = sources[sourceIdx]
+        val isFailedOver = baseSources.size > 1 && sourceKind != "primary"
         var stalledAttempts = 0
         var retried416 = false
 
@@ -322,11 +348,14 @@ object ResumableApkDownloader {
           if (pauseRequested.get() || cancelRequested.get()) {
             val saved = if (partFile.isFile) partFile.length() else 0L
             if (cancelRequested.get() && cancelDeletePartial.get()) {
-              partFile.delete()
-              metaFile.delete()
+              synchronized(metaLock) {
+                partFile.delete()
+                metaFile.delete()
+              }
               return ApkDownloadOutcome(false, "failed", code = "APK_DOWNLOAD_CANCELLED", downloadedBytes = 0L, totalBytes = totalBytes)
             }
-            saveMeta(metaFile, request, normalizedSha, sourceKind, etag, totalBytes, saved, true, "user")
+            val effectiveReason = pauseReasonRef.get().ifBlank { "user" }
+            saveMeta(metaFile, request, normalizedSha, sourceKind, etag, totalBytes, saved, effectiveReason == "user", effectiveReason)
             onEvent(
               ApkDownloadProgressEvent(
                 stage = "paused",
@@ -337,7 +366,8 @@ object ResumableApkDownloader {
                 percent = computePercent(saved, totalBytes),
                 resumedFromBytes = resumedFromBytes,
                 activeSource = sourceKind,
-                pauseReason = "user",
+                failedOver = isFailedOver,
+                pauseReason = effectiveReason,
               ),
             )
             return ApkDownloadOutcome(
@@ -346,7 +376,7 @@ object ResumableApkDownloader {
               code = "APK_DOWNLOAD_PAUSED",
               downloadedBytes = saved,
               totalBytes = totalBytes,
-              pauseReason = "user",
+              pauseReason = effectiveReason,
             )
           }
 
@@ -403,12 +433,13 @@ object ResumableApkDownloader {
 
             val append: Boolean
             val resolvedTotal: Long?
+            val expectedTotalForRange = request.expectedSize?.takeIf { it > 0L } ?: totalBytes?.takeIf { it > 0L }
             if (status == 206) {
               if (offset <= 0L) throw IOException("Unexpected 206 without Range")
               val cr = parseContentRange(connection.getHeaderField("Content-Range"))
                 ?: throw IOException("Invalid Content-Range header")
               if (cr.first != offset) throw IOException("Content-Range start mismatch")
-              if (request.expectedSize != null && request.expectedSize > 0L && cr.third != request.expectedSize) {
+              if (expectedTotalForRange != null && cr.third != expectedTotalForRange) {
                 throw IOException("Content-Range total mismatch")
               }
               append = true
@@ -446,6 +477,7 @@ object ResumableApkDownloader {
                 percent = computePercent(written, totalBytes),
                 resumedFromBytes = resumedFromBytes,
                 activeSource = sourceKind,
+                failedOver = isFailedOver,
               ),
             )
 
@@ -485,6 +517,7 @@ object ResumableApkDownloader {
                         percent = computePercent(written, totalBytes),
                         resumedFromBytes = resumedFromBytes,
                         activeSource = sourceKind,
+                        failedOver = isFailedOver,
                       ),
                     )
                   }
@@ -557,10 +590,15 @@ object ResumableApkDownloader {
             if (stalledAttempts >= MAX_STALLED_PER_SOURCE) {
               break
             }
-            val backoffMs = min(1500L * (1L shl (stalledAttempts - 1)), 6_000L)
+            val shift = (stalledAttempts - 1).coerceAtLeast(0)
+            val backoffMs = min(1500L * (1L shl shift), 6_000L)
             try {
               Thread.sleep(backoffMs)
             } catch (_: InterruptedException) {
+              Thread.interrupted()
+              if (pauseRequested.get() || cancelRequested.get()) {
+                continue
+              }
               break
             }
           } finally {
@@ -672,6 +710,7 @@ object ResumableApkDownloader {
         totalBytes = finalLen,
       )
     } finally {
+      workerThreadRef.set(null)
       activeConnection.set(null)
       activeFlag.set(false)
     }
@@ -741,7 +780,7 @@ object ResumableApkDownloader {
     return ((downloaded.toDouble() / total.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
   }
 
-  private fun readMeta(metaFile: File): JSONObject? {
+  private fun readMeta(metaFile: File): JSONObject? = synchronized(metaLock) {
     if (!metaFile.isFile) return null
     return runCatching { JSONObject(metaFile.readText(Charsets.UTF_8)) }.getOrNull()
   }
@@ -756,7 +795,7 @@ object ResumableApkDownloader {
     downloadedBytes: Long,
     pausedByUser: Boolean,
     pausedReason: String?,
-  ) {
+  ) = synchronized(metaLock) {
     runCatching {
       val json = JSONObject().apply {
         put("schemaVersion", 1)
@@ -781,7 +820,7 @@ object ResumableApkDownloader {
     }
   }
 
-  private fun markPaused(updatesDir: File, request: ApkDownloadRequest, reason: String) {
+  private fun markPaused(updatesDir: File, request: ApkDownloadRequest, reason: String) = synchronized(metaLock) {
     val baseName = safeFilePrefix(request.version, request.expectedSha256.trim().lowercase())
     val partFile = File(updatesDir, "$baseName.part")
     val metaFile = File(updatesDir, "$baseName.meta.json")

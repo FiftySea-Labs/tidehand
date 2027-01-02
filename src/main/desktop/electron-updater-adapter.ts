@@ -50,6 +50,8 @@ export interface UpdateDownloadProgress {
   resumedFromBytes?: number;
   /** Active transfer origin serving bytes for resumable downloads. */
   source?: ResumableUpdateSourceKind;
+  /** True when transfer failed over from primary mirror to a backup origin. */
+  failedOver?: boolean;
   /** Reason a download entered the `paused` state. */
   pausedReason?: ResumablePauseReason;
 }
@@ -302,6 +304,8 @@ export async function createElectronUpdaterBackend(
     fetchImpl?: typeof fetch;
     onSilentInstallFallbackQuit?: () => void;
     silentInstallTimeoutMs?: number;
+    resumableStallTimeoutMs?: number;
+    resumableSleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
     loadUpdater?: () => Promise<ElectronUpdaterLike | null>;
   } = {},
 ): Promise<UpdateBackend | null> {
@@ -704,7 +708,7 @@ export async function createElectronUpdaterBackend(
         runNative(() => {
           artifactGeneration = request;
           receiving = true;
-          return adapter!.downloadUpdate(activeToken);
+          return adapter!.downloadUpdate(activeToken?.cancelled ? undefined : activeToken);
         }, request);
       let attempt = 1;
       let lastTotalBytes = lastRelease?.totalSize ?? 0;
@@ -752,6 +756,10 @@ export async function createElectronUpdaterBackend(
             signal: abort.signal,
             allowLoopbackHttp: options.allowLoopbackHttp,
             fetchImpl: transferFetch,
+            ...(options.resumableStallTimeoutMs !== undefined
+              ? { stallTimeoutMs: options.resumableStallTimeoutMs }
+              : {}),
+            ...(options.resumableSleep ? { sleep: options.resumableSleep } : {}),
             onProgress: (p) => {
               if (request !== generation) return;
               if (p.totalBytes > 0) lastTotalBytes = p.totalBytes;
@@ -762,6 +770,7 @@ export async function createElectronUpdaterBackend(
                 bytesPerSecond: p.bytesPerSecond,
                 resumedFromBytes: p.resumedFromBytes,
                 source: p.source,
+                ...(p.failedOver ? { failedOver: true } : {}),
                 attempt: p.attempt,
               });
             },
@@ -889,7 +898,7 @@ export async function createElectronUpdaterBackend(
 
     pauseDownload() {
       if (activeResumableAbort) {
-        activeResumableAbort.abort();
+        activeResumableAbort.abort('user');
         activeResumableAbort = undefined;
       } else {
         try {
@@ -897,6 +906,7 @@ export async function createElectronUpdaterBackend(
         } catch {
           // Ignore cancellation errors.
         }
+        activeToken = undefined;
       }
       if (lastArtifactSpec) {
         markResumableUpdatePaused(cacheDir, lastArtifactSpec.fileName, 'user');
@@ -907,7 +917,7 @@ export async function createElectronUpdaterBackend(
     cancelDownload(invalidateCandidate = false, clearPartial = false) {
       generation++;
       if (activeResumableAbort) {
-        activeResumableAbort.abort();
+        activeResumableAbort.abort('timeout');
         activeResumableAbort = undefined;
       }
       if (invalidateCandidate || clearPartial) {

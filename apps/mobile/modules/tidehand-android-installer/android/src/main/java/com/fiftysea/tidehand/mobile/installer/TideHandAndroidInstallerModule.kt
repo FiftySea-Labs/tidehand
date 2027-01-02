@@ -187,7 +187,35 @@ class TideHandAndroidInstallerModule : Module() {
       }
     }
 
+    OnCreate {
+      ResumableApkDownloader.onNotificationControl = { action, inspected ->
+        if (action == "pause" || action == "cancel") {
+          val total = inspected?.totalBytes
+          val dl = inspected?.downloadedBytes ?: 0L
+          val pct = if (total != null && total > 0L) ((dl * 100L) / total).toInt().coerceIn(0, 100) else null
+          sendEvent(
+            "onApkDownloadEvent",
+            mapOf(
+              "stage" to "paused",
+              "version" to ResumableApkDownloader.currentRequestVersion(),
+              "downloadedBytes" to dl.toDouble(),
+              "totalBytes" to total?.toDouble(),
+              "bytesPerSecond" to 0.0,
+              "percent" to pct,
+              "resumedFromBytes" to dl.toDouble(),
+              "activeSource" to (inspected?.activeSource ?: "primary"),
+              "failedOver" to false,
+              "pauseReason" to "user",
+              "errorCode" to null,
+              "fileUri" to null,
+            ),
+          )
+        }
+      }
+    }
+
     OnDestroy {
+      ResumableApkDownloader.onNotificationControl = null
       val pending = synchronized(permissionLock) {
         clearPendingCancelSettlementLocked()
         val current = permissionPromise
@@ -289,6 +317,7 @@ class TideHandAndroidInstallerModule : Module() {
                   "percent" to ev.percent,
                   "resumedFromBytes" to ev.resumedFromBytes.toDouble(),
                   "activeSource" to ev.activeSource,
+                  "failedOver" to ev.failedOver,
                   "pauseReason" to ev.pauseReason,
                   "errorCode" to ev.errorCode,
                   "fileUri" to ev.fileUri,
@@ -321,10 +350,10 @@ class TideHandAndroidInstallerModule : Module() {
       }
     }
 
-    AsyncFunction("pauseApkDownload") {
+    AsyncFunction("pauseApkDownload") { reason: String? ->
       val context = appContext.reactContext
       if (context != null) TideHandUpdateDownloadService.stop(context)
-      val inspected = ResumableApkDownloader.requestPause()
+      val inspected = ResumableApkDownloader.requestPause(reason?.ifBlank { null } ?: "user")
       mapOf(
         "paused" to true,
         "downloadedBytes" to (inspected?.downloadedBytes?.toDouble() ?: 0.0),

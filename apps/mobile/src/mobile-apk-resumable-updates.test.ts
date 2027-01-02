@@ -192,6 +192,16 @@ test('createMobileUpdateService hydrates cached breakpoint, avoids browser redir
   const openedUrls: string[] = [];
   let installCalls = 0;
   let cancelCleared = 0;
+  const slowAttempt: {
+    resolve?: (res: {
+      ok: false;
+      code: string;
+      paused: true;
+      pauseReason: 'cellular';
+      downloadedBytes: number;
+      totalBytes: number;
+    }) => void;
+  } = {};
 
   const service = createMobileUpdateService({
     appVersion: '0.1.34',
@@ -230,6 +240,11 @@ test('createMobileUpdateService hydrates cached breakpoint, avoids browser redir
           totalBytes: 120 * 1024 * 1024,
           pauseReason: 'network',
         };
+      }
+      if (installCalls === 4) {
+        return await new Promise((resolve) => {
+          slowAttempt.resolve = resolve;
+        });
       }
       return { ok: true };
     },
@@ -283,11 +298,55 @@ test('createMobileUpdateService hydrates cached breakpoint, avoids browser redir
   await service.restartApkDownload();
   equal(cancelCleared, 1);
 
-  // Explicit user pause is NOT auto-resumed by onNetworkBecameOnline.
-  await service.pauseApkDownload();
-  const callsBeforeOnline = installCalls;
-  await service.onNetworkBecameOnline();
-  equal(installCalls, callsBeforeOnline);
+  // Cellular auto-pause during an active download sets pauseReason='cellular', ignores cellular reconnect,
+  // and auto-resumes once Wi-Fi returns.
+  const slowDl = service.restartApkDownload();
+  await new Promise((r) => setTimeout(r, 5));
+  await service.pauseApkDownload('cellular');
+  slowAttempt.resolve?.({
+    ok: false,
+    code: 'APK_DOWNLOAD_PAUSED',
+    paused: true,
+    pauseReason: 'cellular',
+    downloadedBytes: 60 * 1024 * 1024,
+    totalBytes: 120 * 1024 * 1024,
+  });
+  await slowDl;
+  equal(service.getSnapshot().apkInstallStage, 'paused');
+  equal(service.getSnapshot().apkPauseReason, 'cellular');
+  const callsBeforeCellularOnline = installCalls;
+  await service.onNetworkBecameOnline({ isWifi: false });
+  equal(installCalls, callsBeforeCellularOnline);
+  await service.onNetworkBecameOnline({ isWifi: true });
+  equal(installCalls, callsBeforeCellularOnline + 1);
+});
+
+test('same-session Android failover surfaces failover hint even when resumedFromBytes is 0 and cellular pause surfaces dedicated notice', () => {
+  const failoverMsg = resolveUpdatesInlineMessage('zh-CN', {
+    checking: false,
+    installingApk: true,
+    apkInstallStage: 'downloading',
+    apkResumedFromBytes: 0,
+    apkActiveSource: 'fallback',
+    apkFailedOver: true,
+    lastCheckOutcome: 'update_available',
+    lastApplyErrorCode: null,
+    pendingUpdate: { kind: 'store_available', id: 'store:0.1.35', version: '0.1.35', installUrl: PRIMARY_APK },
+  });
+  equal(failoverMsg?.testID, 'settings.updates.apkFailoverHint');
+
+  const cellularMsg = resolveUpdatesInlineMessage('en', {
+    checking: false,
+    installingApk: false,
+    apkInstallStage: 'paused',
+    apkDownloadedBytes: 40 * 1024 * 1024,
+    apkTotalBytes: 120 * 1024 * 1024,
+    apkPauseReason: 'cellular',
+    lastCheckOutcome: 'update_available',
+    lastApplyErrorCode: null,
+    pendingUpdate: { kind: 'store_available', id: 'store:0.1.35', version: '0.1.35', installUrl: PRIMARY_APK },
+  });
+  equal(cellularMsg?.testID, 'settings.updates.apkPausedCellular');
 });
 
 test('remote host update protocol parses paused status and progress resume metadata cleanly', () => {

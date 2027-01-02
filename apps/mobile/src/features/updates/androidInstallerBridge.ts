@@ -67,7 +67,7 @@ export async function inspectCachedApkUpdate(params: {
   }
 }
 
-export async function pauseNativeApkDownload(): Promise<{
+export async function pauseNativeApkDownload(reason: ApkPauseReason = 'user'): Promise<{
   paused: boolean;
   downloadedBytes: number;
   totalBytes?: number | null;
@@ -75,7 +75,7 @@ export async function pauseNativeApkDownload(): Promise<{
   const mod = getNativeInstaller();
   if (!mod?.pauseApkDownload) return null;
   try {
-    return await mod.pauseApkDownload();
+    return await mod.pauseApkDownload(reason);
   } catch {
     return null;
   }

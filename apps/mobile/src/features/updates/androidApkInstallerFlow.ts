@@ -1,6 +1,6 @@
 import { computeSafeApkCachePath, type AndroidApkReleaseManifest } from './androidApkUpdater';
 
-export type ApkPauseReason = 'user' | 'network' | 'disk_full';
+export type ApkPauseReason = 'user' | 'network' | 'cellular' | 'disk_full';
 export type ApkActiveSource = 'primary' | 'fallback' | 'cache';
 
 export interface NativeCachedApkInspection {
@@ -34,6 +34,7 @@ export interface NativeApkDownloadEvent {
   percent: number | null;
   resumedFromBytes: number;
   activeSource: ApkActiveSource;
+  failedOver?: boolean;
   pauseReason?: ApkPauseReason | null;
   errorCode?: string | null;
   fileUri?: string | null;
@@ -64,7 +65,9 @@ export interface NativeAndroidInstallerModuleLike {
     expectedSize?: number | null,
   ) => Promise<NativeCachedApkInspection>;
   startOrResumeApkDownload?: (options: NativeApkDownloadStartOptions) => Promise<NativeApkDownloadOutcome>;
-  pauseApkDownload?: () => Promise<{ paused: boolean; downloadedBytes: number; totalBytes?: number | null }>;
+  pauseApkDownload?: (
+    reason?: ApkPauseReason | null,
+  ) => Promise<{ paused: boolean; downloadedBytes: number; totalBytes?: number | null }>;
   cancelApkDownload?: (
     deletePartial: boolean,
     version?: string | null,
@@ -122,6 +125,7 @@ export interface DirectApkProgressDetails {
   bytesPerSecond: number;
   resumedFromBytes: number;
   activeSource: ApkActiveSource | null;
+  failedOver?: boolean;
   pauseReason: ApkPauseReason | null;
 }
 
@@ -219,7 +223,7 @@ export async function runVerifiedApkInstallFlow(
   if (typeof mod.startOrResumeApkDownload === 'function') {
     let settled = false;
     const subscription = mod.addListener?.('onApkDownloadEvent', (ev) => {
-      if (settled || !ev || ev.version !== manifest.version) return;
+      if (settled || !ev || (ev.version && ev.version !== manifest.version)) return;
       if (ev.stage === 'downloading') {
         onStage?.('downloading');
         onProgress?.(ev.percent, {
@@ -229,6 +233,7 @@ export async function runVerifiedApkInstallFlow(
           bytesPerSecond: ev.bytesPerSecond,
           resumedFromBytes: ev.resumedFromBytes,
           activeSource: ev.activeSource,
+          failedOver: ev.failedOver === true,
           pauseReason: null,
         });
       } else if (ev.stage === 'paused') {
@@ -240,6 +245,7 @@ export async function runVerifiedApkInstallFlow(
           bytesPerSecond: 0,
           resumedFromBytes: ev.resumedFromBytes,
           activeSource: ev.activeSource,
+          failedOver: ev.failedOver === true,
           pauseReason: ev.pauseReason ?? 'network',
         });
       } else if (ev.stage === 'verifying') {

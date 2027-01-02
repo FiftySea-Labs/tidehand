@@ -172,6 +172,9 @@ export const zhCNMobileBase = defineTranslation(enMobileBase, {
   'mobile.base.updateApkPausedNoticeUser': '已保存断点（{downloaded} / {total}），杀掉应用重开仍可继续下载',
   'mobile.base.updateApkPausedNoticeNetwork':
     '网络中断，已保留 {downloaded} 进度；恢复网络后将自动续传，也可随时点击继续',
+  'mobile.base.updateApkPausedCellular': '已切换至移动网络，已自动暂停下载以节省流量',
+  'mobile.base.updateApkPausedNoticeCellular':
+    '已因切换移动网络自动暂停（保留 {downloaded} 进度）；连回 Wi-Fi 后将自动续传，也可手动点击继续',
   'mobile.base.updateApkResumedHint': '已从 {bytes} 无缝续传',
   'mobile.base.updateApkFailoverHint': '主源受阻，已保留断点切换至备用源继续',
   'mobile.base.updateApkReadyToInstall': 'v{version} 安装包已就绪',

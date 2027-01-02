@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Alert, AppState, Linking, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as Network from 'expo-network';
+import { mobileToast } from '../components/toast/toastStore';
 import { tMobile, translateMobile } from '../i18n';
 import { useHostSessionStore } from '../stores/remoteStores';
 import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
@@ -15,6 +16,7 @@ import {
   isNativeResumableApkSupported,
   pauseNativeApkDownload,
 } from '../features/updates/androidInstallerBridge';
+import { getForcedUpdateTarget } from '../features/updates/forcedUpdateStore';
 import {
   createMobileUpdateService,
   type ExpoUpdatesAdapter,
@@ -114,24 +116,26 @@ interface MobileUpdateContextValue {
 
 const MobileUpdateContext = createContext<MobileUpdateContextValue | null>(null);
 
-async function confirmCellularDownloadIfNeeded(remainingBytes: number | null): Promise<boolean> {
-  if (Platform.OS !== 'android') return true;
-  if (remainingBytes !== null && remainingBytes <= CELLULAR_CONFIRM_THRESHOLD_BYTES) return true;
+type CellularConfirmOutcome = 'not_needed' | 'approved' | 'rejected';
+
+async function confirmCellularDownloadIfNeeded(remainingBytes: number | null): Promise<CellularConfirmOutcome> {
+  if (Platform.OS !== 'android') return 'not_needed';
+  if (remainingBytes !== null && remainingBytes <= CELLULAR_CONFIRM_THRESHOLD_BYTES) return 'not_needed';
   try {
     const net = await Network.getNetworkStateAsync();
-    if (net.type !== Network.NetworkStateType.CELLULAR) return true;
+    if (net.type !== Network.NetworkStateType.CELLULAR) return 'not_needed';
   } catch {
-    return true;
+    return 'not_needed';
   }
   const language = useHostSessionStore.getState().language;
   const sizeLabel = formatMobileUpdateBytes(remainingBytes ?? 120 * 1024 * 1024);
-  return await new Promise<boolean>((resolve) => {
+  return await new Promise<CellularConfirmOutcome>((resolve) => {
     Alert.alert(
       translateMobile(language, 'updateApkCellularTitle'),
       translateMobile(language, 'updateApkCellularBody', { size: sizeLabel }),
       [
-        { text: tMobile(language, 'common.action.cancel'), style: 'cancel', onPress: () => resolve(false) },
-        { text: translateMobile(language, 'updateApkCellularContinue'), onPress: () => resolve(true) },
+        { text: tMobile(language, 'common.action.cancel'), style: 'cancel', onPress: () => resolve('rejected') },
+        { text: translateMobile(language, 'updateApkCellularContinue'), onPress: () => resolve('approved') },
       ],
     );
   });
@@ -216,8 +220,10 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
             const isOnline = netState.isConnected === true && netState.isInternetReachable !== false;
             const isWifi = netState.type === Network.NetworkStateType.WIFI;
             const isCellular = netState.type === Network.NetworkStateType.CELLULAR;
+            const forcedTarget = getForcedUpdateTarget();
             const targetVersion =
-              current.pendingUpdate?.kind === 'store_available' ? current.pendingUpdate.version : null;
+              forcedTarget?.latestVersion ??
+              (current.pendingUpdate?.kind === 'store_available' ? current.pendingUpdate.version : null);
 
             // Pause active large Wi-Fi download when transitioning onto cellular unless approved.
             if (
@@ -231,13 +237,19 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
                   ? Math.max(0, current.apkTotalBytes - current.apkDownloadedBytes)
                   : CELLULAR_CONFIRM_THRESHOLD_BYTES + 1;
               if (remaining > CELLULAR_CONFIRM_THRESHOLD_BYTES) {
-                void service.pauseApkDownload();
+                void service.pauseApkDownload('cellular');
+                const lang = useHostSessionStore.getState().language;
+                mobileToast.info(translateMobile(lang, 'updateApkPausedCellular'), { id: 'mobile-update-cellular' });
               }
               return;
             }
 
-            // Auto-resume network-interrupted downloads once connectivity stabilizes.
-            if (isOnline && current.apkInstallStage === 'paused' && current.apkPauseReason === 'network') {
+            // Auto-resume network- or cellular-paused downloads once eligible connectivity returns.
+            if (
+              isOnline &&
+              current.apkInstallStage === 'paused' &&
+              (current.apkPauseReason === 'network' || (current.apkPauseReason === 'cellular' && isWifi))
+            ) {
               const remaining =
                 current.apkTotalBytes !== null ? Math.max(0, current.apkTotalBytes - current.apkDownloadedBytes) : null;
               const allowAutoResume =
@@ -248,7 +260,7 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
                 if (resumeTimer) clearTimeout(resumeTimer);
                 resumeTimer = setTimeout(() => {
                   resumeTimer = null;
-                  void service.onNetworkBecameOnline();
+                  void service.onNetworkBecameOnline({ isWifi });
                 }, 2_000);
               }
             }
@@ -264,17 +276,28 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
 
   const maybeConfirmCellular = useCallback(async (forceFullSize = false): Promise<boolean> => {
     const snap = serviceRef.current!.getSnapshot();
-    const pending = snap.pendingUpdate;
-    if (pending?.kind !== 'store_available' || !pending.canInstallInApp) return true;
+    const forced = getForcedUpdateTarget();
+    const target = forced
+      ? { version: forced.latestVersion, apkSize: forced.apkSize, canInstallInApp: forced.canInstallInApp }
+      : snap.pendingUpdate?.kind === 'store_available'
+        ? {
+            version: snap.pendingUpdate.version,
+            apkSize: snap.pendingUpdate.apkSize,
+            canInstallInApp: snap.pendingUpdate.canInstallInApp,
+          }
+        : null;
+    if (!target?.canInstallInApp) return true;
     if (snap.apkInstallStage === 'ready_to_install') return true;
-    if (cellularApprovedVersionRef.current === pending.version) return true;
-    const total = snap.apkTotalBytes ?? pending.apkSize ?? null;
+    if (cellularApprovedVersionRef.current === target.version) return true;
+    const total = snap.apkTotalBytes ?? target.apkSize ?? null;
     const remaining = total !== null ? Math.max(0, total - (forceFullSize ? 0 : snap.apkDownloadedBytes)) : null;
-    const allowed = await confirmCellularDownloadIfNeeded(remaining);
-    if (allowed) {
-      cellularApprovedVersionRef.current = pending.version;
+    const outcome = await confirmCellularDownloadIfNeeded(remaining);
+    if (outcome === 'rejected') return false;
+    // Only record explicit cellular approval so Wi-Fi starts still pause if switched to cellular later.
+    if (outcome === 'approved') {
+      cellularApprovedVersionRef.current = target.version;
     }
-    return allowed;
+    return true;
   }, []);
 
   const checkNow = useCallback(async () => {
@@ -287,15 +310,9 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
   }, [maybeConfirmCellular]);
 
   const applyForcedUpdate = useCallback(async (): Promise<MobileApplyUpdateResult> => {
-    const snap = serviceRef.current!.getSnapshot();
-    if (snap.apkInstallStage !== 'ready_to_install') {
-      const remaining = snap.apkTotalBytes !== null ? Math.max(0, snap.apkTotalBytes - snap.apkDownloadedBytes) : null;
-      if (!(await confirmCellularDownloadIfNeeded(remaining))) {
-        return { applied: false, paused: true };
-      }
-    }
+    if (!(await maybeConfirmCellular(false))) return { applied: false, paused: true };
     return serviceRef.current!.applyForcedUpdate();
-  }, []);
+  }, [maybeConfirmCellular]);
 
   const pauseApkDownload = useCallback(async () => {
     await serviceRef.current!.pauseApkDownload();

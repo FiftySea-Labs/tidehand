@@ -82,6 +82,7 @@ export interface ResumableDownloadProgressEvent {
   bytesPerSecond: number;
   resumedFromBytes: number;
   source: ResumableUpdateSourceKind;
+  failedOver?: boolean;
   attempt: number;
 }
 
@@ -117,7 +118,8 @@ export interface DownloadResumableUpdateResult {
 
 export const RESUME_STAGING_DIR_NAME = 'resume-staging';
 const DEFAULT_STALE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
-const DEFAULT_STALL_TIMEOUT_MS = 60_000;
+// Strictly shorter than UpdateService's 60s outer stall ceiling so inner retry & failover run cleanly.
+const DEFAULT_STALL_TIMEOUT_MS = 45_000;
 const DEFAULT_LOW_SPEED_WINDOW_MS = 30_000;
 const DEFAULT_LOW_SPEED_BPS = 4_096;
 const DEFAULT_MAX_SLOW_RECONNECTS = 3;
@@ -620,24 +622,29 @@ export async function downloadResumableUpdateArtifact(
     }
   }
 
-  const orderedSources = [...options.sources];
-  let sourceIdx = Math.max(
-    0,
-    orderedSources.findIndex((s) => s.source === currentMeta.activeSource),
-  );
+  const startIdx = options.sources.findIndex((s) => s.source === currentMeta.activeSource);
+  // Rotate source list so resuming from a fallback source can still fail back to the primary origin.
+  const orderedSources =
+    startIdx > 0 ? [...options.sources.slice(startIdx), ...options.sources.slice(0, startIdx)] : [...options.sources];
+  const primarySourceKind = options.sources[0]!.source;
+  let sourceIdx = 0;
   let totalAttempt = 0;
   let slowReconnects = 0;
   let lastError: unknown;
   let completed = totalBytes > 0 && readPartFileSize(partPath) === totalBytes;
 
+  const resolveOuterAbortPauseReason = (): ResumablePauseReason =>
+    options.signal?.reason === 'user' ? 'user' : 'network';
+
   while (!completed && sourceIdx < orderedSources.length) {
     const active = orderedSources[sourceIdx]!;
+    const isFailedOver = options.sources.length > 1 && active.source !== primarySourceKind;
     let stalledAttempts = 0;
     let retried416 = false;
 
     while (!completed) {
       if (options.signal?.aborted) {
-        markResumableUpdatePaused(options.cacheDir, options.target.fileName, 'user', now());
+        markResumableUpdatePaused(options.cacheDir, options.target.fileName, resolveOuterAbortPauseReason(), now());
         throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
       }
 
@@ -654,6 +661,20 @@ export async function downloadResumableUpdateArtifact(
       }
 
       const offset = readPartFileSize(partPath);
+      if (totalAttempt > 1) {
+        // Notify outer stall watchdogs on each retry/failover attempt so they don't prematurely cancel failover.
+        const pct = totalBytes > 0 ? Math.min(100, Math.round((offset / totalBytes) * 1000) / 10) : 0;
+        options.onProgress?.({
+          percent: pct,
+          transferredBytes: offset,
+          totalBytes,
+          bytesPerSecond: 0,
+          resumedFromBytes: initialResumedFromBytes,
+          source: active.source,
+          ...(isFailedOver ? { failedOver: true } : {}),
+          attempt: totalAttempt,
+        });
+      }
       const headers: Record<string, string> = {
         'user-agent': options.userAgent,
         'accept-encoding': 'identity',
@@ -685,6 +706,7 @@ export async function downloadResumableUpdateArtifact(
       resetStallTimer();
 
       let fileStream: ReturnType<typeof createWriteStream> | undefined;
+      let streamError: Error | null = null;
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
         const response = await fetchFollowingSafeRedirects(
@@ -726,6 +748,7 @@ export async function downloadResumableUpdateArtifact(
 
         let append = false;
         let expectedThisTotal = totalBytes;
+        const expectedTotalForRange = options.target.expectedSize ?? (totalBytes > 0 ? totalBytes : undefined);
         if (response.status === 206) {
           if (offset <= 0) {
             await response.body?.cancel().catch(() => {});
@@ -735,7 +758,7 @@ export async function downloadResumableUpdateArtifact(
           if (
             !parsedRange ||
             parsedRange.start !== offset ||
-            (options.target.expectedSize !== undefined && parsedRange.total !== options.target.expectedSize)
+            (expectedTotalForRange !== undefined && parsedRange.total !== expectedTotalForRange)
           ) {
             await response.body?.cancel().catch(() => {});
             throw new HostError('UPDATE_DOWNLOAD_FAILED', { reason: 'INVALID_CONTENT_RANGE' });
@@ -774,6 +797,26 @@ export async function downloadResumableUpdateArtifact(
         writeResumableUpdateMeta(metaPath, currentMeta);
 
         fileStream = createWriteStream(partPath, { flags: append ? 'a' : 'w', mode: 0o600 });
+        fileStream.on('error', (err: Error) => {
+          streamError = err;
+          attemptAbort.abort();
+        });
+        await new Promise<void>((resolve, reject) => {
+          if (streamError) {
+            reject(streamError);
+            return;
+          }
+          const onOpen = () => {
+            fileStream!.off('error', onOpenErr);
+            resolve();
+          };
+          const onOpenErr = (err: Error) => {
+            fileStream!.off('open', onOpen);
+            reject(err);
+          };
+          fileStream!.once('open', onOpen);
+          fileStream!.once('error', onOpenErr);
+        });
         reader = response.body.getReader();
 
         let lastMetaFlushAt = now();
@@ -792,13 +835,16 @@ export async function downloadResumableUpdateArtifact(
             bytesPerSecond: currentSpeedBps,
             resumedFromBytes: initialResumedFromBytes,
             source: active.source,
+            ...(isFailedOver ? { failedOver: true } : {}),
             attempt: totalAttempt,
           });
         };
         emitProgress();
 
         for (;;) {
+          if (streamError) throw streamError;
           const { done, value } = await reader.read();
+          if (streamError) throw streamError;
           if (done) break;
           if (!value || value.byteLength === 0) continue;
           resetStallTimer();
@@ -807,10 +853,31 @@ export async function downloadResumableUpdateArtifact(
           }
           if (!fileStream.write(value)) {
             await new Promise<void>((resolve, reject) => {
-              fileStream!.once('drain', resolve);
-              fileStream!.once('error', reject);
+              if (streamError) {
+                reject(streamError);
+                return;
+              }
+              const onDrain = () => {
+                fileStream!.off('error', onErr);
+                fileStream!.off('close', onClose);
+                resolve();
+              };
+              const onErr = (err: Error) => {
+                fileStream!.off('drain', onDrain);
+                fileStream!.off('close', onClose);
+                reject(err);
+              };
+              const onClose = () => {
+                fileStream!.off('drain', onDrain);
+                fileStream!.off('error', onErr);
+                reject(streamError ?? new Error('Write stream closed unexpectedly'));
+              };
+              fileStream!.once('drain', onDrain);
+              fileStream!.once('error', onErr);
+              fileStream!.once('close', onClose);
             });
           }
+          if (streamError) throw streamError;
           writtenBytes += value.byteLength;
 
           const ts = now();
@@ -844,7 +911,17 @@ export async function downloadResumableUpdateArtifact(
         }
 
         await new Promise<void>((resolve, reject) => {
-          fileStream!.end((err?: Error | null) => (err ? reject(err) : resolve()));
+          if (streamError) {
+            reject(streamError);
+            return;
+          }
+          const onFinishErr = (err: Error) => reject(err);
+          fileStream!.once('error', onFinishErr);
+          fileStream!.end((err?: Error | null) => {
+            fileStream!.off('error', onFinishErr);
+            if (err || streamError) reject(err ?? streamError);
+            else resolve();
+          });
         });
         fileStream = undefined;
 
@@ -857,18 +934,33 @@ export async function downloadResumableUpdateArtifact(
         }
         if (totalBytes <= 0) totalBytes = finalPartSize;
         completed = true;
-      } catch (err) {
+      } catch (rawErr) {
+        const err = streamError ?? rawErr;
         if (reader) {
           await reader.cancel().catch(() => {});
         }
         if (fileStream) {
-          await new Promise<void>((resolve) => {
+          if (streamError || fileStream.destroyed || fileStream.writableEnded) {
             try {
-              fileStream!.end(() => resolve());
+              fileStream.destroy();
             } catch {
-              resolve();
+              // Ignore teardown errors on already errored stream.
             }
-          });
+          } else {
+            await new Promise<void>((resolve) => {
+              const onErr = () => resolve();
+              fileStream!.once('error', onErr);
+              try {
+                fileStream!.end(() => {
+                  fileStream!.off('error', onErr);
+                  resolve();
+                });
+              } catch {
+                fileStream!.off('error', onErr);
+                resolve();
+              }
+            });
+          }
         }
         const diskFull =
           err instanceof Error &&
@@ -879,7 +971,7 @@ export async function downloadResumableUpdateArtifact(
           throw new HostError('UPDATE_DISK_FULL');
         }
         if (abortState.reason === 'outer' || options.signal?.aborted) {
-          markResumableUpdatePaused(options.cacheDir, options.target.fileName, 'user', now());
+          markResumableUpdatePaused(options.cacheDir, options.target.fileName, resolveOuterAbortPauseReason(), now());
           throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
         }
 
@@ -965,7 +1057,7 @@ export async function downloadResumableUpdateArtifact(
     actualSha512 = await computeFileSha512Base64(partPath, options.signal);
   } catch (error) {
     if (options.signal?.aborted) {
-      markResumableUpdatePaused(options.cacheDir, options.target.fileName, 'user', now());
+      markResumableUpdatePaused(options.cacheDir, options.target.fileName, resolveOuterAbortPauseReason(), now());
       throw new HostError('UPDATE_DOWNLOAD_CANCELLED');
     }
     throw error;
@@ -989,6 +1081,7 @@ export async function downloadResumableUpdateArtifact(
   rmSync(metaPath, { force: true });
 
   const usedSource = orderedSources[Math.min(sourceIdx, orderedSources.length - 1)]!.source;
+  const finalFailedOver = options.sources.length > 1 && usedSource !== primarySourceKind;
   options.onProgress?.({
     percent: 100,
     transferredBytes: finalSize,
@@ -996,6 +1089,7 @@ export async function downloadResumableUpdateArtifact(
     bytesPerSecond: 0,
     resumedFromBytes: initialResumedFromBytes,
     source: usedSource,
+    ...(finalFailedOver ? { failedOver: true } : {}),
     attempt: Math.max(1, totalAttempt),
   });
 

@@ -12,13 +12,16 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * DataSync foreground service keeping active Android direct-APK update downloads
  * alive across backgrounding and screen lock on domestic Android ROMs.
  *
- * Immediately stops foreground mode when downloads pause, complete, or fail so
- * Android 15 dataSync execution budgets are strictly respected.
+ * Uses an atomic `desiredForeground` latch so rapid start/stop races never leave a
+ * lingering foreground notification or trigger Android 12-15 startForeground timeouts,
+ * and updates live progress via `NotificationManager.notify()` instead of repeated
+ * `startService()` calls.
  */
 class TideHandUpdateDownloadService : Service() {
   companion object {
@@ -35,7 +38,11 @@ class TideHandUpdateDownloadService : Service() {
 
     private const val CHANNEL_ID = "tidehand_app_update_download"
     private const val NOTIFICATION_ID = 49202
+
     val isRunning = AtomicBoolean(false)
+    private val desiredForeground = AtomicBoolean(false)
+    private val startRequested = AtomicBoolean(false)
+    private val activeServiceRef = AtomicReference<TideHandUpdateDownloadService?>(null)
 
     fun startOrUpdate(
       context: Context,
@@ -45,6 +52,17 @@ class TideHandUpdateDownloadService : Service() {
       pauseLabel: String,
       cancelLabel: String,
     ) {
+      desiredForeground.set(true)
+      val runningService = activeServiceRef.get()
+      if (runningService != null && isRunning.get()) {
+        // Service is already foreground: update notification directly without re-entering startService.
+        runningService.updateNotificationInPlace(title, body, percent ?: -1, pauseLabel, cancelLabel)
+        return
+      }
+      if (!startRequested.compareAndSet(false, true)) {
+        // Initial startForegroundService intent is already queued; skip duplicate launches.
+        return
+      }
       val intent = Intent(context, TideHandUpdateDownloadService::class.java).apply {
         action = ACTION_PROGRESS
         putExtra(EXTRA_TITLE, title)
@@ -53,22 +71,33 @@ class TideHandUpdateDownloadService : Service() {
         putExtra(EXTRA_PAUSE_LABEL, pauseLabel)
         putExtra(EXTRA_CANCEL_LABEL, cancelLabel)
       }
-      runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isRunning.get()) {
+      val started = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
           context.startForegroundService(intent)
         } else {
           context.startService(intent)
         }
+      }.isSuccess
+      if (!started) {
+        startRequested.set(false)
       }
     }
 
     fun stop(context: Context) {
-      if (!isRunning.get()) return
-      val intent = Intent(context, TideHandUpdateDownloadService::class.java).apply {
-        action = ACTION_STOP
+      desiredForeground.set(false)
+      val runningService = activeServiceRef.get()
+      if (runningService != null) {
+        val intent = Intent(context, TideHandUpdateDownloadService::class.java).apply {
+          action = ACTION_STOP
+        }
+        runCatching { context.startService(intent) }
       }
-      runCatching { context.startService(intent) }
     }
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    activeServiceRef.set(this)
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -80,14 +109,16 @@ class TideHandUpdateDownloadService : Service() {
         return START_NOT_STICKY
       }
       ACTION_NOTIFICATION_PAUSE -> {
-        ResumableApkDownloader.requestPause()
-        ResumableApkDownloader.onNotificationControl?.invoke("pause")
+        desiredForeground.set(false)
+        val snapshot = ResumableApkDownloader.requestPause("user")
+        ResumableApkDownloader.onNotificationControl?.invoke("pause", snapshot)
         teardownForeground()
         return START_NOT_STICKY
       }
       ACTION_NOTIFICATION_CANCEL -> {
+        desiredForeground.set(false)
         ResumableApkDownloader.requestCancel(deletePartial = false)
-        ResumableApkDownloader.onNotificationControl?.invoke("cancel")
+        ResumableApkDownloader.onNotificationControl?.invoke("cancel", null)
         teardownForeground()
         return START_NOT_STICKY
       }
@@ -106,11 +137,16 @@ class TideHandUpdateDownloadService : Service() {
             startForeground(NOTIFICATION_ID, notification)
           }
         }.isSuccess
-        if (promoted) {
-          isRunning.set(true)
-        } else {
-          // Gracefully absorb Android 12–15 ForegroundServiceStartNotAllowedException.
+        if (!promoted) {
+          startRequested.set(false)
+          isRunning.set(false)
           stopSelf()
+          return START_NOT_STICKY
+        }
+        isRunning.set(true)
+        if (!desiredForeground.get()) {
+          // Stop was requested while startForegroundService was queued; tear down immediately after satisfying contract.
+          teardownForeground()
         }
         return START_NOT_STICKY
       }
@@ -119,11 +155,29 @@ class TideHandUpdateDownloadService : Service() {
 
   override fun onDestroy() {
     isRunning.set(false)
+    startRequested.set(false)
+    activeServiceRef.compareAndSet(this, null)
     super.onDestroy()
+  }
+
+  private fun updateNotificationInPlace(
+    title: String,
+    body: String,
+    percent: Int,
+    pauseLabel: String,
+    cancelLabel: String,
+  ) {
+    if (!desiredForeground.get()) return
+    runCatching {
+      ensureChannel()
+      val nm = getSystemService(NotificationManager::class.java) ?: return
+      nm.notify(NOTIFICATION_ID, buildNotification(title, body, percent, pauseLabel, cancelLabel))
+    }
   }
 
   private fun teardownForeground() {
     isRunning.set(false)
+    startRequested.set(false)
     runCatching {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         stopForeground(STOP_FOREGROUND_REMOVE)

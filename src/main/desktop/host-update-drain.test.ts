@@ -722,3 +722,88 @@ test('pre-warm, tray and idle checks avoid readiness reads and download subscrib
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('hostUpdates.pauseDownload and resumeDownload enforce Owner ACL, update paused state, and clear pending download drain plans', async () => {
+  const dir = makeTempDir('tidehand-host-upd-pause-');
+  const store = openWorkspace(dir);
+  let releaseDownload: (() => void) | undefined;
+  let rejectDownload: ((err: Error) => void) | undefined;
+  let downloadAttempts = 0;
+
+  const backend: UpdateBackend = {
+    nativeInstallSupported: true,
+    async check() {
+      return { available: true, release: { version: '0.1.50', notes: 'Resumable host update' } };
+    },
+    async download(_cfg, onProgress) {
+      downloadAttempts += 1;
+      onProgress?.({ percent: 50, transferredBytes: 50, totalBytes: 100, bytesPerSecond: 10 });
+      if (downloadAttempts === 1) {
+        return await new Promise((res, rej) => {
+          releaseDownload = () => res({ release: { version: '0.1.50', notes: 'Resumable host update' } });
+          rejectDownload = rej;
+        });
+      }
+      return { release: { version: '0.1.50', notes: 'Resumable host update' } };
+    },
+    pauseDownload() {
+      rejectDownload?.(new HostError('UPDATE_DOWNLOAD_CANCELLED'));
+      return { transferredBytes: 50, totalBytes: 100, percent: 50, pausedByUser: true, pausedReason: 'user' };
+    },
+    inspectPausedDownload() {
+      return downloadAttempts === 1
+        ? { transferredBytes: 50, totalBytes: 100, percent: 50, pausedByUser: true, pausedReason: 'user' }
+        : null;
+    },
+    quitAndInstall() {},
+  };
+
+  const updater = createUpdateService({
+    store,
+    currentVersion: '0.1.49',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    openExternalUrl: async () => {},
+    backend,
+  });
+  await updater.handlers['updates.setPreferences']!({ autoDownload: false });
+  await updater.checkForUpdates();
+
+  const hostUpdates = createHostUpdateService({
+    updater,
+    isPackaged: true,
+    platform: 'darwin',
+    execPath: '/Applications/TideHand.app/Contents/MacOS/TideHand',
+    isMacCodeSigned: () => true,
+    isMacApplicationsFolderOk: () => true,
+  });
+  try {
+    // Chain install while not downloaded enters pending downloading phase.
+    const installRes = (await hostUpdates.handlers['hostUpdates.install']!({
+      expectedVersion: '0.1.50',
+      mode: 'when_idle',
+    })) as { accepted: boolean; phase: string };
+    assert.equal(installRes.accepted, true);
+    assert.equal(installRes.phase, 'downloading');
+
+    // Remote Owner pause stops download and clears pending download-then-install plan.
+    await hostUpdates.handlers['hostUpdates.pauseDownload']!({});
+    await new Promise((r) => setTimeout(r, 15));
+    const pausedState = hostUpdates.getState();
+    assert.equal(pausedState.status, 'paused');
+    assert.equal(pausedState.pendingRestart, undefined);
+    assert.equal(pausedState.lastOutcome?.errorCode, 'UPDATE_DOWNLOAD_PAUSED');
+
+    // Remote Owner resume completes the download cleanly.
+    await hostUpdates.handlers['hostUpdates.resumeDownload']!({});
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(hostUpdates.getState().status, 'downloaded');
+    assert.equal(downloadAttempts, 2);
+    void releaseDownload;
+  } finally {
+    hostUpdates.dispose();
+    updater.dispose();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

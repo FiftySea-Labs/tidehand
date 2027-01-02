@@ -123,6 +123,7 @@ export function resolveUpdatesInlineMessage(
         | 'apkTotalBytes'
         | 'apkResumedFromBytes'
         | 'apkActiveSource'
+        | 'apkFailedOver'
         | 'apkPauseReason'
       >
     >,
@@ -131,7 +132,7 @@ export function resolveUpdatesInlineMessage(
 
   if (snapshot.installingApk && snapshot.apkInstallStage === 'downloading') {
     const resumedBytes = snapshot.apkResumedFromBytes ?? 0;
-    if (snapshot.apkActiveSource === 'fallback' && resumedBytes > 0) {
+    if (snapshot.apkFailedOver || snapshot.apkActiveSource === 'fallback') {
       return {
         text: translateMobile(language, 'updateApkFailoverHint'),
         tone: 'muted',
@@ -159,6 +160,13 @@ export function resolveUpdatesInlineMessage(
       };
     }
     const downloadedLabel = formatMobileUpdateBytes(snapshot.apkDownloadedBytes ?? 0);
+    if (snapshot.apkPauseReason === 'cellular') {
+      return {
+        text: translateMobile(language, 'updateApkPausedNoticeCellular', { downloaded: downloadedLabel }),
+        tone: 'warning',
+        testID: 'settings.updates.apkPausedCellular',
+      };
+    }
     if (snapshot.apkPauseReason === 'network') {
       return {
         text: translateMobile(language, 'updateApkPausedNoticeNetwork', { downloaded: downloadedLabel }),

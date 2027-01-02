@@ -57,6 +57,7 @@ export interface UpdateStateData {
     incremental?: boolean;
     resumedFromBytes?: number;
     source?: 'mirror' | 'github' | 'custom';
+    failedOver?: boolean;
     pausedReason?: 'user' | 'network' | 'disk_full';
   };
   lastCheckedAt?: number;

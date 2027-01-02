@@ -299,7 +299,11 @@ export function UpdateDialog(props: {
                 <span>{progressEta()}</span>
               </div>
             </Show>
-            <Show when={progress()?.source === 'github' && (progress()?.resumedFromBytes ?? 0) > 0}>
+            <Show
+              when={
+                progress()?.failedOver || (progress()?.source === 'github' && (progress()?.resumedFromBytes ?? 0) > 0)
+              }
+            >
               <div class="update-rail-notice" data-testid="update-failover-rail">
                 <span>{t('desktop.settingsGeneral.updateFailoverGithubNotice')}</span>
               </div>

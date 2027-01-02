@@ -176,6 +176,9 @@ export const enMobileBase = defineMessages('mobile.base', {
     'Progress saved ({downloaded} / {total}). Resume anytime, even after restarting TideHand.',
   'mobile.base.updateApkPausedNoticeNetwork':
     'Connection interrupted with {downloaded} saved. Will resume automatically when back online, or tap Resume.',
+  'mobile.base.updateApkPausedCellular': 'Switched to cellular data — download paused to save mobile data.',
+  'mobile.base.updateApkPausedNoticeCellular':
+    'Paused on cellular data ({downloaded} saved). Will resume automatically on Wi-Fi, or tap Resume.',
   'mobile.base.updateApkResumedHint': 'Resumed from {bytes}',
   'mobile.base.updateApkFailoverHint': 'Continuing from backup mirror without losing progress',
   'mobile.base.updateApkReadyToInstall': 'v{version} installer ready',

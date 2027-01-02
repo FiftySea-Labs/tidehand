@@ -16,7 +16,10 @@ import {
 } from '../../shared/update-policy';
 import type { UpdateBackend, UpdateBackendConfig } from './electron-updater-adapter';
 
-const helperRequire = createRequire(import.meta.url);
+function getRuntimeRequire(): NodeRequire {
+  if (typeof require === 'function') return require;
+  return createRequire(join(process.cwd(), 'package.json'));
+}
 
 export interface ResolvedTargetArtifactFile {
   fileName: string;
@@ -50,11 +53,25 @@ export function resolveTargetArtifactFile(
   if (!Array.isArray(files) || files.length === 0) return null;
   const preferredExt = platform === 'darwin' ? '.zip' : platform === 'win32' ? '.exe' : '.appimage';
   const normalizedArch = arch.toLowerCase();
+  const isArm64 = normalizedArch === 'arm64' || normalizedArch === 'aarch64';
   const matching = files.filter(
     (entry) => typeof entry?.url === 'string' && entry.url.toLowerCase().endsWith(preferredExt),
   );
-  const archMatch = matching.find((entry) => entry.url!.toLowerCase().includes(normalizedArch));
-  const picked = archMatch ?? matching[0] ?? files[0];
+  const pool = matching.length > 0 ? matching : files;
+  const isArm64Name = (url: string) => /(?:^|[-_.])(arm64|aarch64)(?:[-_.]|$)/i.test(url);
+  const isX64Name = (url: string) => /(?:^|[-_.])(x64|x86_64|amd64)(?:[-_.]|$)/i.test(url);
+  const isUniversalName = (url: string) => /(?:^|[-_.])universal(?:[-_.]|$)/i.test(url);
+
+  const exactMatch = pool.find((entry) => {
+    const lower = entry.url?.toLowerCase() ?? '';
+    return isArm64 ? isArm64Name(lower) : isX64Name(lower);
+  });
+  const archCompatible = pool.find((entry) => {
+    const lower = entry.url?.toLowerCase() ?? '';
+    if (isUniversalName(lower)) return true;
+    return isArm64 ? !isX64Name(lower) : !isArm64Name(lower);
+  });
+  const picked = exactMatch ?? archCompatible ?? pool[0];
   if (!picked?.url) return null;
   let rawPath = picked.url;
   try {
@@ -111,7 +128,7 @@ export function resolveResumableTransferFetch(explicitFetch?: typeof fetch): typ
   if (explicitFetch) return explicitFetch;
   if (!process.versions.electron) return fetch;
   try {
-    const electronMod = helperRequire('electron') as { net?: { fetch?: typeof fetch } };
+    const electronMod = getRuntimeRequire()('electron') as { net?: { fetch?: typeof fetch } };
     if (typeof electronMod?.net?.fetch === 'function') {
       return electronMod.net.fetch.bind(electronMod.net);
     }
